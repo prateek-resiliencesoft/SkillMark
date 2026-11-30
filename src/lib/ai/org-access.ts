@@ -33,7 +33,9 @@ export async function authorizeAiOrg(
     throw new AiOrgAccessError("Invalid organizationId", 400);
   }
   try {
-    await requireOrgAccess(db, organizationId, userId, { minRole });
+    // With an owner-controlled permission, membership + active org is enough here; the
+    // permission decides (so e.g. a Viewer granted "Manage batches" can parse CVs).
+    await requireOrgAccess(db, organizationId, userId, { minRole: permission ? "VIEWER" : minRole });
   } catch (err) {
     if (err instanceof TRPCError) throw new AiOrgAccessError("You don't have access to this organization", 403);
     throw err;

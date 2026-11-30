@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { listDurationSeconds } from "@/lib/session-activity";
 import { livePollInterval } from "@/lib/live-poll";
 import {
@@ -485,6 +486,7 @@ export function CandidateManager({
 }: CandidateManagerProps) {
   const { toast } = useToast();
   const utils = trpc.useUtils();
+  const { can: canPerm } = useOrgPermissions();
 
   // ── State ──
   const [searchQuery, setSearchQuery] = useState("");
@@ -1112,7 +1114,7 @@ export function CandidateManager({
         {/* Bulk actions / Import+Add */}
         {selectedIds.size > 0 ? (
           <>
-            <Button
+            {canPerm("sessions.delete", false) && (<Button
               variant="outline"
               onClick={() => setConfirmArchive(true)}
               disabled={isBulkDeleting || selectedSessionIds.length === 0}
@@ -1123,8 +1125,8 @@ export function CandidateManager({
                 <Trash2 className="mr-2 h-4 w-4" />
               )}
               Delete data ({selectedSessionIds.length})
-            </Button>
-            <Button
+            </Button>)}
+            {canPerm("candidates.delete", false) && (<Button
               variant="destructive"
               onClick={() => setConfirmDelete(true)}
               disabled={isBulkDeleting}
@@ -1135,7 +1137,7 @@ export function CandidateManager({
                 <Trash2 className="mr-2 h-4 w-4" />
               )}
               Delete ({selectedIds.size})
-            </Button>
+            </Button>)}
             <Button variant="outline" onClick={() => setSelectedIds(new Set())}>
               <X className="mr-1 h-4 w-4" />
               Cancel

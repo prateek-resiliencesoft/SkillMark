@@ -22,5 +22,5 @@ export function useOrgPermissions(organizationId?: string | null) {
     (permission: Permission, fallback = true) => (perms ? perms.includes(permission) : fallback),
     [perms],
   );
-  return { can, isOwner: q.data?.isOwner ?? false, isLoading: q.isLoading, permissions: perms ?? [] };
+  return { can, isOwner: q.data?.isOwner ?? false, isLoading: q.isLoading, ready: !!perms, permissions: perms ?? [] };
 }

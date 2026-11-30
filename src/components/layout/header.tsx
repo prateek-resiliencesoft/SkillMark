@@ -1,5 +1,6 @@
 "use client";
 
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { useAppLocale } from "@/components/app-locale-provider";
 import { trpc } from "@/lib/trpc/client";
 import {
@@ -154,6 +155,7 @@ function ProjectSwitcher() {
   const { t } = useAppLocale();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const { can: canPerm } = useOrgPermissions();
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -237,20 +239,20 @@ function ProjectSwitcher() {
             )}
           </div>
           <DropdownMenuSeparator />
-          <DropdownMenuItem asChild>
+          {canPerm("settings.manage", true) && <DropdownMenuItem asChild>
             <Link href="/settings" className="flex items-center gap-2">
               <Hugeicon icon={Settings01Icon} className="h-4 w-4 shrink-0" aria-hidden />
               <span className="min-w-0 whitespace-normal break-words">
                 {t("header.openProjectSettings", { name: currentProject.name })}
               </span>
             </Link>
-          </DropdownMenuItem>
-          <DropdownMenuItem asChild>
+          </DropdownMenuItem>}
+          {canPerm("projects.manage", true) && <DropdownMenuItem asChild>
             <Link href="/projects/new" className="flex items-center gap-2">
               <Hugeicon icon={PlusSignIcon} className="h-4 w-4" aria-hidden />
               {t("header.newProject")}
             </Link>
-          </DropdownMenuItem>
+          </DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
     </>

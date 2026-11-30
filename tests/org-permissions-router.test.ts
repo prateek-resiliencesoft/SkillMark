@@ -151,6 +151,34 @@ describe("Recruiter / Batch operator", () => {
   });
 });
 
+describe("add-candidate flow with only batch permissions", () => {
+  it("a Viewer granted 'Manage batches' can upload a resume and parse CVs (AI) for the batch", async () => {
+    const db = seed({ role: "VIEWER", permissionOverrides: { grant: ["batches.manage"] } });
+    const upload = await m.batchAccess.authorizeCandidateCvUpload(db, CAND, "member");
+    assert.equal(upload.ok, true);
+    const { authorizeAiOrg } = await import("../src/lib/ai/org-access");
+    assert.equal(await authorizeAiOrg(db as never, "member", ORG, "MEMBER", "batches.manage"), ORG);
+    await assert.rejects(authorizeAiOrg(db as never, "member", ORG, "MEMBER", "interviews.create"));
+  });
+
+  it("without 'Manage batches' the same calls are refused", async () => {
+    const db = seed({ role: "MEMBER", permissionOverrides: { revoke: ["batches.manage"] } });
+    const upload = await m.batchAccess.authorizeCandidateCvUpload(db, CAND, "member");
+    assert.equal(upload.ok, false);
+    const { authorizeAiOrg } = await import("../src/lib/ai/org-access");
+    await assert.rejects(authorizeAiOrg(db as never, "member", ORG, "MEMBER", "batches.manage"));
+  });
+
+  it("batch operator can create an application form (interviews.create), not delete-level actions", async () => {
+    const db = seed();
+    const form = (await import("../src/server/routers/interviewForm")).interviewFormRouter;
+    await caller(form, db, "op").create({ organizationId: ORG, projectId: P, name: "Applications" });
+    assert.ok((db.tables.interview_forms ?? []).length === 1);
+    const viewerDb = seed({ role: "VIEWER" });
+    await forbidden(caller(form, viewerDb, "member").create({ organizationId: ORG, projectId: P, name: "Nope" }));
+  });
+});
+
 describe("only the owner manages access", () => {
   it("owner sets a member to Batch operator; role stays Member; decisions are then denied", async () => {
     const db = seed();

@@ -7,6 +7,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { ArrowUpRight, Building2, KeyRound, Settings, ShieldCheck, Sparkles, Users } from "lucide-react";
 import { motion } from "motion/react";
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
+import { visibleNav } from "@/lib/permission-gates";
 
 export default function SettingsLayout({
   children,
@@ -17,7 +19,8 @@ export default function SettingsLayout({
   const router = useRouter();
   const { locale } = useAppLocale();
   const isZh = locale === "zh";
-  const settingsNav: {
+  const { can: canPerm } = useOrgPermissions();
+  const allSettingsNav: {
     name: string;
     href: string;
     icon: typeof Settings;
@@ -58,6 +61,8 @@ export default function SettingsLayout({
       external: true,
     },
   ];
+  // Hide settings pages the owner switched off for this user.
+  const settingsNav = visibleNav(allSettingsNav, (p) => canPerm(p, true));
 
   useEffect(() => {
     const routes = [
