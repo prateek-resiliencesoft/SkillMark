@@ -266,6 +266,7 @@ export const ENDPOINTS: EndpointDef[] = [
         delivery: {},
       },
     },
+    mcpTool: "invite_candidate",
   },
 ];
 

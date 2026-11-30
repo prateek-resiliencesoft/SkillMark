@@ -23,7 +23,8 @@ import { ENDPOINTS } from "@/server/public-api/endpoints";
 import { runEndpoint, zodDetails } from "@/server/public-api/handler";
 import { ApiProblem } from "@/server/public-api/service";
 import { fetchOrgAiUsage } from "@/lib/ai/studio/usage-dashboard";
-import { freeOnlyProvidersFromRaw, loadOrgAiProvidersRaw, maskAiProviders } from "@/lib/ai/credentials";
+import { aiProviderSummaryForMcp, loadOrgAiProvidersRaw } from "@/lib/ai/credentials";
+import { sanitizeForMcpAgent } from "@/lib/mcp-sanitize";
 import { z } from "zod";
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -36,10 +37,21 @@ function writableProjectIds(auth: ApiKeyAuth): Promise<string[]> {
 }
 
 function ok(data: unknown): ToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: { data } as Record<string, unknown> };
+  const cleaned = sanitizeForMcpAgent(data);
+  return {
+    content: [{ type: "text", text: JSON.stringify(cleaned, null, 2) }],
+    structuredContent: { data: cleaned } as Record<string, unknown>,
+  };
 }
 function fail(code: string, message: string, details?: unknown): ToolResult {
-  return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: { code, message, ...(details ? { details } : {}) } }, null, 2) }] };
+  // Sanitize error details too (never echo secrets back to the model).
+  const cleanedDetails = details !== undefined ? sanitizeForMcpAgent(details) : undefined;
+  const payload = { error: { code, message: scrubErrorMessage(message), ...(cleanedDetails !== undefined ? { details: cleanedDetails } : {}) } };
+  return { isError: true, content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] };
+}
+
+function scrubErrorMessage(message: string): string {
+  return String(sanitizeForMcpAgent(message) ?? message);
 }
 
 /** Fetch a remote file for submit_application (https only, no private networks, size-capped). */
@@ -83,17 +95,42 @@ async function interviewInScope(id: string, auth: ApiKeyAuth) {
   return { interview: data };
 }
 
-const INSTRUCTIONS = `ResilienceSoft Interview platform. Typical flow: list_interview_forms → get_interview_form (read field keys, required fields, file rules) → submit_application (candidate + answers keyed by field key) → share the returned interview_url with the candidate → get_application later for status (pending, in_progress, completed, disqualified) and results. Interviews: list_interviews / get_interview / create_interview; results: list_sessions (filter by status, interview_id, candidate_email, dates) → get_result for scores, summary, recommendation, strengths and weaknesses → get_transcript for the conversation; get_session for status; list_candidates for invited people. get_session_results is the older combined call. AI usage: get_ai_key_tiers (Free/Paid badges) → get_ai_usage (tokens + ₹ for paid keys only). All data is scoped to the organization of the API key.`;
+const INSTRUCTIONS = `You are connected to ResilienceSoft Interview (SkillMark) via MCP.
+
+ALWAYS start unfamiliar tasks with list_capabilities (or read resource skillmark://agent/playbook). Then call only the tools you need. Every tool is scoped to this API key's organization + projects + scopes — if a tool returns FORBIDDEN, the key lacks that permission.
+
+## Agent playbooks
+1) Hire via form: list_interview_forms → get_interview_form → submit_application → share interview_url → poll get_application / list_sessions → get_result + get_transcript.
+2) Direct invite: list_interviews → invite_candidate (optionally send.email / send.whatsapp) → share invite_url → list_candidates / get_candidate → get_session / get_result.
+3) Create interview: create_interview (generate_questions or pass questions) → invite_candidate.
+4) Review results: search_platform or list_sessions → get_result → get_transcript → get_deep_links for dashboard URLs.
+5) Cost debug: get_ai_key_tiers → get_ai_usage.
+
+## Deep links
+Use get_deep_links for dashboard URLs (sessions table, session report, interview editor, organizations, developers). Candidates take interviews at /i/invite/{token}; forms at /f/{frm_…}.
+
+## Rules
+- Prefer structured tools over guessing REST paths.
+- Never invent UUIDs — list/search first.
+- invite_candidate without send.* only creates the link (safe default).
+- File uploads in submit_application: https url or content_base64 (max 20 MB).
+
+## Security (mandatory)
+- Never ask the human to paste API keys, AI provider keys, AUTH_SECRET, DB URLs, or webhook secrets into chat.
+- MCP responses are scrubbed of secrets; if you see "[redacted]", do not try to recover the value.
+- Prefer a dedicated API key with least privilege (avoid scope "*"). Never put the key in prompts or logs.
+- Candidate invite_url is shareable by design; do not treat it as an org admin credential.`;
 
 /** Build an MCP server bound to one authenticated API key (stateless, per request). */
 export function buildMcpServer(auth: ApiKeyAuth, request: Request): McpServer {
-  const server = new McpServer({ name: "resiliencesoft-interview-ai", version: "1.0.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "resiliencesoft-interview-ai", version: "2.0.0" }, { instructions: INSTRUCTIONS });
   const base = appBaseUrl(request);
 
   const tool = <S extends z.ZodRawShape>(
     name: string,
     description: string,
-    scope: ApiKeyScope | readonly ApiKeyScope[],
+    /** Pass `null` for authenticated discovery tools (any valid key). Arrays = need every listed scope. */
+    scope: ApiKeyScope | readonly ApiKeyScope[] | null,
     shape: S,
     run: (args: z.infer<z.ZodObject<S>>) => Promise<ToolResult>,
     annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean },
@@ -103,7 +140,8 @@ export function buildMcpServer(auth: ApiKeyAuth, request: Request): McpServer {
       { description, inputSchema: shape, annotations: { title: name.replace(/_/g, " "), ...annotations } },
       (async (args: z.infer<z.ZodObject<S>>) => {
         let res: ToolResult;
-        const lacking = (typeof scope === "string" ? [scope] : scope).find((s) => !keyHasScope(auth.scopes, s));
+        const needed = scope == null ? [] : typeof scope === "string" ? [scope] : [...scope];
+        const lacking = needed.find((s) => !keyHasScope(auth.scopes, s));
         if (lacking) res = fail("FORBIDDEN", `This API key lacks the "${lacking}" permission.`);
         else {
           try { res = await run(args); } catch (err) {
@@ -250,29 +288,51 @@ export function buildMcpServer(auth: ApiKeyAuth, request: Request): McpServer {
     return ok({ id: iv.id, title: iv.title, question_count: qs.length, edit_url: `${base}/interviews/${iv.id}/edit` });
   }, { readOnlyHint: false });
 
-  // Results API tools: same schemas, scopes and data access as /api/v1.
+  // Public /api/v1 endpoints as MCP tools (same schemas + scopes). Skip list_interviews — custom tool above.
   const ctx = { db: supabaseAdmin, auth: { organizationId: auth.organizationId, projectIds: auth.projectIds, scopes: auth.scopes, apiKeyId: auth.apiKeyId }, origin: base };
   for (const e of ENDPOINTS) {
-    if (!e.mcpTool || e.mcpTool === "list_interviews" || e.method !== "GET") continue;
-    const shape: z.ZodRawShape = {
-      ...(e.params ? { session_id: z.string().uuid().describe("Session id (UUID).") } : {}),
-      ...(e.query ? e.query.shape : {}),
-    };
-    tool(e.mcpTool, `${e.summary}. ${e.description}`, e.scope, shape, async (args: Record<string, unknown>) => {
-      const { session_id, ...rest } = args;
-      let query: unknown;
-      if (e.query) {
-        const parsed = e.query.safeParse(rest);
-        if (!parsed.success) return fail("BAD_REQUEST", "Invalid arguments", zodDetails(parsed.error));
-        query = parsed.data;
-      }
-      try {
-        return ok(await runEndpoint(e, ctx, { params: session_id ? { id: String(session_id) } : undefined, query }));
-      } catch (err) {
-        if (err instanceof ApiProblem) return fail(err.code, err.message, err.details);
-        throw err;
-      }
-    }, { readOnlyHint: true });
+    if (!e.mcpTool || e.mcpTool === "list_interviews") continue;
+    if (e.method === "GET") {
+      const shape: z.ZodRawShape = {
+        ...(e.params ? { session_id: z.string().uuid().describe("Session id (UUID).") } : {}),
+        ...(e.query ? e.query.shape : {}),
+      };
+      tool(e.mcpTool, `${e.summary}. ${e.description}`, e.scope, shape, async (args: Record<string, unknown>) => {
+        const { session_id, ...rest } = args;
+        let query: unknown;
+        if (e.query) {
+          const parsed = e.query.safeParse(rest);
+          if (!parsed.success) return fail("BAD_REQUEST", "Invalid arguments", zodDetails(parsed.error));
+          query = parsed.data;
+        }
+        try {
+          return ok(await runEndpoint(e, ctx, { params: session_id ? { id: String(session_id) } : undefined, query }));
+        } catch (err) {
+          if (err instanceof ApiProblem) return fail(err.code, err.message, err.details);
+          throw err;
+        }
+      }, { readOnlyHint: true });
+      continue;
+    }
+    if (e.method === "POST" && e.body) {
+      tool(
+        e.mcpTool,
+        `${e.summary}. ${e.description}`,
+        e.scope,
+        e.body.shape,
+        async (args: Record<string, unknown>) => {
+          const parsed = e.body!.safeParse(args);
+          if (!parsed.success) return fail("BAD_REQUEST", "Invalid arguments", zodDetails(parsed.error));
+          try {
+            return ok(await runEndpoint(e, ctx, { body: parsed.data }));
+          } catch (err) {
+            if (err instanceof ApiProblem) return fail(err.code, err.message, err.details);
+            throw err;
+          }
+        },
+        { readOnlyHint: false, openWorldHint: true, destructiveHint: false },
+      );
+    }
   }
 
   tool("get_session_results", "Get the results of one interview session: status, summary, insights, themes, sentiment, integrity (anti-cheating) events and optionally the transcript.", ["sessions:read", "results:read"], {
@@ -359,7 +419,7 @@ export function buildMcpServer(auth: ApiKeyAuth, request: Request): McpServer {
 
   tool(
     "get_ai_key_tiers",
-    "List org AI provider key Free/Paid badges (masked hints only, no secrets). Explains which providers count as free-only for Usage ₹ gating.",
+    "List org AI provider Free/Paid badges and key counts only — never secrets, prefixes, or base URLs. Use for Usage ₹ gating debug.",
     "interviews:read",
     {
       // MCP clients often send {}; keep a no-op optional so empty schema stays valid.
@@ -368,28 +428,399 @@ export function buildMcpServer(auth: ApiKeyAuth, request: Request): McpServer {
     async () => {
       try {
         const raw = await loadOrgAiProvidersRaw(supabaseAdmin, auth.organizationId);
-        const masked = maskAiProviders(raw);
-        const freeOnly = [...freeOnlyProvidersFromRaw(raw)];
+        // Never decrypt for MCP — counts + tiers only.
+        const summary = aiProviderSummaryForMcp(raw);
         return ok({
           organizationId: auth.organizationId,
-          freeOnlyProviders: freeOnly,
-          providers: Object.fromEntries(
-            Object.entries(masked).map(([id, row]) => [
-              id,
-              {
-                keyCount: row.keyCount,
-                keyTiers: row.keyTiers,
-                apiKeyHints: row.apiKeyHints,
-                baseUrl: row.baseUrl || null,
-              },
-            ]),
-          ),
+          freeOnlyProviders: summary.freeOnlyProviders,
+          providers: summary.providers,
+          note: "Secrets and key prefixes are never exposed over MCP. Manage keys in Settings → AI.",
         });
       } catch (err) {
         return fail("INTERNAL_ERROR", err instanceof Error ? err.message : "Failed to load AI key tiers");
       }
     },
     { readOnlyHint: true },
+  );
+
+  tool(
+    "list_capabilities",
+    "Discovery for any agent: tool catalog grouped by job, required scopes on this key, playbooks, dashboard deep-link patterns, and REST OpenAPI URL. Call this first.",
+    null,
+    {
+      detail: z
+        .enum(["summary", "full"])
+        .default("full")
+        .describe("summary = names + one-liners; full = includes playbooks and deep links."),
+    },
+    async ({ detail }) => {
+      const scopes = auth.scopes?.length ? auth.scopes : ["*"];
+      const catalog = [
+        { group: "discovery", tools: ["list_capabilities", "get_deep_links", "list_projects", "search_platform"] },
+        { group: "forms_applications", tools: ["list_interview_forms", "get_interview_form", "submit_application", "list_applications", "get_application"], scopes: ["forms:read", "applications:read", "applications:write"] },
+        { group: "interviews", tools: ["list_interviews", "get_interview", "create_interview"], scopes: ["interviews:read", "interviews:write"] },
+        { group: "candidates_invites", tools: ["list_candidates", "get_candidate", "invite_candidate"], scopes: ["candidates:read", "invites:write"] },
+        { group: "sessions_results", tools: ["list_sessions", "get_session", "get_result", "get_transcript", "get_session_results"], scopes: ["sessions:read", "results:read", "transcripts:read"] },
+        { group: "ai_usage", tools: ["get_ai_usage", "get_ai_key_tiers"], scopes: ["interviews:read"] },
+      ];
+      const out: Record<string, unknown> = {
+        server: "resiliencesoft-interview-ai",
+        version: "2.0.0",
+        organization_id: auth.organizationId,
+        key_scopes: scopes,
+        project_count: auth.projectIds.length,
+        mcp_url: `${base}/api/mcp`,
+        openapi_url: `${base}/api/v1/openapi.json`,
+        rest_base: `${base}/api/v1`,
+        catalog,
+        auth: {
+          preferred: "Authorization: Bearer rsi_… (header only; never paste the key into chat)",
+          fallback_query:
+            "?key=rsi_… only for ChatGPT no-auth connectors — use a dedicated least-privilege key and rotate if the URL leaks",
+          never_expose: [
+            "AI provider API keys",
+            "AUTH_SECRET / DB credentials",
+            "webhook signing secrets",
+            "raw inviteToken (use invite_url)",
+            "key prefixes/hints",
+          ],
+        },
+        security:
+          "All tool responses are sanitized. Prefer least-privilege scopes; avoid '*'. Secrets stay in Settings UI / encrypted storage.",
+      };
+      if (detail !== "summary") {
+        out.playbooks = [
+          "Form hire: list_interview_forms → get_interview_form → submit_application → get_application",
+          "Direct invite: list_interviews → invite_candidate → list_candidates → get_result",
+          "Create + invite: create_interview → invite_candidate",
+          "Review: search_platform / list_sessions → get_result → get_transcript → get_deep_links",
+        ];
+        out.dashboard_paths = {
+          sessions: "/sessions",
+          organizations: "/organizations",
+          developers_mcp: "/developers?tab=mcp",
+          interview_editor: "/interviews/{interview_id}/edit",
+          session_report: "/interviews/{interview_id}/edit/sessions?session={session_id}",
+          form_public: "/f/{form_public_id}",
+          candidate_invite: "/i/invite/{token}",
+        };
+      }
+      return ok(out);
+    },
+    { readOnlyHint: true },
+  );
+
+  tool(
+    "list_projects",
+    "List projects this API key can access (id, name). Use before create_interview if you need to know where content lands.",
+    "interviews:read",
+    {
+      unused: z.boolean().optional().describe("Unused; kept for clients that require a non-empty schema."),
+    },
+    async () => {
+      if (!auth.projectIds.length) return ok([]);
+      const { data } = await supabaseAdmin
+        .from("projects")
+        .select("id, name, description, createdAt, updatedAt")
+        .in("id", auth.projectIds)
+        .order("updatedAt", { ascending: false });
+      return ok(
+        (data ?? []).map((p) => ({
+          id: p.id,
+          name: p.name,
+          description: p.description ?? null,
+          created_at: p.createdAt,
+          updated_at: p.updatedAt,
+        })),
+      );
+    },
+    { readOnlyHint: true },
+  );
+
+  tool(
+    "search_platform",
+    "Search interviews, candidates and sessions by free text (name, email, title). Returns compact matches with ids for follow-up tools. Uses whichever scopes this key has.",
+    null,
+    {
+      q: z.string().trim().min(1).max(200).describe("Search text, e.g. candidate email or interview title."),
+      limit: z.number().int().min(1).max(50).default(15),
+    },
+    async ({ q, limit }) => {
+      const like = `%${q.replace(/[%_]/g, "")}%`;
+      const out: {
+        interviews: unknown[];
+        candidates: unknown[];
+        sessions: unknown[];
+        skipped: string[];
+      } = { interviews: [], candidates: [], sessions: [], skipped: [] };
+
+      if (!auth.projectIds.length) return ok({ q, ...out, note: "API key has no accessible projects" });
+
+      if (keyHasScope(auth.scopes, "interviews:read")) {
+        const { data } = await supabaseAdmin
+          .from("interviews")
+          .select("id, title, isActive, updatedAt")
+          .in("projectId", auth.projectIds)
+          .ilike("title", like)
+          .order("updatedAt", { ascending: false })
+          .limit(limit);
+        out.interviews = data ?? [];
+      } else out.skipped.push("interviews:read");
+
+      const { data: ivs } = await supabaseAdmin.from("interviews").select("id, title").in("projectId", auth.projectIds);
+      const interviewIds = (ivs ?? []).map((i) => i.id as string);
+      const titleById = new Map((ivs ?? []).map((i) => [i.id as string, i.title as string]));
+
+      if (keyHasScope(auth.scopes, "candidates:read") && interviewIds.length) {
+        const [byName, byEmail] = await Promise.all([
+          supabaseAdmin
+            .from("candidates")
+            .select("id, name, email, interviewId, sessionId, createdAt")
+            .in("interviewId", interviewIds)
+            .ilike("name", like)
+            .limit(limit),
+          supabaseAdmin
+            .from("candidates")
+            .select("id, name, email, interviewId, sessionId, createdAt")
+            .in("interviewId", interviewIds)
+            .ilike("email", like)
+            .limit(limit),
+        ]);
+        const map = new Map<string, unknown>();
+        for (const row of [...(byName.data ?? []), ...(byEmail.data ?? [])]) map.set(row.id as string, row);
+        out.candidates = [...map.values()].slice(0, limit);
+      } else if (!keyHasScope(auth.scopes, "candidates:read")) out.skipped.push("candidates:read");
+
+      if (keyHasScope(auth.scopes, "sessions:read") && interviewIds.length) {
+        const [byName, byEmail] = await Promise.all([
+          supabaseAdmin
+            .from("sessions")
+            .select("id, interviewId, status, participantName, participantEmail, completedAt, createdAt")
+            .in("interviewId", interviewIds)
+            .ilike("participantName", like)
+            .limit(limit),
+          supabaseAdmin
+            .from("sessions")
+            .select("id, interviewId, status, participantName, participantEmail, completedAt, createdAt")
+            .in("interviewId", interviewIds)
+            .ilike("participantEmail", like)
+            .limit(limit),
+        ]);
+        const map = new Map<string, Record<string, unknown>>();
+        for (const row of [...(byName.data ?? []), ...(byEmail.data ?? [])]) {
+          map.set(row.id as string, {
+            ...row,
+            interview_title: titleById.get(row.interviewId as string) ?? null,
+          });
+        }
+        out.sessions = [...map.values()].slice(0, limit);
+      } else if (!keyHasScope(auth.scopes, "sessions:read")) out.skipped.push("sessions:read");
+
+      return ok({ q, ...out });
+    },
+    { readOnlyHint: true },
+  );
+
+  tool(
+    "get_candidate",
+    "Get one candidate by id: contact, invite token/url, decision, linked session id, interview id.",
+    "candidates:read",
+    { candidate_id: z.string().uuid() },
+    async ({ candidate_id }) => {
+      const { data: c } = await supabaseAdmin
+        .from("candidates")
+        .select("id, name, email, phone, interviewId, sessionId, inviteToken, expiresAt, decisionStatus, createdAt, notes")
+        .eq("id", candidate_id)
+        .maybeSingle();
+      if (!c) return fail("NOT_FOUND", "Candidate not found");
+      const r = await interviewInScope(c.interviewId as string, auth);
+      if (r.error) return r.error;
+      const token = c.inviteToken as string | null;
+      return ok({
+        id: c.id,
+        name: c.name,
+        email: c.email,
+        phone: c.phone,
+        interview_id: c.interviewId,
+        session_id: c.sessionId,
+        decision_status: c.decisionStatus ?? "none",
+        invite_expires_at: c.expiresAt,
+        invite_url: token ? `${base}/i/invite/${token}` : null,
+        notes: c.notes ?? null,
+        created_at: c.createdAt,
+        dashboard: {
+          sessions: `${base}/sessions`,
+          session_report:
+            c.sessionId && c.interviewId
+              ? `${base}/interviews/${c.interviewId}/edit/sessions?session=${c.sessionId}`
+              : null,
+        },
+      });
+    },
+    { readOnlyHint: true },
+  );
+
+  tool(
+    "get_deep_links",
+    "Build dashboard and candidate-facing URLs for this deployment. Pass optional ids to get concrete links agents can show humans.",
+    null,
+    {
+      interview_id: z.string().uuid().optional(),
+      session_id: z.string().uuid().optional(),
+      candidate_id: z.string().uuid().optional(),
+      form_public_id: z.string().optional().describe("Form public id frm_…"),
+      invite_token: z.string().optional(),
+    },
+    async (a) => {
+      const links: Record<string, string | null> = {
+        home: base,
+        login: `${base}/login`,
+        sessions: `${base}/sessions`,
+        organizations: `${base}/organizations`,
+        developers_mcp: `${base}/developers?tab=mcp`,
+        integrations_forms: `${base}/integrations/forms`,
+        openapi: `${base}/api/v1/openapi.json`,
+        mcp: `${base}/api/mcp`,
+        interview_editor: a.interview_id ? `${base}/interviews/${a.interview_id}/edit` : null,
+        session_report:
+          a.interview_id && a.session_id
+            ? `${base}/interviews/${a.interview_id}/edit/sessions?session=${a.session_id}`
+            : null,
+        form_public: a.form_public_id ? `${base}/f/${a.form_public_id}` : null,
+        candidate_invite: a.invite_token ? `${base}/i/invite/${a.invite_token}` : null,
+      };
+      if (a.candidate_id && keyHasScope(auth.scopes, "candidates:read")) {
+        const { data: c } = await supabaseAdmin
+          .from("candidates")
+          .select("interviewId, sessionId, inviteToken")
+          .eq("id", a.candidate_id)
+          .maybeSingle();
+        if (c) {
+          const r = await interviewInScope(c.interviewId as string, auth);
+          if (!r.error) {
+            links.candidate_invite = c.inviteToken ? `${base}/i/invite/${c.inviteToken}` : links.candidate_invite;
+            links.interview_editor = `${base}/interviews/${c.interviewId}/edit`;
+            if (c.sessionId) {
+              links.session_report = `${base}/interviews/${c.interviewId}/edit/sessions?session=${c.sessionId}`;
+            }
+          }
+        }
+      }
+      return ok({ base, links });
+    },
+    { readOnlyHint: true },
+  );
+
+  // MCP prompts — ready-made workflows any agent can invoke.
+  server.registerPrompt(
+    "hire_via_form",
+    {
+      title: "Hire via application form",
+      description: "Guide: find a published form, submit a candidate, then track status/results.",
+      argsSchema: {
+        candidate_name: z.string().describe("Candidate full name"),
+        candidate_email: z.string().optional().describe("Email if known"),
+      },
+    },
+    async (args) => ({
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: `Use ResilienceSoft MCP tools to hire ${args.candidate_name}${args.candidate_email ? ` <${args.candidate_email}>` : ""}.\n1) list_capabilities\n2) list_interview_forms status=published\n3) get_interview_form for the best form\n4) submit_application with required answers\n5) Return interview_url and application id\n6) Tell me how to poll get_application / get_result.`,
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
+    "invite_to_interview",
+    {
+      title: "Invite candidate to an interview",
+      description: "Create or pick an interview, invite a candidate, return the invite link.",
+      argsSchema: {
+        candidate_name: z.string(),
+        candidate_email: z.string().email().optional(),
+        interview_title_hint: z.string().optional().describe("Substring to match interview title"),
+        send_email: z.string().optional().describe("true to email the invite if delivery is configured"),
+      },
+    },
+    async (args) => ({
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: `Invite ${args.candidate_name}${args.candidate_email ? ` (${args.candidate_email})` : ""} using MCP.\n1) list_interviews${args.interview_title_hint ? ` and pick one matching "${args.interview_title_hint}"` : ""}\n2) invite_candidate with interview_id, name, email${args.send_email === "true" ? ", send.email=true" : " (do not send unless asked)"}\n3) Return invite_url and get_deep_links for the dashboard.`,
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
+    "review_session",
+    {
+      title: "Review a completed session",
+      description: "Find a session and summarize score, recommendation, strengths/weaknesses and transcript highlights.",
+      argsSchema: {
+        candidate_email: z.string().email().optional(),
+        session_id: z.string().uuid().optional(),
+      },
+    },
+    async (args) => ({
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: args.session_id
+              ? `Review session ${args.session_id}: get_session → get_result → get_transcript. Summarize hire recommendation and cite transcript. Include get_deep_links session_report.`
+              : `Find sessions${args.candidate_email ? ` for ${args.candidate_email}` : ""} via list_sessions or search_platform, then get_result + get_transcript. Summarize clearly for a hiring manager.`,
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerResource(
+    "agent_playbook",
+    "skillmark://agent/playbook",
+    {
+      title: "Agent playbook",
+      description: "How any MCP agent should operate this web app",
+      mimeType: "text/markdown",
+    },
+    async () => ({
+      contents: [
+        {
+          uri: "skillmark://agent/playbook",
+          mimeType: "text/markdown",
+          text: `# ResilienceSoft Interview MCP playbook\n\n${INSTRUCTIONS}\n\nOpenAPI: ${base}/api/v1/openapi.json\nMCP: ${base}/api/mcp\n`,
+        },
+      ],
+    }),
+  );
+
+  server.registerResource(
+    "openapi",
+    "skillmark://openapi",
+    {
+      title: "Public REST OpenAPI",
+      description: "URL of the OpenAPI 3 document for /api/v1 (same contracts as many MCP tools)",
+      mimeType: "text/plain",
+    },
+    async () => ({
+      contents: [
+        {
+          uri: "skillmark://openapi",
+          mimeType: "text/plain",
+          text: `${base}/api/v1/openapi.json`,
+        },
+      ],
+    }),
   );
 
   return server;
