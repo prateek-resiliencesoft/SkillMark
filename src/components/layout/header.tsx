@@ -405,26 +405,17 @@ export function Header({ sidebarToggle }: { sidebarToggle?: React.ReactNode }) {
           </nav>
         ) : null}
       </div>
-      <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2 relative" style={{ zIndex: 10002 }}>
-        <ThemeSwitcherButton />
-        <TourHeaderButton />
-      </div>
+      <HeaderTrailingActions />
     </header>
   );
 }
 
-function TourHeaderButton() {
-  const tour = useTourSafe();
-  const [checklistOpen, setChecklistOpen] = useState(false);
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const handleClose = useCallback(() => setChecklistOpen(false), []);
-  const { t } = useAppLocale();
-
+/** Hide theme + tour controls while a Sheet/Dialog is open (they sit above z-50 sheets). */
+function useOpenDialog() {
+  const [open, setOpen] = useState(false);
   useEffect(() => {
     const check = () => {
-      setSheetOpen(
-        !!document.querySelector('[role="dialog"][data-state="open"]'),
-      );
+      setOpen(!!document.querySelector('[role="dialog"][data-state="open"]'));
     };
     check();
     const mo = new MutationObserver(check);
@@ -436,6 +427,32 @@ function TourHeaderButton() {
     });
     return () => mo.disconnect();
   }, []);
+  return open;
+}
+
+function HeaderTrailingActions() {
+  const dialogOpen = useOpenDialog();
+  return (
+    <div
+      className={`ml-auto flex shrink-0 items-center gap-1 sm:gap-2 relative ${
+        dialogOpen ? "" : "z-[10002]"
+      }`}
+    >
+      {!dialogOpen && <ThemeSwitcherButton />}
+      <TourHeaderButton dialogOpen={dialogOpen} />
+    </div>
+  );
+}
+
+function TourHeaderButton({ dialogOpen }: { dialogOpen: boolean }) {
+  const tour = useTourSafe();
+  const [checklistOpen, setChecklistOpen] = useState(false);
+  const handleClose = useCallback(() => setChecklistOpen(false), []);
+  const { t } = useAppLocale();
+
+  useEffect(() => {
+    if (dialogOpen) setChecklistOpen(false);
+  }, [dialogOpen]);
 
   useEffect(() => {
     if (!tour?.showRecoveryHint) return;
@@ -443,7 +460,7 @@ function TourHeaderButton() {
     return () => clearTimeout(timer);
   }, [tour]);
 
-  if (!tour || sheetOpen) return null;
+  if (!tour || dialogOpen) return null;
   const showDot = !tour.completed;
 
   const handleIconClick = () => {
@@ -470,8 +487,7 @@ function TourHeaderButton() {
       <TourChecklist open={checklistOpen} onClose={handleClose} />
       {tour.showRecoveryHint && (
         <div
-          className="absolute right-0 top-full mt-1 w-56 rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-xl"
-          style={{ zIndex: 10003 }}
+          className="absolute right-0 top-full mt-1 w-56 rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-xl z-[10003]"
         >
           <div className="absolute -top-[6px] right-3.5 h-[11px] w-[11px] rotate-45 rounded-tl-[3px] border-l border-t border-border bg-popover" />
           <p className="text-xs text-muted-foreground leading-relaxed">

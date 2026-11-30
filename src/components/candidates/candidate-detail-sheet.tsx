@@ -425,8 +425,8 @@ export function CandidateDetailSheet({
   return (
     <>
       <Sheet open={open} onOpenChange={requestClose}>
-        <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-xl md:max-w-2xl">
-          <SheetHeader className="border-b bg-gradient-to-br from-primary/10 via-background to-background p-5 text-left">
+        <SheetContent side="right" className="flex h-full w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-xl md:max-w-2xl">
+          <SheetHeader className="border-b bg-gradient-to-br from-primary/10 via-background to-background p-5 pr-12 text-left">
             {q.isLoading || !c ? (
               <div className="flex items-center gap-3">
                 <Skeleton className="h-12 w-12 rounded-full" />
@@ -472,7 +472,7 @@ export function CandidateDetailSheet({
                   </div>
                 </div>
                 {!editing && (
-                  <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+                  <Button size="sm" variant="outline" className="shrink-0" onClick={() => setEditing(true)}>
                     <Pencil className="mr-1.5 h-3.5 w-3.5" />
                     Edit
                   </Button>
@@ -483,7 +483,7 @@ export function CandidateDetailSheet({
 
           {c && !editing && <RoundSwitcher state={rounds} />}
 
-          <div className="flex-1 overflow-y-auto p-5 code-scrollbar">
+          <div className="min-h-0 flex-1 overflow-y-auto p-5 code-scrollbar">
             {q.isError && <p className="text-sm text-destructive">{q.error.message}</p>}
             {c && editing && (
               <div className="space-y-3">
