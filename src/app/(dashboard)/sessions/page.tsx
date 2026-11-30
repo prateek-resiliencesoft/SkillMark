@@ -1719,13 +1719,14 @@ export default function CandidatesPage() {
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
+                              aria-label={isZh ? "编辑" : "Edit session details"}
                               title={isZh ? "编辑" : "Edit session details"}
                               onClick={() => {
                                 setDetailEdit(true);
                                 setDetailId(row.id);
                               }}
                             >
-                              <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                              <Pencil className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
                             </Button>
                           )}
                           {hasSession && (
@@ -1733,12 +1734,15 @@ export default function CandidatesPage() {
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
+                              aria-label={
+                                isZh ? "查看会话详情" : "View session details"
+                              }
                               title={
                                 isZh ? "查看会话详情" : "View session details"
                               }
                               onClick={() => handleRowClick(row)}
                             >
-                              <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
+                              <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
                             </Button>
                           )}
                         </TableCell>

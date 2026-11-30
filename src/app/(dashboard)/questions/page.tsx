@@ -172,21 +172,25 @@ function SortableHead({
   const isActive = activeKey === sortKey;
   return (
     <TableHead
-      className="group cursor-pointer select-none whitespace-nowrap hover:text-foreground"
-      onClick={() => onSort(sortKey)}
+      aria-sort={isActive ? (direction === "asc" ? "ascending" : "descending") : "none"}
+      className="p-0 whitespace-nowrap"
     >
-      <span className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className="group inline-flex h-12 w-full items-center gap-1 px-4 text-left font-medium select-none hover:text-foreground"
+      >
         {label}
         {isActive ? (
           direction === "asc" ? (
-            <ArrowUp className="h-3.5 w-3.5" />
+            <ArrowUp className="h-3.5 w-3.5" aria-hidden />
           ) : (
-            <ArrowDown className="h-3.5 w-3.5" />
+            <ArrowDown className="h-3.5 w-3.5" aria-hidden />
           )
         ) : (
-          <ArrowUpDown className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" />
+          <ArrowUpDown className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" aria-hidden />
         )}
-      </span>
+      </button>
     </TableHead>
   );
 }
@@ -732,10 +736,11 @@ export default function QuestionsPage() {
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8"
+                          aria-label={isZh ? "复制到其他面试" : "Copy to interview"}
                           title={isZh ? "复制到其他面试" : "Copy to interview"}
                           onClick={() => setCopyDialog(q)}
                         >
-                          <Copy className="h-4 w-4 text-muted-foreground" />
+                          <Copy className="h-4 w-4 text-muted-foreground" aria-hidden />
                         </Button>
                       </TableCell>
                     </TableRow>

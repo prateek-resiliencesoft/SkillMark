@@ -449,21 +449,25 @@ function SortableHead({
   const isActive = activeKey === sortKey;
   return (
     <TableHead
-      className="group cursor-pointer select-none whitespace-nowrap hover:text-foreground"
-      onClick={() => onSort(sortKey)}
+      aria-sort={isActive ? (direction === "asc" ? "ascending" : "descending") : "none"}
+      className="p-0 whitespace-nowrap"
     >
-      <span className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className="group inline-flex h-12 w-full items-center gap-1 px-4 text-left font-medium select-none hover:text-foreground"
+      >
         {label}
         {isActive ? (
           direction === "asc" ? (
-            <ArrowUp className="h-3.5 w-3.5" />
+            <ArrowUp className="h-3.5 w-3.5" aria-hidden />
           ) : (
-            <ArrowDown className="h-3.5 w-3.5" />
+            <ArrowDown className="h-3.5 w-3.5" aria-hidden />
           )
         ) : (
-          <ArrowUpDown className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" />
+          <ArrowUpDown className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" aria-hidden />
         )}
-      </span>
+      </button>
     </TableHead>
   );
 }
@@ -1200,21 +1204,25 @@ export function CandidateManager({
                           }
                           onCheckedChange={toggleSelectAll}
                         />
-                        <span
-                          className="inline-flex cursor-pointer items-center gap-1 select-none whitespace-nowrap hover:text-foreground"
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 select-none whitespace-nowrap hover:text-foreground"
                           onClick={() => handleSort("name")}
                         >
                           Name
                           {sortKey === "name" ? (
                             sortDir === "asc" ? (
-                              <ArrowUp className="h-3.5 w-3.5" />
+                              <ArrowUp className="h-3.5 w-3.5" aria-hidden />
                             ) : (
-                              <ArrowDown className="h-3.5 w-3.5" />
+                              <ArrowDown className="h-3.5 w-3.5" aria-hidden />
                             )
                           ) : (
-                            <ArrowUpDown className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" />
+                            <ArrowUpDown
+                              className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40"
+                              aria-hidden
+                            />
                           )}
-                        </span>
+                        </button>
                       </div>
                     </TableHead>
                     {/* Dynamic columns (skip name — it's frozen) */}
@@ -1250,8 +1258,9 @@ export function CandidateManager({
                             variant="ghost"
                             size="icon"
                             className="h-7 w-7"
+                            aria-label="Column settings"
                           >
-                            <Settings className="h-4 w-4 text-muted-foreground" />
+                            <Settings className="h-4 w-4 text-muted-foreground" aria-hidden />
                           </Button>
                         </PopoverTrigger>
                         <PopoverContent align="end" className="w-48 p-1">
@@ -1515,10 +1524,11 @@ export function CandidateManager({
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
+                              aria-label="Edit session details"
                               title="Edit session details"
                               onClick={() => setDetail({ id: row.id, edit: true })}
                             >
-                              <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                              <Pencil className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
                             </Button>
                           )}
                           {row.type === "candidate" && hasResume(row) && (
@@ -1526,6 +1536,7 @@ export function CandidateManager({
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
+                              aria-label="View resume"
                               title="View resume"
                               onClick={async () => {
                                 try {
@@ -1553,7 +1564,7 @@ export function CandidateManager({
                                 }
                               }}
                             >
-                              <FileText className="h-3.5 w-3.5 text-muted-foreground" />
+                              <FileText className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
                             </Button>
                           )}
                           {hasSession && (status === "COMPLETED" || status === "ABANDONED" || status === "DISQUALIFIED" || (status === "IN_PROGRESS" && !!session.interviewBeganAt)) ? (
@@ -1561,23 +1572,25 @@ export function CandidateManager({
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
+                              aria-label="View report"
                               title="View report"
                               onClick={() => onViewSession(session.id)}
                             >
-                              <ClipboardList className="h-3.5 w-3.5 text-muted-foreground" />
+                              <ClipboardList className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
                             </Button>
                           ) : row.type === "candidate" && row.inviteToken ? (
                             <Button
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
+                              aria-label="Copy invite link"
                               title="Copy invite link"
                               data-tour="copy-link"
                               onClick={() =>
                                 handleCopyInviteLink(row.inviteToken!)
                               }
                             >
-                              <LinkIcon className="h-3.5 w-3.5 text-muted-foreground" />
+                              <LinkIcon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
                             </Button>
                           ) : null}
                           {row.type === "candidate" && row.inviteToken ? (() => {
@@ -1591,13 +1604,14 @@ export function CandidateManager({
                                   variant="ghost"
                                   size="icon"
                                   className="h-7 w-7"
+                                  aria-label="Extend expiry"
                                   title="Extend expiry"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setExtendFor({ id: row.id, name: row.name, expiresAt: row.expiresAt });
                                   }}
                                 >
-                                  <CalendarClock className="h-3.5 w-3.5 text-primary" />
+                                  <CalendarClock className="h-3.5 w-3.5 text-primary" aria-hidden />
                                 </Button>
                               );
                             }
@@ -1619,10 +1633,11 @@ export function CandidateManager({
                                     variant="ghost"
                                     size="icon"
                                     className="h-7 w-7"
+                                    aria-label={fresh ? "Send new link" : "Resend invite"}
                                     title={fresh ? "Send new link" : "Resend invite"}
                                     disabled={resendInviteMutation.isLoading || sendNewLinkMutation.isLoading}
                                   >
-                                    <Send className="h-3.5 w-3.5 text-muted-foreground" />
+                                    <Send className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
                                   </Button>
                                 </PopoverTrigger>
                                 <PopoverContent align="end" className="w-64 space-y-3 p-3">

@@ -154,24 +154,25 @@ function SortableHead({
   const isActive = activeKey === sortKey;
   return (
     <TableHead
-      className={cn(
-        "group cursor-pointer select-none whitespace-nowrap hover:text-foreground",
-        className,
-      )}
-      onClick={() => onSort(sortKey)}
+      aria-sort={isActive ? (direction === "asc" ? "ascending" : "descending") : "none"}
+      className={cn("p-0 whitespace-nowrap", className)}
     >
-      <span className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className="group inline-flex h-12 w-full items-center gap-1 px-4 text-left font-medium select-none hover:text-foreground"
+      >
         {label}
         {isActive ? (
           direction === "asc" ? (
-            <ArrowUp className="h-3.5 w-3.5" />
+            <ArrowUp className="h-3.5 w-3.5" aria-hidden />
           ) : (
-            <ArrowDown className="h-3.5 w-3.5" />
+            <ArrowDown className="h-3.5 w-3.5" aria-hidden />
           )
         ) : (
-          <ArrowUpDown className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" />
+          <ArrowUpDown className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" aria-hidden />
         )}
-      </span>
+      </button>
     </TableHead>
   );
 }
@@ -521,9 +522,10 @@ export default function InterviewsPage() {
           variant="ghost"
           size="icon"
           className="h-7 w-7 shrink-0"
+          aria-label="Interview actions"
           onClick={(e) => e.stopPropagation()}
         >
-          <MoreVertical className="h-4 w-4" />
+          <MoreVertical className="h-4 w-4" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align={align} onClick={(e) => e.stopPropagation()}>
@@ -596,17 +598,21 @@ export default function InterviewsPage() {
               variant={viewMode === "card" ? "default" : "ghost"}
               size="icon"
               className="h-7 w-7"
+              aria-label="Card view"
+              aria-pressed={viewMode === "card"}
               onClick={() => setViewMode("card")}
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
+              <LayoutGrid className="h-3.5 w-3.5" aria-hidden />
             </Button>
             <Button
               variant={viewMode === "table" ? "default" : "ghost"}
               size="icon"
               className="h-7 w-7"
+              aria-label="Table view"
+              aria-pressed={viewMode === "table"}
               onClick={() => setViewMode("table")}
             >
-              <List className="h-3.5 w-3.5" />
+              <List className="h-3.5 w-3.5" aria-hidden />
             </Button>
           </div>
           <Button

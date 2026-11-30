@@ -86,6 +86,10 @@ function ThemeToggle() {
           return (
             <button
               key={opt.value}
+              type="button"
+              aria-label={opt.label}
+              aria-pressed={isSelected}
+              title={opt.label}
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -107,7 +111,7 @@ function ThemeToggle() {
                   transition={{ type: "spring", stiffness: 450, damping: 35 }}
                 />
               )}
-              <opt.icon className="relative z-10 h-4 w-4" />
+              <opt.icon className="relative z-10 h-4 w-4" aria-hidden />
             </button>
           );
         })}
