@@ -55,7 +55,8 @@ import { getSessionOverallScore } from "@/lib/session-score";
 import { ScoreWithBreakdown } from "@/components/session/score-with-breakdown";
 import { trpc } from "@/lib/trpc/client";
 import { StatusLegend, StatusPill } from "@/components/interview/session-status-pill";
-import { DecisionCell, RoundChipsCell, SessionStatusCell } from "@/components/sessions/session-table-cells";
+import { cn } from "@/lib/utils";
+import { DecisionCell, RoundChipsCell, SESSION_ROW_ACTIONS, SessionStatusCell } from "@/components/sessions/session-table-cells";
 import { formatSessionStatusLabel } from "@/lib/preflight";
 import { latestRoundStatus } from "@/lib/round-details";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -77,7 +78,6 @@ import {
     ChevronLeft,
     ChevronRight,
     CircleDot,
-    ClipboardList,
     Clock,
     Download,
     FileSpreadsheet,
@@ -1532,8 +1532,8 @@ export function CandidateManager({
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
-                              aria-label="View resume"
-                              title="View resume"
+                              aria-label={SESSION_ROW_ACTIONS.resume.label}
+                              title={SESSION_ROW_ACTIONS.resume.label}
                               onClick={async () => {
                                 try {
                                   const cv = await utils.candidate.resumeAccess.fetch({
@@ -1560,7 +1560,7 @@ export function CandidateManager({
                                 }
                               }}
                             >
-                              <FileText className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+                              <SESSION_ROW_ACTIONS.resume.Icon className={cn("h-3.5 w-3.5", SESSION_ROW_ACTIONS.resume.tone)} aria-hidden />
                             </Button>
                           )}
                           {hasSession && (status === "COMPLETED" || status === "ABANDONED" || status === "DISQUALIFIED" || (status === "IN_PROGRESS" && !!session.interviewBeganAt)) ? (
@@ -1568,11 +1568,11 @@ export function CandidateManager({
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
-                              aria-label="View report"
-                              title="View report"
+                              aria-label={SESSION_ROW_ACTIONS.session.label}
+                              title={SESSION_ROW_ACTIONS.session.label}
                               onClick={() => onViewSession(session.id)}
                             >
-                              <ClipboardList className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+                              <SESSION_ROW_ACTIONS.session.Icon className={cn("h-3.5 w-3.5", SESSION_ROW_ACTIONS.session.tone)} aria-hidden />
                             </Button>
                           ) : row.type === "candidate" && row.inviteToken ? (
                             <Button
