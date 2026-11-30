@@ -24,6 +24,7 @@ import {
   assertCanManage,
   hashRoundToken,
   isOpenRound,
+  isProjectManager,
   loadRoundAccess,
   newRoundToken,
   requireProjectManager,
@@ -366,6 +367,25 @@ export const roundTwoRouter = router({
       reportStatus: rt.reportStatus as string,
       title: rt.title as string,
     };
+  }),
+
+  /**
+   * Can the caller create Round 2 for this candidate (same check as createDraft), and the
+   * candidate's decision. Drives the "Create Round 2" button on the session details screen.
+   */
+  createEligibility: protectedProcedure.input(z.object({ candidateId: z.string() })).query(async ({ ctx, input }) => {
+    const { data: c } = await ctx.supabase
+      .from("candidates")
+      .select('id, "decisionStatus", interview:interviews!inner(projectId, project:projects!inner(organizationId))')
+      .eq("id", input.candidateId)
+      .maybeSingle();
+    if (!c) throw new TRPCError({ code: "NOT_FOUND", message: "Candidate not found" });
+    const iv = c.interview as unknown as { projectId: string; project: { organizationId: string } };
+    if (!(await hasProjectAccess(ctx.supabase, iv.projectId, ctx.user.id))) {
+      throw new TRPCError({ code: "FORBIDDEN" });
+    }
+    const canManage = await isProjectManager(ctx.supabase, iv.project.organizationId, iv.projectId, ctx.user.id);
+    return { canManage, decisionStatus: ((c as { decisionStatus?: string | null }).decisionStatus ?? "none") as string };
   }),
 
   /**

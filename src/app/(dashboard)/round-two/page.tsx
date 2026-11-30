@@ -1,5 +1,6 @@
 "use client";
 
+import { formatInstantDdMm } from "@/lib/date-time-picker";
 import { useProject } from "@/components/project-provider";
 import { CreateRoundTwoSheet } from "@/components/round-two/create-round-two-sheet";
 import { RecommendationBadge, RoundTwoStatusBadge } from "@/components/round-two/status-badge";
@@ -14,7 +15,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 function fmt(d: string | null | undefined) {
-  return d ? new Date(d).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
+  return formatInstantDdMm(d) || "—";
 }
 
 export default function RoundTwoPage() {

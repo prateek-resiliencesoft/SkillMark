@@ -11,11 +11,11 @@ export type CandidateDecisionStatus = (typeof CANDIDATE_DECISION_STATUSES)[numbe
 export function decisionStatusLabel(status: string | null | undefined): string {
   switch (status) {
     case "approved":
-      return "Approved";
+      return "R1 Approved";
     case "rejected":
-      return "Rejected";
+      return "R1 Rejected";
     case "followup_sent":
-      return "Follow-up sent";
+      return "R1 Follow-up sent";
     default:
       return "";
   }
