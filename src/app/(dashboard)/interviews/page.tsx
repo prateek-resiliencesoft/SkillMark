@@ -1,5 +1,6 @@
 "use client";
 
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { useAppLocale } from "@/components/app-locale-provider";
 import { useState, useCallback, useMemo } from "react";
 import Link from "next/link";
@@ -196,6 +197,7 @@ export default function InterviewsPage() {
   const utils = trpc.useUtils();
   const { currentProject } = useProject();
   const projectId = currentProject?.id;
+  const { can: canPerm } = useOrgPermissions();
   const interviews = trpc.interview.list.useQuery(
     { limit: 100, projectId: projectId ?? undefined },
     { enabled: !!projectId },
@@ -705,7 +707,7 @@ export default function InterviewsPage() {
           Export
         </Button>
 
-        {selectedIds.size > 0 && (
+        {selectedIds.size > 0 && canPerm("interviews.delete") && (
           <>
             <Button
               variant="destructive"

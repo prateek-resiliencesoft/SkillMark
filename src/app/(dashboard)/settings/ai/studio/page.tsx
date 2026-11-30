@@ -1,5 +1,6 @@
 "use client";
 
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { useOrg } from "@/components/org-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -109,8 +110,9 @@ function workloadLabel(w: StudioModule["workload"]): string {
 
 export default function AiStudioPage() {
   const { currentOrg } = useOrg();
+  const { can: canPerm } = useOrgPermissions();
   const orgId = currentOrg?.id ?? "";
-  const canEdit = currentOrg?.role === "OWNER" || currentOrg?.role === "ADMIN";
+  const canEdit = canPerm("ai_keys.manage", currentOrg?.role === "OWNER" || currentOrg?.role === "ADMIN");
   const { toast } = useToast();
   const utils = trpc.useUtils();
 

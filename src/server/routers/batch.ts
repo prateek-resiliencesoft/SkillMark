@@ -1,4 +1,5 @@
 import { extractJson } from "@/lib/ai/extract-json";
+import { assertCan, getPermissions, permissionDeniedMessage } from "../permissions";
 import { normalizeInterviewerGender, resolveInterviewerName } from "@/lib/interviewer-persona";
 import { buildGeneratorPrompt } from "@/lib/ai/prompts/generator";
 import { resolveTaskModels } from "@/lib/ai/registry";
@@ -26,7 +27,7 @@ import {
 } from "../batch-access";
 import { mergeInviteMessages, type InviteMessages } from "@/lib/messaging/invite-messages";
 import { deliverEmail, deliverWhatsapp, loadDeliveryConfig } from "../invite-delivery";
-import { assertMinRole, protectedProcedure, router } from "../trpc";
+import { protectedProcedure, router } from "../trpc";
 
 const log = createLogger("routers/batch");
 
@@ -106,8 +107,8 @@ export const batchRouter = router({
     .input(z.object({ projectId: z.string().optional(), name: z.string().min(1).max(160), settings: batchSettings }))
     .mutation(async ({ ctx, input }) => {
       const projectId = input.projectId ?? (await resolveDefaultProjectId(ctx.supabase, ctx.user.id));
-      const { role } = await verifyProjectAccess(ctx.supabase, projectId, ctx.user.id, { write: true });
-      assertMinRole(role, "MEMBER");
+      const { role, organizationId } = await verifyProjectAccess(ctx.supabase, projectId, ctx.user.id, { write: true });
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "batches.manage", role);
 
       const { data, error } = await ctx.supabase
         .from("interview_batches")
@@ -122,7 +123,8 @@ export const batchRouter = router({
     .input(z.object({ projectId: z.string().optional() }))
     .query(async ({ ctx, input }) => {
       const projectId = input.projectId ?? (await resolveDefaultProjectId(ctx.supabase, ctx.user.id));
-      await verifyProjectAccess(ctx.supabase, projectId, ctx.user.id);
+      const access = await verifyProjectAccess(ctx.supabase, projectId, ctx.user.id);
+      await assertCan(ctx.supabase, access.organizationId, ctx.user.id, "batches.view", access.role);
 
       const { data: batches, error } = await ctx.supabase
         .from("interview_batches")
@@ -144,7 +146,11 @@ export const batchRouter = router({
     }),
 
   getById: protectedProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
-    const { batch, role } = await verifyBatchAccess(ctx.supabase, input.id, ctx.user.id);
+    const { batch, role, organizationId } = await verifyBatchAccess(ctx.supabase, input.id, ctx.user.id);
+    const perms = await getPermissions(ctx.supabase, organizationId, ctx.user.id, role);
+    if (!perms.has("batches.view")) {
+      throw new TRPCError({ code: "FORBIDDEN", message: permissionDeniedMessage("batches.view") });
+    }
 
     const { data: candidates, error } = await ctx.supabase
       .from("candidates")
@@ -211,7 +217,9 @@ export const batchRouter = router({
       name: batch.name as string,
       createdAt: batch.createdAt as string,
       settings: batch.settings as BatchSettings,
-      canEdit: role !== "VIEWER",
+      canEdit: perms.has("batches.manage"),
+      canDelete: perms.has("batches.delete"),
+      canRemoveCandidates: perms.has("candidates.delete"),
       autoLeftFollowup: !!(batchIv as { autoLeftFollowup?: boolean } | null)?.autoLeftFollowup,
       counts: summarize(rows.map((r) => ({ session: { status: r.status === "NOT_STARTED" ? undefined : r.status } }))),
       candidates: rows,
@@ -222,8 +230,8 @@ export const batchRouter = router({
   setAutoLeftFollowup: protectedProcedure
     .input(z.object({ batchId: z.string(), enabled: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      const { role } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
-      assertMinRole(role, "MEMBER");
+      const { role, organizationId } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "batches.manage", role);
       const { error } = await ctx.supabase
         .from("interviews")
         .update({ autoLeftFollowup: input.enabled })
@@ -258,7 +266,7 @@ export const batchRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const { batch, role, organizationId } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
-      assertMinRole(role, "MEMBER");
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "batches.manage", role);
       const settings = batch.settings as BatchSettings;
       const contactName = sanitizeContactName({
         name: input.contact.name,
@@ -462,8 +470,8 @@ export const batchRouter = router({
         }),
     )
     .mutation(async ({ ctx, input }) => {
-      const { batch, role } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
-      assertMinRole(role, "MEMBER");
+      const { batch, role, organizationId } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "batches.manage", role);
       const patch: Record<string, unknown> = {};
       if (input.name !== undefined) patch.name = input.name;
       if (input.settings && Object.keys(input.settings).length > 0) {
@@ -487,8 +495,8 @@ export const batchRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const { batch, role } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
-      assertMinRole(role, "MEMBER");
+      const { batch, role, organizationId } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "batches.manage", role);
       const prev = (batch.settings ?? {}) as BatchSettings;
       const next: BatchSettings = {
         ...prev,
@@ -519,8 +527,8 @@ export const batchRouter = router({
     .mutation(async ({ ctx, input }) => {
       const { data: c } = await ctx.supabase.from("candidates").select("batchId").eq("id", input.candidateId).single();
       if (!c?.batchId) throw new TRPCError({ code: "NOT_FOUND", message: "Candidate not found" });
-      const { role } = await verifyBatchAccess(ctx.supabase, c.batchId, ctx.user.id, { write: true });
-      assertMinRole(role, "MEMBER");
+      const { role, organizationId } = await verifyBatchAccess(ctx.supabase, c.batchId, ctx.user.id, { write: true });
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "batches.manage", role);
       const { error } = await ctx.supabase
         .from("candidates")
         .update({ name: input.name, email: input.email?.toLowerCase() ?? null, phone: input.phone, updatedAt: new Date().toISOString() })
@@ -536,8 +544,8 @@ export const batchRouter = router({
   removeCandidate: protectedProcedure
     .input(z.object({ batchId: z.string(), candidateId: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      const { role } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
-      assertMinRole(role, "MEMBER");
+      const { role, organizationId } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.delete", role);
 
       const { data: c, error: loadErr } = await ctx.supabase
         .from("candidates")
@@ -582,8 +590,8 @@ export const batchRouter = router({
   removeCandidates: protectedProcedure
     .input(z.object({ batchId: z.string(), candidateIds: z.array(z.string()).min(1).max(200) }))
     .mutation(async ({ ctx, input }) => {
-      const { role } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
-      assertMinRole(role, "MEMBER");
+      const { role, organizationId } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.delete", role);
 
       const { data: rows, error: loadErr } = await ctx.supabase
         .from("candidates")
@@ -651,8 +659,8 @@ export const batchRouter = router({
     .mutation(async ({ ctx, input }) => {
       const { data: c } = await ctx.supabase.from("candidates").select("batchId").eq("id", input.candidateId).single();
       if (!c?.batchId) throw new TRPCError({ code: "NOT_FOUND", message: "Candidate not found" });
-      const { role } = await verifyBatchAccess(ctx.supabase, c.batchId, ctx.user.id, { write: true });
-      assertMinRole(role, "MEMBER");
+      const { role, organizationId } = await verifyBatchAccess(ctx.supabase, c.batchId, ctx.user.id, { write: true });
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "batches.manage", role);
       const patch: Record<string, unknown> = { updatedAt: new Date().toISOString() };
       if (input.scheduledAt !== undefined) patch.scheduledAt = input.scheduledAt || null;
       if (input.expiresAt !== undefined) patch.expiresAt = input.expiresAt || null;
@@ -669,8 +677,8 @@ export const batchRouter = router({
   sendLeftFollowups: protectedProcedure
     .input(z.object({ batchId: z.string(), candidateIds: z.array(z.string()).max(500).optional() }))
     .mutation(async ({ ctx, input }) => {
-      const { role } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
-      assertMinRole(role, "MEMBER");
+      const { role, organizationId } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "batches.manage", role);
       let q = ctx.supabase
         .from("candidates")
         .select("id, sessionId, session:sessions!candidates_sessionId_fkey(status)")
@@ -717,7 +725,7 @@ export const batchRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const { batch, role, organizationId } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
-      assertMinRole(role, "MEMBER");
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "batches.manage", role);
       if (!input.channels.email && !input.channels.whatsapp) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "Choose at least one channel" });
       }
@@ -864,8 +872,8 @@ export const batchRouter = router({
     }),
 
   delete: protectedProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
-    const { role } = await verifyBatchAccess(ctx.supabase, input.id, ctx.user.id, { write: true });
-    assertMinRole(role, "ADMIN");
+    const { role, organizationId } = await verifyBatchAccess(ctx.supabase, input.id, ctx.user.id, { write: true });
+    await assertCan(ctx.supabase, organizationId, ctx.user.id, "batches.delete", role);
     // Interviews cascade to their candidates, questions and sessions.
     await ctx.supabase.from("interviews").delete().eq("batchId", input.id);
     const { error } = await ctx.supabase.from("interview_batches").delete().eq("id", input.id);

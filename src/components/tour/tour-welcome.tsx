@@ -55,13 +55,15 @@ export function TourWelcome() {
           <div className="flex items-center justify-center gap-4 pt-4">
             {!needsOrg && (
               <button
+                type="button"
                 onClick={tour.dismissWelcome}
                 className="text-sm text-gray-500 hover:text-gray-900 transition-colors"
               >
-                Remind me next time
+                Skip for now
               </button>
             )}
             <button
+              type="button"
               onClick={tour.acceptWelcome}
               disabled={isLoading}
               className="inline-flex items-center rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-white hover:bg-primary/90 transition-colors shadow-sm disabled:opacity-60"

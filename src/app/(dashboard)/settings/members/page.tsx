@@ -1,5 +1,6 @@
 "use client";
 
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { useAppLocale } from "@/components/app-locale-provider";
 import { useState } from "react";
 import { trpc } from "@/lib/trpc/client";
@@ -54,6 +55,7 @@ export default function ProjectMembersPage() {
   const { toast } = useToast();
   const { locale } = useAppLocale();
   const { currentOrg } = useOrg();
+  const { can: canPerm } = useOrgPermissions();
   const { currentProject } = useProject();
   const { user } = useAuth();
   const utils = trpc.useUtils();
@@ -120,8 +122,10 @@ export default function ProjectMembersPage() {
     },
   });
 
-  const isAdminRole =
-    currentOrg?.role === "OWNER" || currentOrg?.role === "ADMIN";
+  const isAdminRole = canPerm(
+    "members.manage",
+    currentOrg?.role === "OWNER" || currentOrg?.role === "ADMIN",
+  );
   const invitesQuery = trpc.orgMember.listInvites.useQuery(
     { organizationId: currentOrg?.id ?? "" },
     { enabled: !!currentOrg && isAdminRole },

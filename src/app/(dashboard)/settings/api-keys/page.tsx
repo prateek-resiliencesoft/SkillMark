@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { useOrg } from "@/components/org-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,7 +35,8 @@ function fmt(v: string | null | undefined) {
 export default function ApiKeysPage() {
   const { toast } = useToast();
   const { currentOrg } = useOrg();
-  const canManage = currentOrg?.role === "OWNER" || currentOrg?.role === "ADMIN";
+  const { can: canPerm } = useOrgPermissions();
+  const canManage = canPerm("ai_keys.manage", currentOrg?.role === "OWNER" || currentOrg?.role === "ADMIN");
   const utils = trpc.useUtils();
   const [name, setName] = useState("");
   const [env, setEnv] = useState<"live" | "test">("test");

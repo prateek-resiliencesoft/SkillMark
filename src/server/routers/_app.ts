@@ -6,6 +6,7 @@ import { codeRouter } from "./code";
 import { analysisRouter } from "./analysis";
 import { organizationRouter } from "./organization";
 import { orgMemberRouter } from "./orgMember";
+import { accessRouter } from "./access";
 import { projectRouter } from "./project";
 import { authRouter } from "./auth";
 import { apiKeyRouter } from "./apikey";
@@ -39,6 +40,7 @@ export const appRouter = router({
   analysis: analysisRouter,
   organization: organizationRouter,
   orgMember: orgMemberRouter,
+  access: accessRouter,
   project: projectRouter,
   apiKey: apiKeyRouter,
   webhook: webhookRouter,

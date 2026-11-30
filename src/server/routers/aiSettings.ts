@@ -21,6 +21,7 @@ import {
   type AiTaskModelsStored,
   decryptAiProviders,
 } from "@/lib/ai/credentials";
+import { assertCan } from "../permissions";
 import { checkVoiceModel, voiceBlockedReason } from "@/lib/ai/capabilities";
 import { listProviderModels } from "@/lib/ai/list-models";
 import { loadCatalogRows, loadUsdInr, upsertListedModels, withInrEstimate } from "@/lib/ai/studio/catalog";
@@ -35,7 +36,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { isPlatformAdmin } from "../tenant";
-import { assertMinRole, getOrgMembership, hasMinRole, protectedProcedure, router } from "../trpc";
+import { getOrgMembership, hasMinRole, protectedProcedure, router } from "../trpc";
 
 async function requireOrgAdmin(
   supabase: Parameters<typeof getOrgMembership>[0],
@@ -45,7 +46,7 @@ async function requireOrgAdmin(
   if (await isPlatformAdmin(supabase, userId)) return;
   const membership = await getOrgMembership(supabase, organizationId, userId, { write: true });
   if (!membership) throw new TRPCError({ code: "FORBIDDEN", message: "Not a member of this organization" });
-  assertMinRole(membership.role, "ADMIN");
+  await assertCan(supabase, organizationId, userId, "ai_keys.manage", membership.role);
 }
 
 /** Tenant LLM endpoints must be public https hosts (SSRF); blank clears. */

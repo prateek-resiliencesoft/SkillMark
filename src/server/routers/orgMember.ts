@@ -1,4 +1,6 @@
 import { nanoid } from "@/lib/id";
+import { memberChangeError } from "@/lib/org-permissions";
+import { assertCan } from "../permissions";
 import { findUserByEmail } from "@/lib/users";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
@@ -8,7 +10,7 @@ import { deliverEmail, loadDeliveryConfig } from "../invite-delivery";
 import { assertQuota } from "../quotas";
 import { requireOrgAccess } from "../tenant";
 import {
-  assertMinRole,
+  
   getOrgMembership,
   protectedProcedure,
   publicProcedure,
@@ -305,12 +307,20 @@ export const orgMemberRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      await requireOrgAccess(
+      const { membership: accessMembership } = await requireOrgAccess(
         ctx.supabase,
         input.organizationId,
         ctx.user.id,
-        { minRole: "ADMIN", requireActive: true },
+        { minRole: "VIEWER", requireActive: true },
       );
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "members.manage", accessMembership.role);
+      {
+        const changeErr = memberChangeError(
+          { role: accessMembership.role },
+          { newRole: input.role },
+        );
+        if (changeErr) throw new TRPCError({ code: "FORBIDDEN", message: changeErr });
+      }
 
       if (input.role === "ADMIN" || input.role === "OWNER") {
         const caller = await getOrgMembership(
@@ -368,12 +378,13 @@ export const orgMemberRouter = router({
   listInvites: protectedProcedure
     .input(z.object({ organizationId: z.string() }))
     .query(async ({ ctx, input }) => {
-      await requireOrgAccess(
+      const { membership: accessMembership } = await requireOrgAccess(
         ctx.supabase,
         input.organizationId,
         ctx.user.id,
-        { minRole: "ADMIN" },
+        { minRole: "VIEWER" },
       );
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "members.manage", accessMembership.role);
 
       const { data } = await ctx.supabase
         .from("organization_invites")
@@ -407,12 +418,13 @@ export const orgMemberRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      await requireOrgAccess(
+      const { membership: accessMembership } = await requireOrgAccess(
         ctx.supabase,
         input.organizationId,
         ctx.user.id,
-        { minRole: "ADMIN", requireActive: true },
+        { minRole: "VIEWER", requireActive: true },
       );
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "members.manage", accessMembership.role);
 
       const { data, error } = await ctx.supabase
         .from("organization_invites")
@@ -525,7 +537,7 @@ export const orgMemberRouter = router({
       if (!callerMembership) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
-      assertMinRole(callerMembership.role, "ADMIN");
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "members.manage", callerMembership.role);
 
       const targetMembership = await getOrgMembership(
         ctx.supabase,
@@ -536,6 +548,13 @@ export const orgMemberRouter = router({
         throw new TRPCError({ code: "NOT_FOUND", message: "Member not found" });
       }
 
+      {
+        const changeErr = memberChangeError(
+          { role: callerMembership.role },
+          { targetRole: targetMembership.role, newRole: input.role, self: input.userId === ctx.user.id },
+        );
+        if (changeErr) throw new TRPCError({ code: "FORBIDDEN", message: changeErr });
+      }
       const callerIsOwner = callerMembership.role === "OWNER";
       const targetIsOwner = targetMembership.role === "OWNER";
       const nextRole = input.role as OrgAssignableRole;
@@ -570,6 +589,16 @@ export const orgMemberRouter = router({
         });
       }
 
+      if (nextRole !== targetMembership.role) {
+        // A role change replaces any custom access preset (e.g. Batch operator). Best effort:
+        // ignored when migration 56 is not applied yet.
+        await ctx.supabase
+          .from("organization_members")
+          .update({ accessPreset: null })
+          .eq("organizationId", input.organizationId)
+          .eq("userId", input.userId);
+      }
+
       if (targetIsOwner && nextRole !== "OWNER") {
         await reassignOrgOwnerIdIfNeeded(
           ctx.supabase,
@@ -598,7 +627,7 @@ export const orgMemberRouter = router({
       if (!callerMembership) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
-      assertMinRole(callerMembership.role, "ADMIN");
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "members.manage", callerMembership.role);
 
       if (input.userId === ctx.user.id) {
         throw new TRPCError({
@@ -614,6 +643,13 @@ export const orgMemberRouter = router({
       );
       if (!targetMembership) {
         throw new TRPCError({ code: "NOT_FOUND" });
+      }
+      {
+        const changeErr = memberChangeError(
+          { role: callerMembership.role },
+          { targetRole: targetMembership.role },
+        );
+        if (changeErr) throw new TRPCError({ code: "FORBIDDEN", message: changeErr });
       }
 
       if (targetMembership.role === "OWNER") {
@@ -712,7 +748,7 @@ export const orgMemberRouter = router({
       if (!callerMembership) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
-      assertMinRole(callerMembership.role, "ADMIN");
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "members.manage", callerMembership.role);
 
       if (input.role === "OWNER" && callerMembership.role !== "OWNER") {
         throw new TRPCError({
@@ -736,6 +772,13 @@ export const orgMemberRouter = router({
           code: "FORBIDDEN",
           message: "Only an organization owner can change another owner's project role",
         });
+      }
+      {
+        const changeErr = memberChangeError(
+          { role: callerMembership.role },
+          { targetRole: target.role, newRole: input.role, self: input.userId === ctx.user.id },
+        );
+        if (changeErr) throw new TRPCError({ code: "FORBIDDEN", message: changeErr });
       }
 
       await ensureProjectMembersPopulated(
@@ -784,7 +827,14 @@ export const orgMemberRouter = router({
       if (!callerMembership) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
-      assertMinRole(callerMembership.role, "ADMIN");
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "members.manage", callerMembership.role);
+      {
+        const changeErr = memberChangeError(
+          { role: callerMembership.role },
+          { newRole: input.role },
+        );
+        if (changeErr) throw new TRPCError({ code: "FORBIDDEN", message: changeErr });
+      }
 
       if (input.role === "OWNER" && callerMembership.role !== "OWNER") {
         throw new TRPCError({
@@ -885,7 +935,7 @@ export const orgMemberRouter = router({
       if (!callerMembership) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
-      assertMinRole(callerMembership.role, "ADMIN");
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "members.manage", callerMembership.role);
 
       if (input.userId === ctx.user.id) {
         throw new TRPCError({
@@ -906,6 +956,13 @@ export const orgMemberRouter = router({
           code: "FORBIDDEN",
           message: "Only an organization owner can remove another owner from a project",
         });
+      }
+      {
+        const changeErr = memberChangeError(
+          { role: callerMembership.role },
+          { targetRole: targetOrg?.role ?? null },
+        );
+        if (changeErr) throw new TRPCError({ code: "FORBIDDEN", message: changeErr });
       }
 
       await ensureProjectMembersPopulated(

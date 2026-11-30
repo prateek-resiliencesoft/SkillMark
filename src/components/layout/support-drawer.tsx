@@ -124,7 +124,7 @@ export function SupportDrawer({
       <SheetContent side="right" className="w-full sm:max-w-md overflow-y-auto code-scrollbar">
         {view === "home" ? (
           <>
-            <SheetHeader className="pb-4">
+            <SheetHeader className="pb-4 pr-8">
               <SheetTitle>Support</SheetTitle>
               <SheetDescription className="sr-only">Get help from docs or contact support</SheetDescription>
             </SheetHeader>
@@ -171,7 +171,7 @@ export function SupportDrawer({
           </>
         ) : (
           <>
-            <SheetHeader className="pb-4">
+            <SheetHeader className="pb-4 pr-8">
               <SheetTitle className="flex items-center gap-2 text-sm">
                 <button
                   type="button"

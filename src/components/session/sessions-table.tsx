@@ -907,8 +907,8 @@ export function SessionsTable({
                             )}
                           </TableCell>
                         ))}
-                        <TableCell className="sticky right-0 z-10 w-10 bg-background shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.1)]">
-                          <Skeleton className="h-6 w-6 rounded-md" />
+                        <TableCell className="sticky right-0 z-10 w-20 bg-background shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.1)]">
+                          <Skeleton className="h-6 w-14 rounded-md" />
                         </TableCell>
                       </TableRow>
                     ))

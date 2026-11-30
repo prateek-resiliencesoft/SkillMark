@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { ArrowUpRight, Building2, KeyRound, Settings, Sparkles, Users } from "lucide-react";
+import { ArrowUpRight, Building2, KeyRound, Settings, ShieldCheck, Sparkles, Users } from "lucide-react";
 import { motion } from "motion/react";
 
 export default function SettingsLayout({
@@ -36,6 +36,11 @@ export default function SettingsLayout({
       icon: Users,
     },
     {
+      name: isZh ? "访问权限" : "Access",
+      href: "/settings/access",
+      icon: ShieldCheck,
+    },
+    {
       name: isZh ? "API 密钥" : "API Keys",
       href: "/developers",
       icon: KeyRound,
@@ -58,6 +63,7 @@ export default function SettingsLayout({
     const routes = [
       "/settings",
       "/settings/members",
+      "/settings/access",
       "/settings/api-keys",
       "/settings/ai",
       "/settings/ai/studio",

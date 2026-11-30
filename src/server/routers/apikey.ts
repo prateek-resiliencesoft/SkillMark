@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { router, protectedProcedure, getOrgMembership, assertMinRole } from "../trpc";
+import { assertCan } from "../permissions";
+import { router, protectedProcedure, getOrgMembership } from "../trpc";
 import type { Context } from "../context";
 import { API_KEY_SCOPES, generateApiKey } from "@/lib/api-keys";
 import type { MemberRole } from "../trpc";
@@ -12,12 +13,14 @@ import { requireOrgAccess } from "../tenant";
 async function requireOrgAdmin(supabase: Context["supabase"], organizationId: string, userId: string) {
   const m = await getOrgMembership(supabase, organizationId, userId);
   if (!m) throw new TRPCError({ code: "FORBIDDEN", message: "Not a member of this organization" });
-  assertMinRole(m.role as MemberRole, "ADMIN");
+  await assertCan(supabase, organizationId, userId, "ai_keys.manage", m.role as MemberRole);
 }
 
 /** Minting a key hands out org-wide access, so it needs ADMIN+ in an ACTIVE org. */
 async function requireKeyIssuer(supabase: Context["supabase"], organizationId: string, userId: string) {
-  await requireOrgAccess(supabase, organizationId, userId, { minRole: "ADMIN", requireActive: true });
+  // Still ADMIN+: a key carries org-wide access, so it is never delegated below Admin.
+  const { membership } = await requireOrgAccess(supabase, organizationId, userId, { minRole: "ADMIN", requireActive: true });
+  await assertCan(supabase, organizationId, userId, "ai_keys.manage", membership.role);
 }
 
 /** Revoked and expired keys stay dead: rotation must never resurrect them. */

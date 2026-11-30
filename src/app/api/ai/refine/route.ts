@@ -21,7 +21,7 @@ export async function POST(req: Request) {
 
   let orgId: string | undefined;
   try {
-    orgId = await authorizeAiOrg(supabaseAdmin, user.id, organizationId);
+    orgId = await authorizeAiOrg(supabaseAdmin, user.id, organizationId, "MEMBER", "interviews.edit");
   } catch (err) {
     const denied = aiOrgAccessResponse(err);
     if (denied) return denied;

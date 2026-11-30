@@ -258,8 +258,12 @@ export function TourProvider({ children }: { children: React.ReactNode }) {
   }, [persist, orgs.length, orgsLoading, pathname, router]);
 
   const dismissWelcome = useCallback(() => {
+    // Persist skip so welcome does not reappear on every load.
+    // User can reopen tour later via the header compass button.
     setShowWelcome(false);
-  }, []);
+    setActive(false);
+    persist(0, false, true);
+  }, [persist]);
 
   const dismissCelebration = useCallback(() => {
     setShowCelebration(false);

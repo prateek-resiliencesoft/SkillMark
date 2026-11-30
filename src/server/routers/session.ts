@@ -1,4 +1,6 @@
 import { expireIfStale, expireSessionsIfStale, isRevokedInviteToken } from "@/lib/session-link-server";
+import type { Permission } from "@/lib/org-permissions";
+import { assertCan, hasPermission } from "../permissions";
 import { recordPreflightEvent } from "@/lib/preflight-server";
 import { SESSION_LIST_WITH_MESSAGE_IDS } from "@/lib/session-list-select";
 import {
@@ -184,6 +186,7 @@ async function requireSessionManager(
   ctx: { supabase: Db; user: { id: string } },
   organizationId: string,
   projectId: string,
+  permission: Permission,
   min: MemberRole = "MEMBER",
 ): Promise<MemberRole> {
   const membership = await getOrgMembership(ctx.supabase, organizationId, ctx.user.id, { write: true });
@@ -194,7 +197,8 @@ async function requireSessionManager(
     throw new TRPCError({ code: "FORBIDDEN", message: "You do not have access to this project" });
   }
   const role = await getEffectiveProjectRole(ctx.supabase, projectId, ctx.user.id, membership.role);
-  assertMinRole(role, min);
+  if (min !== "MEMBER") assertMinRole(role, min);
+  await assertCan(ctx.supabase, organizationId, ctx.user.id, permission, role);
   return role;
 }
 
@@ -521,7 +525,7 @@ export const sessionRouter = router({
       }
 
       const project = interviewAccess.project as unknown as { organizationId: string };
-      await requireSessionManager(ctx, project.organizationId, interviewAccess.projectId as string);
+      await requireSessionManager(ctx, project.organizationId, interviewAccess.projectId as string, "interviews.edit");
 
       const { data: interview } = await ctx.supabase
         .from("interviews")
@@ -1265,9 +1269,13 @@ export const sessionRouter = router({
         .select("organizationId")
         .eq("userId", ctx.user.id);
 
-      const orgIds = (memberships ?? []).map(
+      const memberOrgIds = (memberships ?? []).map(
         (m: { organizationId: string }) => m.organizationId,
       );
+      const viewable = await Promise.all(
+        memberOrgIds.map((id: string) => hasPermission(ctx.supabase, id, ctx.user.id, "sessions.view")),
+      );
+      const orgIds = memberOrgIds.filter((_: string, i: number) => viewable[i]);
       if (orgIds.length === 0) return { sessions: [] };
 
       const { data: projects } = await ctx.supabase
@@ -1351,6 +1359,7 @@ export const sessionRouter = router({
       if (!projAccess) {
         throw new TRPCError({ code: "FORBIDDEN", message: "You do not have access to this project" });
       }
+      await assertCan(ctx.supabase, project.organizationId, ctx.user.id, "sessions.view", membership.role as MemberRole);
 
       const limit = input.limit;
 
@@ -1461,7 +1470,7 @@ export const sessionRouter = router({
         };
         const orgId = interviewData?.project?.organizationId;
         if (!orgId) throw new TRPCError({ code: "NOT_FOUND" });
-        await requireSessionManager(ctx, orgId, interviewData.projectId);
+        await requireSessionManager(ctx, orgId, interviewData.projectId, "sessions.delete");
       }
 
       let cleared = 0;
@@ -1662,7 +1671,7 @@ export const sessionRouter = router({
         projectId: string;
         project: { organizationId: string };
       };
-      await requireSessionManager(ctx, interviewData.project.organizationId, interviewData.projectId);
+      await requireSessionManager(ctx, interviewData.project.organizationId, interviewData.projectId, "decisions.manage");
 
       const result = await applyMediaReview(
         ctx.supabase,
@@ -1724,7 +1733,7 @@ export const sessionRouter = router({
         projectId: string;
         project: { organizationId: string };
       };
-      await requireSessionManager(ctx, interviewData.project.organizationId, interviewData.projectId);
+      await requireSessionManager(ctx, interviewData.project.organizationId, interviewData.projectId, "decisions.manage");
       return sendApprovalShortlist(
         ctx.supabase,
         input.sessionId,
@@ -1757,7 +1766,7 @@ export const sessionRouter = router({
         projectId: string;
         project: { organizationId: string };
       };
-      await requireSessionManager(ctx, interviewData.project.organizationId, interviewData.projectId);
+      await requireSessionManager(ctx, interviewData.project.organizationId, interviewData.projectId, "decisions.manage");
 
       try {
         return await draftRejectReason({
@@ -1797,7 +1806,7 @@ export const sessionRouter = router({
         projectId: string;
         project: { organizationId: string };
       };
-      await requireSessionManager(ctx, iv.project.organizationId, iv.projectId);
+      await requireSessionManager(ctx, iv.project.organizationId, iv.projectId, "decisions.manage");
 
       if (input.doubtful && !input.remark) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "Add a remark explaining the doubt" });
@@ -1839,7 +1848,7 @@ export const sessionRouter = router({
           if (!orgId) {
             throw new TRPCError({ code: "NOT_FOUND" });
           }
-          const role = await requireSessionManager(ctx, orgId, interviewData.projectId);
+          const role = await requireSessionManager(ctx, orgId, interviewData.projectId, "sessions.delete");
           if (role === "MEMBER" && (s.status === "IN_PROGRESS" || s.status === "COMPLETED")) {
             throw new TRPCError({
               code: "FORBIDDEN",

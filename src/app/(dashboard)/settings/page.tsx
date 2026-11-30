@@ -1,5 +1,6 @@
 "use client";
 
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { useAppLocale } from "@/components/app-locale-provider";
 import { useState, useEffect } from "react";
 import { trpc } from "@/lib/trpc/client";
@@ -37,6 +38,7 @@ export default function ProjectSettingsGeneralPage() {
   const router = useRouter();
   const { currentProject } = useProject();
   const { currentOrg } = useOrg();
+  const { can: canPerm } = useOrgPermissions();
   const utils = trpc.useUtils();
   const isZh = locale === "zh";
 
@@ -90,7 +92,7 @@ export default function ProjectSettingsGeneralPage() {
     );
   }
 
-  const isAdmin = currentOrg?.role === "OWNER" || currentOrg?.role === "ADMIN";
+  const isAdmin = canPerm("settings.manage", currentOrg?.role === "OWNER" || currentOrg?.role === "ADMIN");
 
   return (
     <div className="space-y-6 max-w-2xl">
