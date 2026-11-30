@@ -13,6 +13,7 @@ import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
+import { Eye, FileUser, Pencil } from "lucide-react";
 import type { ReactNode } from "react";
 
 export function getSessionBadgeVariant(status: string): "default" | "secondary" | "destructive" | "outline" {
@@ -175,3 +176,13 @@ export function DecisionCell({ review, label }: { review: ReviewOutcome; label: 
     </Badge>
   );
 }
+
+/**
+ * Row action icons shared by both sessions tables, so each action is recognisable at a glance:
+ * Pencil = edit details, FileUser (sky) = candidate CV, Eye (violet) = open the session report.
+ */
+export const SESSION_ROW_ACTIONS = {
+  edit: { Icon: Pencil, label: "Edit session details", tone: "text-muted-foreground" },
+  resume: { Icon: FileUser, label: "View CV / resume", tone: "text-sky-600 dark:text-sky-400" },
+  session: { Icon: Eye, label: "View session report", tone: "text-violet-600 dark:text-violet-400" },
+} as const;

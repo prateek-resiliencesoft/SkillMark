@@ -257,7 +257,7 @@ test("MCP config snippets never contain a real key", () => {
     assert.ok(v.includes(MCP_KEY_PLACEHOLDER));
     assert.ok(!/rsi_(live|test)_[a-z0-9]{32}/.test(v));
   }
-  assert.equal(JSON.parse(c.cursor).mcpServers["resiliencesoft-interview"].url, "https://example.test/api/mcp");
+  assert.equal(JSON.parse(c.cursor).mcpServers["resiliencesoft-interview-ai"].url, "https://example.test/api/mcp");
 });
 
 test("operationIds are unique across the whole spec", () => {

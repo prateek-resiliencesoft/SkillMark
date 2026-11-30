@@ -63,7 +63,6 @@ import {
     ChevronRight,
     CircleDot,
     Download,
-    ExternalLink,
     Pencil,
     GripVertical,
     ListFilter,
@@ -81,7 +80,7 @@ import { leftFollowupState } from "@/lib/left-followup";
 import { isLinkExpired } from "@/lib/session-link";
 import { RoundFilterSegments } from "@/components/round-two/round-filter-segments";
 import { RoundTwoStatusBadge } from "@/components/round-two/status-badge";
-import { DecisionCell, RoundChipsCell, SessionStatusCell } from "@/components/sessions/session-table-cells";
+import { DecisionCell, RoundChipsCell, SESSION_ROW_ACTIONS, SessionStatusCell } from "@/components/sessions/session-table-cells";
 import { latestRoundStatus } from "@/lib/round-details";
 import {
   candidateMatchesRound,
@@ -1674,14 +1673,14 @@ export default function CandidatesPage() {
                               size="icon"
                               className="h-7 w-7"
                               aria-label={
-                                isZh ? "查看会话详情" : "View session details"
+                                isZh ? "查看会话报告" : SESSION_ROW_ACTIONS.session.label
                               }
                               title={
-                                isZh ? "查看会话详情" : "View session details"
+                                isZh ? "查看会话报告" : SESSION_ROW_ACTIONS.session.label
                               }
                               onClick={() => handleRowClick(row)}
                             >
-                              <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+                              <SESSION_ROW_ACTIONS.session.Icon className={cn("h-3.5 w-3.5", SESSION_ROW_ACTIONS.session.tone)} aria-hidden />
                             </Button>
                           )}
                         </TableCell>
