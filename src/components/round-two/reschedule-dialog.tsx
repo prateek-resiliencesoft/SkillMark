@@ -8,7 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
-import { defaultRescheduleInput, formatIst, canReschedule, isoToIstInput, istInputToIso, rescheduleMode } from "@/lib/round-two/reschedule";
+import { DateTimePicker } from "@/components/ui/date-time-picker";
+import { defaultRescheduleInput, IST_TIME_ZONE, canReschedule, isoToIstInput, istInputToIso, rescheduleMode } from "@/lib/round-two/reschedule";
 import { trpc } from "@/lib/trpc/client";
 import { CalendarClock, Loader2, Plus, X } from "lucide-react";
 import Link from "next/link";
@@ -169,8 +170,8 @@ export function RescheduleRoundTwoDialog({
             <div className="grid gap-3 sm:grid-cols-[1fr_110px]">
               <div className="space-y-1">
                 <Label className="text-xs">Date and time (IST, India Standard Time)</Label>
-                <Input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
-                {iso && <p className={past ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{past ? "That time has passed. " : ""}{formatIst(iso)}</p>}
+                <DateTimePicker value={when} onChange={setWhen} timeZone={IST_TIME_ZONE} tzLabel="IST" />
+                {iso && past && <p className="text-xs text-destructive">That time has passed. Pick a later time.</p>}
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Minutes</Label>

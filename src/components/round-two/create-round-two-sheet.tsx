@@ -1,5 +1,7 @@
 "use client";
 
+import { DateTimePicker } from "@/components/ui/date-time-picker";
+import { zoneLabel } from "@/lib/date-time-picker";
 import { PlanChat } from "@/components/round-two/plan-chat";
 import { PlanEditor } from "@/components/round-two/plan-editor";
 import { Button } from "@/components/ui/button";
@@ -140,6 +142,7 @@ export function CreateRoundTwoSheet({
       void utils.roundTwo.watchlist.invalidate();
       void utils.roundTwo.list.invalidate();
       void utils.roundTwo.forCandidate.invalidate();
+      void utils.roundTwo.roundsForCandidate.invalidate();
       void utils.roundTwo.projectRoundMeta.invalidate();
       if (approveFlagRef.current && sessionId && !approvedRef.current) {
         approvedRef.current = true;
@@ -283,14 +286,15 @@ export function CreateRoundTwoSheet({
                 </div>
               ) : null}
 
-              <div className="grid gap-3 sm:grid-cols-[1fr_200px_110px]">
+              <div className="grid gap-3 sm:grid-cols-[1fr_110px]">
                 <div className="space-y-1">
                   <Label className="text-xs">Title</Label>
                   <Input value={title} onChange={(e) => setTitle(e.target.value)} />
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1 sm:order-last sm:col-span-2">
                   <Label className="text-xs">Date and time</Label>
-                  <Input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
+                  {/* Same wall-clock value as before (browser time zone), shown as dd/mm/yyyy. */}
+                  <DateTimePicker value={when} onChange={setWhen} tzLabel={zoneLabel()} />
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs">Minutes</Label>

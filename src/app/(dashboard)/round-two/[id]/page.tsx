@@ -1,5 +1,6 @@
 "use client";
 
+import { formatInstantDdMm } from "@/lib/date-time-picker";
 import { CopyField } from "@/components/round-two/create-round-two-sheet";
 import { PlanChat } from "@/components/round-two/plan-chat";
 import { PlanEditor } from "@/components/round-two/plan-editor";
@@ -32,7 +33,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
 function fmt(d: string | null | undefined) {
-  return d ? new Date(d).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "Not set";
+  return formatInstantDdMm(d) || "Not set";
 }
 
 /** Every Round 2 attempt for this candidate; the earlier ones stay as history. */

@@ -53,11 +53,11 @@ export function round1Display(session: Session, opts: { linkExpired?: boolean } 
 export function decisionDisplay(decisionStatus: string | null | undefined, round1Finished: boolean): StatusDisplay | null {
   switch (decisionStatus) {
     case "approved":
-      return { label: "Approved", tone: "success", hint: "Passed Round 1. Can be scheduled for the Round 2 panel interview." };
+      return { label: "R1 Approved", tone: "success", hint: "Passed Round 1. Can be scheduled for the Round 2 panel interview." };
     case "rejected":
-      return { label: "Rejected", tone: "danger", hint: "Not moving forward after Round 1." };
+      return { label: "R1 Rejected", tone: "danger", hint: "Not moving forward after Round 1." };
     case "followup_sent":
-      return { label: "Follow-up sent", tone: "warning", hint: "A follow-up message was sent because the candidate left early." };
+      return { label: "R1 Follow-up sent", tone: "warning", hint: "A follow-up message was sent because the candidate left early." };
     default:
       return round1Finished
         ? { label: "Needs review", tone: "info", hint: "Round 1 is finished. Open the result to approve or reject." }

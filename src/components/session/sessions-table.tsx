@@ -539,11 +539,11 @@ export function SessionsTable({
         const review = session.mediaReviewStatus;
         const reviewLabel =
           review === "approved"
-            ? "Approved"
+            ? "R1 Approved"
             : review === "declined"
-              ? "Rejected"
+              ? "R1 Rejected"
               : review === "set_aside"
-                ? "Put aside"
+                ? "R1 Put aside"
                 : null;
         return (
           <span className="flex flex-col gap-1">

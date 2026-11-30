@@ -53,8 +53,10 @@ import { LeftFollowupAction } from "@/components/candidates/left-followup-action
 import { getSessionOverallScore } from "@/lib/session-score";
 import { ScoreWithBreakdown } from "@/components/session/score-with-breakdown";
 import { trpc } from "@/lib/trpc/client";
-import Link from "next/link";
 import { StatusLegend, StatusPill } from "@/components/interview/session-status-pill";
+import { DecisionCell, RoundChipsCell, SessionStatusCell } from "@/components/sessions/session-table-cells";
+import { formatSessionStatusLabel } from "@/lib/preflight";
+import { latestRoundStatus } from "@/lib/round-details";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   decisionDisplay,
@@ -192,10 +194,10 @@ const COLUMNS: ColumnDef[] = [
     alwaysVisible: true,
   },
   { key: "email", label: "Email", sortKey: "email", defaultVisible: true },
-  // Pipeline status, kept next to the candidate so it stays visible on narrow screens.
-  { key: "status", label: "Round 1", sortKey: "status", defaultVisible: true },
+  // Same Status / Round / Decision columns as the All Sessions table, next to the candidate.
+  { key: "status", label: "Status", sortKey: "status", defaultVisible: true },
+  { key: "round2", label: "Round", sortKey: "round2", defaultVisible: true },
   { key: "decision", label: "Decision", sortKey: "decision", defaultVisible: true },
-  { key: "round2", label: "Round 2", sortKey: "round2", defaultVisible: true },
   { key: "phone", label: "Phone", sortKey: "phone", defaultVisible: false },
   { key: "gender", label: "Gender", sortKey: "gender", defaultVisible: false },
   {
@@ -225,12 +227,6 @@ const COLUMNS: ColumnDef[] = [
     defaultVisible: false,
   },
   { key: "notes", label: "Notes", sortKey: "notes", defaultVisible: false },
-  {
-    key: "created",
-    label: "Created",
-    sortKey: "created",
-    defaultVisible: true,
-  },
   { key: "score", label: "Score", sortKey: "score", defaultVisible: true },
   {
     key: "duration",
@@ -251,6 +247,12 @@ const COLUMNS: ColumnDef[] = [
     defaultVisible: true,
   },
   { key: "source", label: "Source", sortKey: "source", defaultVisible: true },
+  {
+    key: "created",
+    label: "Created",
+    sortKey: "created",
+    defaultVisible: true,
+  },
 ];
 
 const DEFAULT_VISIBLE = new Set(
@@ -424,9 +426,9 @@ function round2For(row: UnifiedRow) {
 const DECISION_FILTERS = [
   { value: "ALL", label: "All decisions" },
   { value: "NEEDS_REVIEW", label: "Needs review" },
-  { value: "approved", label: "Approved" },
-  { value: "rejected", label: "Rejected" },
-  { value: "followup_sent", label: "Follow-up sent" },
+  { value: "approved", label: "R1 Approved" },
+  { value: "rejected", label: "R1 Rejected" },
+  { value: "followup_sent", label: "R1 Follow-up sent" },
 ] as const;
 
 /* ------------------------------------------------------------------ */
@@ -1418,54 +1420,46 @@ export function CandidateManager({
                         );
                       })(),
                       status: (() => {
+                        const r1Label = formatSessionStatusLabel(row.session);
+                        const r2Meta = row.type === "candidate" ? row.round2 ?? null : null;
+                        const leadR2 = !!r2Meta && latestRoundStatus(r1Label, r2Meta).round === 2;
                         const r1 = round1For(row);
-                        const score = hasSession ? getSessionScore(row) : null;
-                        const dur = hasSession && session?.completedAt ? formatDuration(listDurationSeconds(session)) : null;
+                        const r2 = leadR2 ? round2For(row) : null;
+                        const report = leadR2 ? round2ReportDisplay(r2Meta) : null;
+                        const attempt = leadR2 ? rescheduledDisplay(r2Meta) : null;
+                        const linkExpired = row.type === "candidate" && isLinkExpired({ session: row.session, expiresAt: row.expiresAt });
                         return (
-                          <div className="flex min-w-[130px] flex-col items-start gap-1">
-                            <StatusPill status={r1} />
-                            {score !== null || dur ? (
-                              <span className="text-[11px] text-muted-foreground">
-                                {[score !== null ? `${score.toFixed(1)}/10` : null, dur].filter(Boolean).join(" · ")}
-                              </span>
+                          <SessionStatusCell
+                            r1Label={r1Label}
+                            session={row.session}
+                            linkExpired={linkExpired}
+                            r2Status={leadR2 ? r2Meta!.status : null}
+                            hint={r2 ? `Round 2: ${r2.hint} Round 1: ${r1.hint}` : r1.hint}
+                          >
+                            {report || attempt ? (
+                              <div className="flex flex-wrap items-center gap-1">
+                                {report ? <StatusPill status={report} className="px-1.5 py-0 text-[10px]" /> : null}
+                                {attempt ? <StatusPill status={attempt} className="px-1.5 py-0 text-[10px]" /> : null}
+                              </div>
                             ) : null}
                             {row.type === "candidate" ? (
                               <LeftFollowupAction candidateId={row.id} candidate={row} session={row.session} variant="compact" />
                             ) : null}
-                          </div>
+                          </SessionStatusCell>
                         );
                       })(),
                       decision: (() => {
-                        const d = decisionFor(row);
-                        return d ? <StatusPill status={d} /> : <span className="text-muted-foreground">-</span>;
-                      })(),
-                      round2: (() => {
                         if (row.type !== "candidate") return <span className="text-muted-foreground">-</span>;
-                        const r2 = round2For(row);
-                        if (!r2) return <span className="text-muted-foreground">-</span>;
-                        const report = round2ReportDisplay(row.round2);
-                        const attempt = rescheduledDisplay(row.round2);
-                        const when = row.round2?.status === "scheduled" && row.round2.scheduledAt ? formatDate(row.round2.scheduledAt) : null;
-                        return (
-                          <div className="flex min-w-[130px] flex-col items-start gap-1">
-                            <div className="flex flex-wrap items-center gap-1">
-                              <StatusPill status={r2} />
-                              {attempt ? <StatusPill status={attempt} /> : null}
-                            </div>
-                            {report ? <StatusPill status={report} className="text-[11px]" /> : null}
-                            {when ? <span className="whitespace-nowrap text-[11px] text-muted-foreground">{when}</span> : null}
-                            {row.round2?.id ? (
-                              <Link
-                                href={`/round-two/${row.round2.id}`}
-                                onClick={(e) => e.stopPropagation()}
-                                className="text-[11px] text-primary underline-offset-2 hover:underline"
-                              >
-                                Open Round 2
-                              </Link>
-                            ) : null}
-                          </div>
-                        );
+                        const review =
+                          row.decisionStatus === "approved" || row.decisionStatus === "rejected" ? row.decisionStatus : null;
+                        return <DecisionCell review={review} label={review === "approved" ? "R1 Approved" : "R1 Rejected"} />;
                       })(),
+                      round2: (
+                        <RoundChipsCell
+                          hasRound2={row.type === "candidate" && !!row.round2}
+                          round2Href={row.type === "candidate" && row.round2?.id ? `/round-two/${row.round2.id}` : null}
+                        />
+                      ),
                     };
 
                     return (

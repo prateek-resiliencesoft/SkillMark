@@ -48,10 +48,8 @@ import { ScoreWithBreakdown } from "@/components/session/score-with-breakdown";
 import { formatSessionStatusLabel } from "@/lib/preflight";
 import { cleanInterviewTitle } from "@/lib/documents/candidate-name";
 import { resolveJobRole } from "@/lib/job-role";
-import { QuitEarlyBadge } from "@/components/candidates/quit-early-badge";
 import { decisionStatusLabel } from "@/lib/candidate-decision";
 import { trpc } from "@/lib/trpc/client";
-import { cn } from "@/lib/utils";
 import {
     ArrowDown,
     ArrowUp,
@@ -81,6 +79,7 @@ import { leftFollowupState } from "@/lib/left-followup";
 import { isLinkExpired } from "@/lib/session-link";
 import { RoundFilterSegments } from "@/components/round-two/round-filter-segments";
 import { RoundTwoStatusBadge } from "@/components/round-two/status-badge";
+import { DecisionCell, RoundChipsCell, SessionStatusCell } from "@/components/sessions/session-table-cells";
 import { latestRoundStatus } from "@/lib/round-details";
 import {
   candidateMatchesRound,
@@ -292,43 +291,15 @@ function reviewOutcomeLabel(
 ): string {
   switch (kind) {
     case "approved":
-      return isZh ? "已通过" : "Approved";
+      return isZh ? "第1轮 已通过" : "R1 Approved";
     case "rejected":
-      return isZh ? "已拒绝" : "Rejected";
+      return isZh ? "第1轮 已拒绝" : "R1 Rejected";
     case "put_aside":
-      return isZh ? "暂存" : "Put aside";
+      return isZh ? "第1轮 暂存" : "R1 Put aside";
     case "followup_sent":
       return decisionStatusLabel("followup_sent");
     default:
       return "";
-  }
-}
-
-function getSessionBadgeVariant(
-  status: string,
-): "default" | "secondary" | "destructive" | "outline" {
-  switch (status) {
-    case "COMPLETED":
-    case "Completed":
-    case "已完成":
-      return "default";
-    case "IN_PROGRESS":
-    case "In Progress":
-    case "Opened link":
-    case "Setting up":
-    case "进行中":
-    case "已打开链接":
-    case "准备中":
-      return "outline";
-    case "ABANDONED":
-    case "Abandoned":
-    case "DISQUALIFIED":
-    case "Disqualified":
-    case "已放弃":
-    case "已取消资格":
-      return "destructive";
-    default:
-      return "secondary";
   }
 }
 
@@ -1234,55 +1205,29 @@ export default function CandidatesPage() {
         // "All rounds": once a candidate has a Round 2 that is scheduled / live / ended, lead with it
         // (the Round 1 status stays underneath) instead of showing only the older Round 1 result.
         const latestR2 = effectiveRoundFilter !== 1 && row.type === "candidate" ? r2ByCandidateId[row.id] : undefined;
-        if (latestR2 && latestRoundStatus(statusLabel(row), latestR2).round === 2) {
-          return (
-            <div className="flex flex-col items-start gap-0.5">
-              <span className="inline-flex items-center gap-1">
-                <span className="text-[10px] text-muted-foreground">{isZh ? "第2轮" : "R2"}</span>
-                <RoundTwoStatusBadge status={latestR2.status} />
-              </span>
-              <span className="text-[10px] text-muted-foreground">
-                {isZh ? "第1轮" : "R1"} · {statusLabel(row)}
-              </span>
-            </div>
-          );
-        }
+        const leadR2 = !!latestR2 && latestRoundStatus(statusLabel(row), latestR2).round === 2;
         return (
-          <div className="flex flex-col items-start gap-0.5">
-            <Badge
-              variant={getSessionBadgeVariant(statusLabel(row))}
-              className="whitespace-nowrap"
-            >
-              {statusLabel(row)}
-            </Badge>
-            <QuitEarlyBadge session={row.session} label={isZh ? "提前退出" : undefined} />
-            {isRowLinkExpired(row) && <ExpiredBadge />}
-          </div>
+          <SessionStatusCell
+            r1Label={statusLabel(row)}
+            session={row.session}
+            linkExpired={isRowLinkExpired(row)}
+            r2Status={leadR2 ? latestR2!.status : null}
+            r1Short={isZh ? "第1轮" : "R1"}
+            r2Short={isZh ? "第2轮" : "R2"}
+            quitEarlyLabel={isZh ? "提前退出" : undefined}
+          />
         );
       }
       case "round": {
-        const hasR2 = rowHasRound2(row, r2CandidateIds);
         return (
-          <div className="flex flex-wrap items-center gap-1">
-            <Badge
-              variant="outline"
-              className="whitespace-nowrap text-xs font-normal"
-            >
-              {isZh ? "第1轮" : "Round 1"}
-            </Badge>
-            {hasR2 && (
-              <Badge
-                variant="outline"
-                className="whitespace-nowrap border-primary/40 text-xs font-normal text-primary"
-              >
-                {isZh ? "第2轮" : "Round 2"}
-              </Badge>
-            )}
-          </div>
+          <RoundChipsCell
+            hasRound2={rowHasRound2(row, r2CandidateIds)}
+            round1Label={isZh ? "第1轮" : "Round 1"}
+            round2Label={isZh ? "第2轮" : "Round 2"}
+          />
         );
       }
       case "decision": {
-        const review = getReviewOutcome(row);
         // Incomplete follow-up is tracked in Follow-up column / filters — not Decision.
         if (!review || review === "followup_sent") {
           return <span className="text-muted-foreground">-</span>;
@@ -1391,13 +1336,13 @@ export default function CandidatesPage() {
               {isZh ? "全部状态" : "All Status"}
             </SelectItem>
             <SelectItem value="APPROVED">
-              {isZh ? "已通过 / 入选" : "Approved / Selected"}
+              {isZh ? "第1轮 已通过 / 入选" : "R1 Approved / Selected"}
             </SelectItem>
             <SelectItem value="REJECTED">
-              {isZh ? "已拒绝" : "Rejected"}
+              {isZh ? "第1轮 已拒绝" : "R1 Rejected"}
             </SelectItem>
             <SelectItem value="PUT_ASIDE">
-              {isZh ? "暂存" : "Put aside"}
+              {isZh ? "第1轮 暂存" : "R1 Put aside"}
             </SelectItem>
             <SelectItem value="PENDING_REVIEW">
               {isZh ? "待审核" : "Pending review"}

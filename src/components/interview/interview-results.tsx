@@ -14,6 +14,8 @@ import { CvViewerPanel } from "@/components/session/cv-viewer-panel";
 import { SessionRow, SessionsTable } from "@/components/session/sessions-table";
 import { ResizableSplit } from "@/components/ui/resizable-split";
 import { CreateRoundTwoSheet } from "@/components/round-two/create-round-two-sheet";
+import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dialog";
+import { roundTwoCta } from "@/lib/round-two/create-cta";
 import { RoundTwoStatusBadge } from "@/components/round-two/status-badge";
 import { RoundSwitcher, RoundTwoPanel, useCandidateRounds } from "@/components/candidates/round-details";
 import { getSessionOverallScore } from "@/lib/session-score";
@@ -169,6 +171,73 @@ function WhatsappPreview({ label, text, collapsible = false }: { label: string; 
   );
 }
 
+/** The Round 2 action for this session's candidate (create / reschedule / open), permission-aware. */
+function useRoundTwoCta(candidateId: string | null | undefined, sessionApproved: boolean) {
+  const utils = trpc.useUtils();
+  const enabled = !!candidateId;
+  const latest = trpc.roundTwo.forCandidate.useQuery({ candidateId: candidateId ?? "" }, { enabled });
+  const eligibility = trpc.roundTwo.createEligibility.useQuery({ candidateId: candidateId ?? "" }, { enabled, retry: false });
+  const approved = sessionApproved || eligibility.data?.decisionStatus === "approved";
+  const cta =
+    !enabled || latest.isLoading
+      ? null
+      : roundTwoCta({ approved, latest: latest.data ?? null, canManage: eligibility.data?.canManage, hasCandidate: enabled });
+  const refresh = () => {
+    void utils.roundTwo.forCandidate.invalidate();
+    void utils.roundTwo.roundsForCandidate.invalidate();
+    void utils.roundTwo.projectRoundMeta.invalidate();
+  };
+  return { cta, latest: latest.data ?? null, canManage: !!eligibility.data?.canManage, refresh };
+}
+
+/** Shown above the Round 1 report when the candidate is approved but has no Round 2 yet. */
+function CreateRoundTwoBanner({
+  sessionId,
+  candidateId,
+  candidateName,
+  sessionApproved,
+}: {
+  sessionId: string;
+  candidateId: string | null;
+  candidateName?: string | null;
+  sessionApproved: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const r2 = useRoundTwoCta(candidateId, sessionApproved);
+  if (r2.cta !== "create" && !open) return null;
+  return (
+    <>
+      {r2.cta === "create" && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-primary/40 bg-primary/5 px-4 py-3 no-print">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <Badge variant="outline" className="border-green-600 text-green-700">
+              Round 1 · Approved
+            </Badge>
+            <Badge variant="outline" className="border-muted-foreground/30 text-muted-foreground">
+              Round 2 · Not scheduled
+            </Badge>
+            <span className="text-muted-foreground">Plan the live panel interview and send the invites.</span>
+          </div>
+          <Button size="sm" onClick={() => setOpen(true)}>
+            <Video className="mr-1 h-3.5 w-3.5" />
+            Create Round 2
+          </Button>
+        </div>
+      )}
+      <CreateRoundTwoSheet
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) r2.refresh();
+        }}
+        sessionId={sessionId}
+        candidateId={candidateId ?? undefined}
+        candidateName={candidateName}
+      />
+    </>
+  );
+}
+
 function MediaReviewActions({
   sessionId,
   candidateId,
@@ -204,6 +273,7 @@ function MediaReviewActions({
     { candidateId: candidateId ?? "" },
     { enabled: !!candidateId },
   );
+  const r2 = useRoundTwoCta(candidateId, status === "approved");
 
   const resetDeclineForm = () => {
     setReason("");
@@ -280,11 +350,11 @@ function MediaReviewActions({
   const declineWaPreview = previewDeclineWhatsapp(who, reason);
   const badgeLabel =
     current === "approved"
-      ? "Approved"
+      ? "R1 Approved"
       : current === "declined"
-        ? "Rejected"
+        ? "R1 Rejected"
         : current === "set_aside"
-          ? "Put aside"
+          ? "R1 Put aside"
           : current;
 
   const togglePreset = (id: string) => {
@@ -379,22 +449,30 @@ function MediaReviewActions({
             </Button>
           </>
         )}
-        {current === "approved" && !roundTwo.data && (
+        {r2.cta === "create" && (
           <Button
             size="sm"
-            variant="outline"
             onClick={() => {
               setApproveOnSchedule(false);
               setRoundTwoOpen(true);
             }}
           >
             <Video className="mr-1 h-3.5 w-3.5" />
-            Schedule round 2
+            Create Round 2
           </Button>
         )}
-        {current === "approved" && roundTwo.data && (
+        {r2.cta === "reschedule" && r2.latest && (
+          <RescheduleRoundTwoButton
+            roundId={r2.latest.id}
+            status={r2.latest.status}
+            canManage={r2.canManage}
+            variant="default"
+            onDone={r2.refresh}
+          />
+        )}
+        {(r2.cta === "open" || r2.cta === "reschedule") && r2.latest && (
           <Button size="sm" variant="outline" asChild>
-            <a href={`/round-two/${roundTwo.data.id}`}>
+            <a href={`/round-two/${r2.latest.id}`}>
               <Video className="mr-1 h-3.5 w-3.5" />
               Open round 2
             </a>
@@ -943,6 +1021,12 @@ function SessionDetail({
 
   return (
     <>
+      <CreateRoundTwoBanner
+        sessionId={sessionId}
+        candidateId={candidateId}
+        candidateName={summary.data?.participantName}
+        sessionApproved={r1Facts.decision === "approved"}
+      />
       {rounds.hasRound2 && <RoundSwitcher state={rounds} className="mb-4 rounded-xl border" />}
       <ResizableSplit
         open={cvOpen && !!candidateId}

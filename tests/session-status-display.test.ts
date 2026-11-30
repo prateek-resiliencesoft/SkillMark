@@ -35,9 +35,9 @@ describe("sessions table: Round 1 column", () => {
 
 describe("sessions table: Decision column", () => {
   it("separates the reviewer decision from the Round 1 result", () => {
-    assert.equal(decisionDisplay("approved", true)?.label, "Approved");
-    assert.equal(decisionDisplay("rejected", true)?.label, "Rejected");
-    assert.equal(decisionDisplay("followup_sent", false)?.label, "Follow-up sent");
+    assert.equal(decisionDisplay("approved", true)?.label, "R1 Approved");
+    assert.equal(decisionDisplay("rejected", true)?.label, "R1 Rejected");
+    assert.equal(decisionDisplay("followup_sent", false)?.label, "R1 Follow-up sent");
     assert.equal(decisionDisplay("none", true)?.label, "Needs review");
     assert.equal(decisionDisplay("none", false), null, "nothing to decide before Round 1 is finished");
     assert.equal(decisionDisplay(null, false), null);
@@ -78,11 +78,17 @@ describe("sessions table: legend and wiring", () => {
     assert.deepEqual(STATUS_LEGEND.map((g) => g.column.split(" ")[0]), ["Round", "Decision", "Round"]);
     for (const g of STATUS_LEGEND) for (const s of g.items) assert.ok(STATUS_TONE_CLASS[s.tone], s.label);
   });
-  it("the table has separate Round 1, Decision and Round 2 columns", () => {
+  it("the interview table has the same Status, Round and Decision columns as All Sessions", () => {
     const src = readFileSync("src/components/interview/candidate-manager.tsx", "utf8");
-    assert.match(src, /key: "status", label: "Round 1"/);
+    assert.match(src, /key: "status", label: "Status"/);
+    assert.match(src, /key: "round2", label: "Round"/);
     assert.match(src, /key: "decision", label: "Decision"/);
-    assert.match(src, /key: "round2", label: "Round 2"/);
+    const all = readFileSync("src/app/(dashboard)/sessions/page.tsx", "utf8");
+    for (const cell of ["<SessionStatusCell", "<RoundChipsCell", "<DecisionCell"]) {
+      assert.ok(src.includes(cell), `interview table uses ${cell}`);
+      assert.ok(all.includes(cell), `All Sessions uses ${cell}`);
+    }
+    assert.match(src, /round2Href=/);
     assert.match(src, /projectRoundMeta\.useQuery/);
     assert.match(src, /<StatusLegend \/>/);
     const r2 = readFileSync("src/server/routers/roundTwo.ts", "utf8");
