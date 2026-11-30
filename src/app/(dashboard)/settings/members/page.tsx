@@ -368,48 +368,81 @@ export default function ProjectMembersPage() {
 
       {projectInvites.length > 0 && (
         <Card>
-          <CardContent className="space-y-2 p-4">
-            <p className="text-sm font-medium">
-              {isZh ? "待接受的邀请" : "Pending invites"}
-            </p>
-            {projectInvites.map((inv) => (
-              <div
-                key={inv.id}
-                className="flex items-center justify-between gap-3 text-sm"
-              >
-                <div className="min-w-0">
-                  <span className="truncate">{inv.email}</span>{" "}
-                  <Badge variant="outline" className="ml-1">
-                    {roleLabel(
-                      (inv.projectRole ?? inv.role) as
-                        | "ADMIN"
-                        | "MEMBER"
-                        | "VIEWER",
-                    )}
-                  </Badge>
-                  {inv.status === "EXPIRED" && (
-                    <Badge variant="secondary" className="ml-1">
-                      {isZh ? "已过期" : "Expired"}
-                    </Badge>
-                  )}
-                </div>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="h-7 w-7"
-                  aria-label={isZh ? "取消邀请" : "Cancel invite"}
-                  disabled={revokeInviteMutation.isPending}
-                  onClick={() =>
-                    revokeInviteMutation.mutate({
-                      organizationId: currentOrg.id,
-                      inviteId: inv.id,
-                    })
-                  }
+          <CardContent className="space-y-3 p-4">
+            <div>
+              <p className="text-sm font-medium">
+                {isZh ? "待接受的邀请" : "Pending invites"}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {isZh
+                  ? "复制链接发给对方。邀请 14 天后过期。"
+                  : "Copy the link and share it. Invites expire after 14 days."}
+              </p>
+            </div>
+            <ul className="divide-y rounded-lg border">
+              {projectInvites.map((inv) => (
+                <li
+                  key={inv.id}
+                  className="flex flex-wrap items-center gap-2 px-3 py-2.5 text-sm"
                 >
-                  <X className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            ))}
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate font-medium">{inv.email}</span>
+                      <Badge variant="outline">
+                        {roleLabel(
+                          (inv.projectRole ?? inv.role) as
+                            | "OWNER"
+                            | "ADMIN"
+                            | "MEMBER"
+                            | "VIEWER",
+                        )}
+                      </Badge>
+                      {inv.status === "EXPIRED" && (
+                        <Badge variant="secondary">
+                          {isZh ? "已过期" : "Expired"}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="truncate text-xs text-muted-foreground" title={inv.inviteUrl}>
+                      {inv.inviteUrl}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={isZh ? "复制链接" : "Copy link"}
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(inv.inviteUrl);
+                        toast({ title: isZh ? "链接已复制" : "Link copied" });
+                      } catch {
+                        toast({
+                          title: isZh ? "复制失败" : "Could not copy",
+                          variant: "destructive",
+                        });
+                      }
+                    }}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-7 w-7"
+                    aria-label={isZh ? "取消邀请" : "Cancel invite"}
+                    disabled={revokeInviteMutation.isPending}
+                    onClick={() =>
+                      revokeInviteMutation.mutate({
+                        organizationId: currentOrg.id,
+                        inviteId: inv.id,
+                      })
+                    }
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                </li>
+              ))}
+            </ul>
           </CardContent>
         </Card>
       )}

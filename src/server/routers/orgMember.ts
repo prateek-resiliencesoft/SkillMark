@@ -519,6 +519,111 @@ export const orgMemberRouter = router({
       return acceptOrgInviteForUser(ctx.supabase, ctx.user, input.token);
     }),
 
+  /** Pending invites addressed to the signed-in user's email (for Organizations page). */
+  listMyPendingInvites: protectedProcedure.query(async ({ ctx }) => {
+    const { data: profile } = await ctx.supabase
+      .from("profiles")
+      .select("email")
+      .eq("id", ctx.user.id)
+      .maybeSingle();
+    const email = normalizeEmail(
+      (profile?.email as string | undefined) || ctx.user.email || "",
+    );
+    if (!email) return [];
+
+    const { data } = await ctx.supabase
+      .from("organization_invites")
+      .select(
+        "id, email, role, status, expiresAt, createdAt, token, projectId, projectRole, organization:organizations(id, name, slug, status)",
+      )
+      .eq("status", "PENDING")
+      .eq("email", email)
+      .order("createdAt", { ascending: false });
+
+    const now = Date.now();
+    return (data ?? [])
+      .map((row) => {
+        const orgRaw = row.organization as unknown;
+        const org = (
+          Array.isArray(orgRaw) ? orgRaw[0] : orgRaw
+        ) as {
+          id: string;
+          name: string;
+          slug: string;
+          status: string;
+        } | null;
+        if (!org || org.status === "DELETED") return null;
+        const expired = new Date(row.expiresAt as string).getTime() < now;
+        return {
+          id: row.id as string,
+          email: row.email as string,
+          role: row.role as string,
+          status: expired ? ("EXPIRED" as const) : ("PENDING" as const),
+          expiresAt: row.expiresAt as string,
+          createdAt: row.createdAt as string,
+          token: row.token as string,
+          projectId: (row.projectId as string | null) ?? null,
+          projectRole: (row.projectRole as string | null) ?? null,
+          organization: {
+            id: org.id,
+            name: org.name,
+            slug: org.slug,
+            paused: org.status === "SUSPENDED",
+          },
+          inviteUrl: `${appBaseUrl()}/invite/${row.token as string}`,
+        };
+      })
+      .filter((row): row is NonNullable<typeof row> => row !== null);
+  }),
+
+  /** Invitee declines a pending invite addressed to them. */
+  rejectInvite: protectedProcedure
+    .input(z.object({ inviteId: z.string().uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const { data: profile } = await ctx.supabase
+        .from("profiles")
+        .select("email")
+        .eq("id", ctx.user.id)
+        .maybeSingle();
+      const email = normalizeEmail(
+        (profile?.email as string | undefined) || ctx.user.email || "",
+      );
+      if (!email) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Your account has no email address.",
+        });
+      }
+
+      const { data: invite } = await ctx.supabase
+        .from("organization_invites")
+        .select("id, email, status")
+        .eq("id", input.inviteId)
+        .eq("status", "PENDING")
+        .maybeSingle();
+
+      if (!invite || normalizeEmail(invite.email as string) !== email) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Invite not found",
+        });
+      }
+
+      const { error } = await ctx.supabase
+        .from("organization_invites")
+        .update({ status: "REVOKED" })
+        .eq("id", input.inviteId)
+        .eq("status", "PENDING");
+
+      if (error) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Could not decline this invite. Try again.",
+        });
+      }
+      return { success: true };
+    }),
+
   updateRole: protectedProcedure
     .input(
       z.object({
