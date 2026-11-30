@@ -50,6 +50,7 @@ export async function POST(req: Request) {
 
   const panel = (await listRoomIdentities(round.livekitRoom as string)).filter((i) => i.startsWith(USER_IDENTITY_PREFIX));
   await sendToIdentities(round.livekitRoom as string, panel, DATA_TOPICS.transcript, { roundTwoId: s.roundTwoId });
+  // Agent stores interviewer + candidate lines; analysis runs after the candidate answers so Q↔A is complete.
   if (speakerRole === "candidate") scheduleTurnCopilot(s.roundTwoId);
   return NextResponse.json({ ok: true });
 }

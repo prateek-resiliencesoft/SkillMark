@@ -1,7 +1,6 @@
 import "server-only";
-import { Annotation, END, START, StateGraph, type LangGraphRunnableConfig } from "@langchain/langgraph";
-import { extractGrounded } from "@/lib/ai/extract";
-import { runGraph, skipStep, step } from "@/lib/ai/graph/runtime";
+import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
+import { runGraph, step } from "@/lib/ai/graph/runtime";
 import { createLogger } from "@/lib/logger";
 import { listRoomIdentities, sendToIdentities } from "@/lib/livekit";
 import {
@@ -17,7 +16,7 @@ import {
 } from "@/lib/round-two/types";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { callJson, clip } from "./ai";
-import { relatedPairs, verifyFlags, type ClaimPair } from "./checks";
+import { verifyFlags } from "./checks";
 import { latestCodeContext } from "./boards";
 import { round1ContextPrompt } from "./context";
 import { maybeRunLiveScoring, recordAiError } from "./live-score";
@@ -26,9 +25,10 @@ const log = createLogger("round-two/copilot");
 
 /** Total LLM tokens one round 2 may spend on live copilot calls. */
 const TOKEN_BUDGET = Number(process.env.ROUND2_AI_TOKEN_BUDGET) || 250_000;
-/** Minimum gap between automatic (turn-triggered) runs per room. */
-const MIN_TURN_GAP_MS = 8_000;
-const TURN_DEBOUNCE_MS = 2_500;
+/** Minimum gap between automatic (turn-triggered) runs per room. Keep short so the panel feels live. */
+const MIN_TURN_GAP_MS = Number(process.env.ROUND2_COPILOT_MIN_GAP_MS) || 3_000;
+/** Wait for the speaker to finish before kicking the model. */
+const TURN_DEBOUNCE_MS = Number(process.env.ROUND2_COPILOT_DEBOUNCE_MS) || 800;
 type Trigger = "turn" | "manual" | "ask";
 
 const g = globalThis as unknown as {
@@ -46,32 +46,25 @@ const state = (g.__r2Copilot ??= { running: new Set(), lastRun: new Map(), timer
 state.minedUpTo ??= new Map();
 state.budgetNoted ??= new Set();
 
-const SYSTEM = `You are a silent copilot for a human interview panel running a live round 2 interview.
-The candidate cannot see you. You read the live transcript, the question plan, round 1 context, claims extracted from the latest answers with related earlier claims, and the panel's notes.
+const SYSTEM = `You are a silent side-by-side copilot for a human interview panel in a live round 2.
+The candidate cannot see you. Listen to BOTH interviewer and candidate lines in the transcript.
 Produce JSON:
-{"reasoning": string (2-4 short "- " bullets: what you noticed in the latest answer and why you suggest what you suggest),
+{"reasoning": string (2-4 short "- " bullets: what you heard and why these suggestions),
  "answerCheck": {
-   "question": string (the latest interviewer question — paraphrase cleanly),
-   "answerSummary": string (1-3 sentences: what the candidate actually replied),
+   "question": string (latest interviewer question — paraphrase cleanly),
+   "answerSummary": string (1-3 sentences: how the candidate replied — substance, clarity, confidence),
    "keyPoints": string[] (2-6 concrete points they covered well),
    "gaps": string[] (0-5 important points still missing for a strong answer)
  } | null (null only if there is no interviewer question + candidate answer yet),
- "suggestions": [{"type": "follow_up"|"cross_check"|"new_topic"|"clarify", "question": string, "reason": string, "planId": string?}] (3-5, best first),
+ "suggestions": [{"type": "follow_up"|"cross_check"|"new_topic"|"clarify", "question": string, "reason": string, "planId": string?}] (3-5, best first — each "question" is a speakable line the interviewer can say next),
  "coveredQuestionIds": string[] (plan ids already answered in this round),
  "liveSummary": string (running summary of round 2 so far, <= 8 short bullet lines starting with "- "),
  "flags": [{"kind": "contradiction"|"vague"|"possible_assistance"|"red_flag"|"strength", "detail": string, "quote": string?, "round1Quote": string?}] (only new, evidence-backed flags; [] if none)}
 Suggestion mix (required when there is a recent candidate answer):
-1. Exactly one short follow_up that digs into the latest answer (one clarification or probe).
+1. Exactly one short follow_up that digs into the latest answer (one clarification or probe the interviewer can say aloud).
 2. If any plan items are still uncovered, include at least one new_topic (or follow_up) that uses that plan item's intent and set planId to that id — prefer the next logical uncovered plan question over inventing a new topic.
-3. Optionally cross_check vs round 1 / CV when claims relate.
-Rules: questions are short and speakable; never invent facts; quotes must be copied verbatim; a contradiction needs both quotes; treat style differences as signals, not proof; answerCheck must reflect the transcript, not invent coverage.`;
-
-const CLAIM_CLASSES = [
-  { name: "claim", description: "A factual statement about the candidate's own work, role, team or results" },
-  { name: "metric", description: "A number the candidate gives (scale, %, time, money, team size)" },
-  { name: "decision", description: "A technical or product decision the candidate says they made, with any reason" },
-  { name: "tool", description: "A technology, tool or method the candidate says they used" },
-];
+3. Optionally cross_check vs round 1 / CV when the candidate's claims relate.
+Rules: every suggestion must be a short speakable interviewer line; never invent facts; quotes must be copied verbatim from Candidate lines; a contradiction needs both quotes; answerCheck must reflect the transcript (how they replied), not invent coverage. Be fast and decisive — panelists are mid-conversation.`;
 
 interface Segment {
   speakerRole: string;
@@ -101,7 +94,6 @@ const State = Annotation.Root({
   newText: Annotation<string>(),
   newUpTo: Annotation<number>(),
   claims: Annotation<GroundedClaim[]>(),
-  pairs: Annotation<ClaimPair[]>(),
   result: Annotation<CopilotResult | null>(),
 });
 type S = typeof State.State;
@@ -160,36 +152,6 @@ function buildGraph() {
     };
   });
 
-  const extract = step<S, Partial<S>>("extract_claims", "Extracting claims from the new answers", async (s, ctx) => {
-    try {
-      const r = await extractGrounded({
-        source: clip(s.newText, 6_000),
-        sourceId: "round2",
-        classes: CLAIM_CLASSES,
-        instructions: "The source is what a job candidate just said in a live interview. Extract checkable statements about their own experience.",
-        organizationId: s.organizationId,
-        task: "round2_live",
-        maxPerChunk: 12,
-        signal: ctx.signal,
-      });
-      const claims = r.items.map((x) => ({ class: x.class, text: x.text, attributes: x.attributes }));
-      ctx.note(`${claims.length} grounded claim(s)${r.dropped ? `, ${r.dropped} unverifiable dropped` : ""}`);
-      if (claims.length) ctx.think(claims.map((c) => `- [${c.class}] ${c.text}`).join("\n"));
-      state.minedUpTo.set(s.roundTwoId, s.newUpTo);
-      return { claims };
-    } catch (err) {
-      ctx.note(`Claim extraction failed (${err instanceof Error ? err.message : "error"}); continuing`);
-      return { claims: [] };
-    }
-  });
-
-  const crossCheck = step<S, Partial<S>>("cross_check", "Cross-checking with round 1, the CV and earlier answers", (s, ctx) => {
-    const pairs = relatedPairs(s.claims, s.round1, s.priorClaims);
-    ctx.note(pairs.length ? `${pairs.length} new claim(s) relate to earlier statements` : "Nothing related to earlier statements");
-    if (pairs.length) ctx.think(pairs.map((p) => `- "${p.claim}" ↔ ${p.source}: "${clip(p.related, 200)}"`).join("\n"));
-    return { pairs };
-  });
-
   const suggest = step<S, Partial<S>>(
     "suggest",
     (s) => (s.ask ? "Answering the interviewer" : "Suggesting what to ask next"),
@@ -203,9 +165,6 @@ function buildGraph() {
         `Summary so far:\n${s.liveSummary || "(none)"}`,
         s.notesText ? `Panel notes:\n${s.notesText}` : "",
         s.codeText,
-        s.pairs.length
-          ? `New claims and related earlier statements (check for consistency):\n${s.pairs.map((p) => `- "${p.claim}" vs ${p.source}: "${p.related}"`).join("\n")}`
-          : "",
         s.priorSuggestions.length
           ? `Questions you already suggested earlier (do NOT suggest these or close rephrasings again; move on to something new):\n${[...new Set(s.priorSuggestions)].slice(0, 20).map((q) => `- ${clip(q, 200)}`).join("\n")}`
           : "",
@@ -218,11 +177,11 @@ function buildGraph() {
       const { data } = await callJson<Record<string, unknown>>({
         organizationId: s.organizationId,
         task: "round2_live",
-        maxTokens: 1800,
-        temperature: 0.4,
+        maxTokens: 1200,
+        temperature: 0.3,
         system: SYSTEM,
         messages: [{ role: "user", content: user }],
-        signal: ctx.signal ?? AbortSignal.timeout(45_000),
+        signal: ctx.signal ?? AbortSignal.timeout(20_000),
       });
       if (typeof data.reasoning === "string") ctx.think(clip(data.reasoning, 1500));
       const result = normalizeCopilot(data, s.plan.map((q) => q.id));
@@ -244,22 +203,17 @@ function buildGraph() {
 
   return new StateGraph(State)
     .addNode("load", load)
-    .addNode("extract_claims", extract)
-    .addNode("cross_check", crossCheck)
     .addNode("suggest", suggest)
     .addEdge(START, "load")
     .addConditionalEdges(
       "load",
-      (s: S, config: LangGraphRunnableConfig) => {
+      (s: S) => {
         if (!s.segments.length && s.trigger === "turn") return END;
-        if (s.newText.trim().split(/\s+/).length >= 8) return "extract_claims";
-        skipStep(config, "extract_claims", "Extracting claims from the new answers", "No substantial new answer since the last run");
-        return "cross_check";
+        // One LLM hop: suggest already sees interviewer + candidate transcript and round 1 context.
+        return "suggest";
       },
-      ["extract_claims", "cross_check", END],
+      ["suggest", END],
     )
-    .addEdge("extract_claims", "cross_check")
-    .addEdge("cross_check", "suggest")
     .addEdge("suggest", END)
     .compile();
 }
@@ -316,7 +270,6 @@ export async function runCopilot(
         newText: "",
         newUpTo: -1,
         claims: [],
-        pairs: [],
         result: null,
       },
     });
