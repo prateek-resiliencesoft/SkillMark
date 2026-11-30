@@ -1061,9 +1061,15 @@ export default function CandidatesPage() {
           case "round":
             record[col.label] = formatRoundExport(row, r2CandidateIds, isZh);
             break;
-          case "decision":
-            record[col.label] = reviewOutcomeLabel(getReviewOutcome(row), isZh);
+          case "decision": {
+            const review = getReviewOutcome(row);
+            const label = reviewOutcomeLabel(review, isZh);
+            record[col.label] =
+              label && review && review !== "followup_sent"
+                ? `${isZh ? "第1轮" : "R1"} ${label}`
+                : "";
             break;
+          }
           case "followup": {
             const f = rowFollowup(row);
             record[col.label] = !f.relevant
@@ -1282,6 +1288,8 @@ export default function CandidatesPage() {
           return <span className="text-muted-foreground">-</span>;
         }
         const label = reviewOutcomeLabel(review, isZh);
+        // Same round prefix style as Status (R2 Ended / R1 · Completed).
+        const roundTag = isZh ? "第1轮" : "R1";
         return (
           <Badge
             variant="outline"
@@ -1292,7 +1300,7 @@ export default function CandidatesPage() {
               review === "put_aside" && "border-amber-600 text-amber-700",
             )}
           >
-            {label}
+            {roundTag} {label}
           </Badge>
         );
       }
