@@ -258,7 +258,15 @@ export function aggregateAiUsage(
   >();
   const flowMap = new Map<
     string,
-    { tokens: number; inputTokens: number; outputTokens: number; runs: number; errors: number; usd: number | null }
+    {
+      tokens: number;
+      inputTokens: number;
+      outputTokens: number;
+      paidTokens: number;
+      runs: number;
+      errors: number;
+      usd: number | null;
+    }
   >();
   const dayMap = new Map<
     string,
@@ -290,6 +298,7 @@ export function aggregateAiUsage(
       tokens: 0,
       inputTokens: 0,
       outputTokens: 0,
+      paidTokens: 0,
       runs: 0,
       errors: 0,
       usd: 0,
@@ -387,10 +396,14 @@ export function aggregateAiUsage(
     billableTokens += runBillable;
     f.inputTokens += runIn;
     f.outputTokens += runOut;
+    f.paidTokens += runBillable;
     d.inputTokens += runIn;
     d.outputTokens += runOut;
 
-    if (runPriced) {
+    // Free-key-only runs: tokens yes, ₹ no (don't leave usd at 0 → "₹0").
+    if (runBillable === 0) {
+      // leave flow/day cost untouched for this run
+    } else if (runPriced) {
       totalUsd += runUsd;
       totalInputCostUsd += runInCost;
       totalOutputCostUsd += runOutCost;
@@ -409,31 +422,36 @@ export function aggregateAiUsage(
   const byModel: ModelUsageBucket[] = [...modelMap.entries()]
     .map(([key, v]) => {
       const modelId = key.split("::").slice(1).join("::") || "unknown";
-      const money = moneyLabel(v.usd, usdInr);
+      const paidTokens = Math.round(v.paidTokens);
+      // Free-key-only model rows: tokens only — no catalog rates / ₹ labels.
+      const priced = paidTokens > 0;
+      const money = moneyLabel(priced ? v.usd : null, usdInr);
       return {
         modelId,
         provider: v.provider,
         tokens: Math.round(v.tokens),
         inputTokens: Math.round(v.inputTokens),
         outputTokens: Math.round(v.outputTokens),
-        paidTokens: Math.round(v.paidTokens),
+        paidTokens,
         freeTokens: Math.round(v.freeTokens),
         calls: v.calls,
-        inputUsdPerMtok: v.inRate,
-        outputUsdPerMtok: v.outRate,
-        inputCostUsd: v.inputCostUsd,
-        outputCostUsd: v.outputCostUsd,
-        inputCostInrLabel: sideCostLabel(v.inputCostUsd, usdInr),
-        outputCostInrLabel: sideCostLabel(v.outputCostUsd, usdInr),
+        inputUsdPerMtok: priced ? v.inRate : null,
+        outputUsdPerMtok: priced ? v.outRate : null,
+        inputCostUsd: priced ? v.inputCostUsd : null,
+        outputCostUsd: priced ? v.outputCostUsd : null,
+        inputCostInrLabel: priced ? sideCostLabel(v.inputCostUsd, usdInr) : "—",
+        outputCostInrLabel: priced ? sideCostLabel(v.outputCostUsd, usdInr) : "—",
         splitEstimated: v.splitEstimated,
         ...money,
+        estimateInrLabel: priced ? money.estimateInrLabel : "—",
       };
     })
     .sort((a, b) => b.tokens - a.tokens);
 
   const byFlow: FlowUsageBucket[] = [...flowMap.entries()]
     .map(([flow, v]) => {
-      const money = moneyLabel(v.usd, usdInr);
+      const priced = v.paidTokens > 0;
+      const money = moneyLabel(priced ? v.usd : null, usdInr);
       return {
         flow,
         label: FLOW_LABELS[flow as AiFlow] ?? flow,
@@ -443,6 +461,7 @@ export function aggregateAiUsage(
         runs: v.runs,
         errors: v.errors,
         ...money,
+        estimateInrLabel: priced ? money.estimateInrLabel : "—",
       };
     })
     .sort((a, b) => b.tokens - a.tokens);
@@ -466,16 +485,40 @@ export function aggregateAiUsage(
     cursor.setDate(cursor.getDate() + 1);
   }
 
-  const totalsMoney = moneyLabel(
-    pricedBillableTokens > 0 || billableTokens === 0 ? totalUsd : totalTokens > 0 ? null : 0,
-    usdInr,
-  );
+  // No paid-key tokens → hide ₹ (don't show ₹0 as if priced). Empty period → ₹0.
+  const totalsUsd =
+    billableTokens === 0
+      ? totalTokens > 0
+        ? null
+        : 0
+      : pricedBillableTokens > 0
+        ? totalUsd
+        : totalTokens > 0
+          ? null
+          : 0;
+  const totalsMoney = moneyLabel(totalsUsd, usdInr);
   const inputMoney = moneyLabel(
-    pricedBillableTokens > 0 || billableTokens === 0 ? totalInputCostUsd : totalTokens > 0 ? null : 0,
+    billableTokens === 0
+      ? totalTokens > 0
+        ? null
+        : 0
+      : pricedBillableTokens > 0
+        ? totalInputCostUsd
+        : totalTokens > 0
+          ? null
+          : 0,
     usdInr,
   );
   const outputMoney = moneyLabel(
-    pricedBillableTokens > 0 || billableTokens === 0 ? totalOutputCostUsd : totalTokens > 0 ? null : 0,
+    billableTokens === 0
+      ? totalTokens > 0
+        ? null
+        : 0
+      : pricedBillableTokens > 0
+        ? totalOutputCostUsd
+        : totalTokens > 0
+          ? null
+          : 0,
     usdInr,
   );
 
@@ -504,10 +547,13 @@ export function aggregateAiUsage(
       const inputTokens = Math.round(attrs.reduce((n, a) => n + a.inputTokens, 0));
       const outputTokens = Math.round(attrs.reduce((n, a) => n + a.outputTokens, 0));
       const freeTokens = Math.round(attrs.filter((a) => !a.billable).reduce((n, a) => n + a.tokens, 0));
+      const paidTokens = Math.round(attrs.filter((a) => a.billable).reduce((n, a) => n + a.tokens, 0));
       const splitEstimated = attrs.some((a) => a.splitEstimated);
       let costUsd: number | null = 0;
+      let anyBillable = false;
       for (const a of attrs) {
         if (!a.billable) continue;
+        anyBillable = true;
         const rates = catalogRate(catalog, a.modelId);
         const piece = estimateUsdForTokens(
           a.tokens,
@@ -522,7 +568,7 @@ export function aggregateAiUsage(
         }
         costUsd += piece;
       }
-      const money = moneyLabel(costUsd, usdInr);
+      const money = moneyLabel(anyBillable ? costUsd : null, usdInr);
       return {
         id: r.id,
         flow: r.flow,
@@ -531,9 +577,10 @@ export function aggregateAiUsage(
         tokens: r.tokens ?? 0,
         inputTokens,
         outputTokens,
+        paidTokens,
         freeTokens,
         splitEstimated,
-        estimateInrLabel: money.estimateInrLabel,
+        estimateInrLabel: anyBillable ? money.estimateInrLabel : "—",
         startedAt: r.startedAt,
         endedAt: r.endedAt,
         error: r.error,
