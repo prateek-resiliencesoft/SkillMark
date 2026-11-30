@@ -31,8 +31,9 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useToast } from "@/hooks/use-toast";
+import { writeActiveOrgCookie } from "@/lib/active-org";
 import { trpc, trpc as trpcClient } from "@/lib/trpc/client";
-import { FolderKanban, Loader2, Plus, Settings, Users } from "lucide-react";
+import { Check, FolderKanban, Loader2, Plus, Settings, Users, X } from "lucide-react";
 import Link from "next/link";
 import { OrgPicker } from "@/components/org-picker";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -296,6 +297,130 @@ function OrganizationsRouter() {
   return <OrganizationsManager />;
 }
 
+function PendingOrgInvites({ isZh }: { isZh: boolean }) {
+  const { toast } = useToast();
+  const { setCurrentOrg } = useOrg();
+  const utils = trpc.useUtils();
+  const pendingQ = trpc.orgMember.listMyPendingInvites.useQuery(undefined, {
+    staleTime: 15_000,
+  });
+  const accept = trpc.orgMember.acceptInvite.useMutation({
+    onSuccess: async (data) => {
+      toast({ title: isZh ? "已加入组织" : "You're in" });
+      await Promise.all([
+        utils.organization.list.invalidate(),
+        utils.orgMember.listMyPendingInvites.invalidate(),
+      ]);
+      try {
+        localStorage.setItem("aural:currentOrgId", data.organizationId);
+        writeActiveOrgCookie(data.organizationId);
+      } catch {
+        /* ignore */
+      }
+      setCurrentOrg(data.organizationId);
+    },
+    onError: (err) => {
+      toast({
+        title: isZh ? "无法加入" : "Could not join",
+        description: err.message,
+        variant: "destructive",
+      });
+    },
+  });
+  const reject = trpc.orgMember.rejectInvite.useMutation({
+    onSuccess: async () => {
+      toast({ title: isZh ? "已拒绝邀请" : "Invite declined" });
+      await utils.orgMember.listMyPendingInvites.invalidate();
+    },
+    onError: (err) => {
+      toast({
+        title: isZh ? "无法拒绝" : "Could not decline",
+        description: err.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  const invites = (pendingQ.data ?? []).filter((i) => i.status === "PENDING");
+  if (pendingQ.isLoading || invites.length === 0) return null;
+
+  const roleLabel = (role: string) => {
+    if (isZh) {
+      return (
+        { OWNER: "所有者", ADMIN: "管理员", MEMBER: "成员", VIEWER: "查看者" }[
+          role
+        ] ?? role
+      );
+    }
+    return role.charAt(0) + role.slice(1).toLowerCase();
+  };
+
+  return (
+    <Card className="border-primary/30 bg-primary/[0.03]">
+      <CardHeader className="pb-2">
+        <CardTitle className="text-lg">
+          {isZh ? "待处理的邀请" : "Pending invites"}
+        </CardTitle>
+        <CardDescription>
+          {isZh
+            ? "接受后即可加入组织；拒绝后邀请将失效。"
+            : "Accept to join the organization, or decline to dismiss the invite."}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {invites.map((inv) => {
+          const busy =
+            (accept.isPending && accept.variables?.token === inv.token) ||
+            (reject.isPending && reject.variables?.inviteId === inv.id);
+          return (
+            <div
+              key={inv.id}
+              className="flex flex-wrap items-center gap-3 rounded-lg border bg-background px-3 py-2.5"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-medium">{inv.organization.name}</p>
+                <p className="text-xs text-muted-foreground">
+                  {isZh ? "角色" : "Role"}: {roleLabel(inv.projectRole ?? inv.role)}
+                  {inv.organization.paused
+                    ? isZh
+                      ? " · 组织已暂停"
+                      : " · organization paused"
+                    : ""}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || inv.organization.paused}
+                onClick={() => reject.mutate({ inviteId: inv.id })}
+              >
+                {reject.isPending && reject.variables?.inviteId === inv.id ? (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <X className="mr-1.5 h-3.5 w-3.5" />
+                )}
+                {isZh ? "拒绝" : "Decline"}
+              </Button>
+              <Button
+                size="sm"
+                disabled={busy || inv.organization.paused}
+                onClick={() => accept.mutate({ token: inv.token })}
+              >
+                {accept.isPending && accept.variables?.token === inv.token ? (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Check className="mr-1.5 h-3.5 w-3.5" />
+                )}
+                {isZh ? "接受" : "Accept"}
+              </Button>
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
+
 function OrganizationsManager() {
   const { orgs, currentOrg } = useOrg();
   const { locale } = useAppLocale();
@@ -345,6 +470,8 @@ function OrganizationsManager() {
           </Link>
         )}
       </div>
+
+      <PendingOrgInvites isZh={isZh} />
 
       {orgs.map((org) => (
         <OrgSection

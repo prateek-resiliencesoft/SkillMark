@@ -47,7 +47,7 @@ import {
 } from "@/components/ui/table";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2, Trash2, Plus, LogOut, Pencil } from "lucide-react";
+import { Copy, Loader2, Trash2, Plus, LogOut, Pencil, X } from "lucide-react";
 
 export default function MembersPage() {
   const { toast } = useToast();
@@ -74,18 +74,51 @@ export default function MembersPage() {
   const [editingRoleUserId, setEditingRoleUserId] = useState<string | null>(
     null,
   );
+  const [lastInviteUrl, setLastInviteUrl] = useState<string | null>(null);
 
   const membersQuery = trpc.orgMember.list.useQuery(
     { organizationId: currentOrg?.id ?? "" },
     { enabled: !!currentOrg },
   );
 
-  const inviteMutation = trpc.orgMember.invite.useMutation({
+  const isAdminRole =
+    currentOrg?.role === "OWNER" || currentOrg?.role === "ADMIN";
+  const invitesQuery = trpc.orgMember.listInvites.useQuery(
+    { organizationId: currentOrg?.id ?? "" },
+    { enabled: !!currentOrg && isAdminRole },
+  );
+  const revokeInviteMutation = trpc.orgMember.revokeInvite.useMutation({
     onSuccess: () => {
-      toast({ title: isZh ? "成员邀请已发送" : "Member invited" });
+      toast({ title: isZh ? "邀请已取消" : "Invite cancelled" });
+      utils.orgMember.listInvites.invalidate();
+    },
+    onError: (err) => {
+      toast({
+        title: isZh ? "无法取消邀请" : "Could not cancel invite",
+        description: err.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  const inviteMutation = trpc.orgMember.invite.useMutation({
+    onSuccess: (data) => {
       setInviteOpen(false);
       setInviteEmail("");
+      setLastInviteUrl(data.inviteUrl);
       utils.orgMember.list.invalidate();
+      utils.orgMember.listInvites.invalidate();
+      toast({
+        title: isZh ? "邀请已创建" : "Invite created",
+        description:
+          data.emailStatus === "sent"
+            ? isZh
+              ? `已向 ${data.email} 发送邀请邮件。`
+              : `We emailed ${data.email}.`
+            : isZh
+              ? `复制下方链接发给 ${data.email}。`
+              : `Copy the link below and share it with ${data.email}.`,
+      });
     },
     onError: (err) => {
       toast({
@@ -262,6 +295,110 @@ export default function MembersPage() {
           </Dialog>
         )}
       </div>
+
+      {lastInviteUrl ? (
+        <div className="flex flex-col gap-2 rounded-xl border bg-muted/40 p-4 sm:flex-row sm:items-center">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium">
+              {isZh ? "邀请链接已生成" : "Invite link ready"}
+            </p>
+            <p className="truncate text-xs text-muted-foreground">{lastInviteUrl}</p>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(lastInviteUrl);
+                toast({ title: isZh ? "链接已复制" : "Link copied" });
+              } catch {
+                toast({
+                  title: isZh ? "复制失败" : "Could not copy",
+                  variant: "destructive",
+                });
+              }
+            }}
+          >
+            <Copy className="mr-2 h-3.5 w-3.5" />
+            {isZh ? "复制链接" : "Copy link"}
+          </Button>
+        </div>
+      ) : null}
+
+      {isAdmin && (invitesQuery.data?.length ?? 0) > 0 ? (
+        <Card>
+          <CardContent className="space-y-3 p-4">
+            <div>
+              <p className="text-sm font-medium">
+                {isZh ? "待接受的邀请" : "Pending invites"}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {isZh
+                  ? "复制链接发给对方。邀请 14 天后过期。"
+                  : "Copy the link and share it. Invites expire after 14 days."}
+              </p>
+            </div>
+            <ul className="divide-y rounded-lg border">
+              {(invitesQuery.data ?? []).map((inv) => (
+                <li
+                  key={inv.id}
+                  className="flex flex-wrap items-center gap-2 px-3 py-2.5 text-sm"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate font-medium">{inv.email}</span>
+                      <Badge variant="outline">
+                        {roleLabel(inv.role as "OWNER" | "ADMIN" | "MEMBER" | "VIEWER")}
+                      </Badge>
+                      {inv.status === "EXPIRED" && (
+                        <Badge variant="secondary">
+                          {isZh ? "已过期" : "Expired"}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="truncate text-xs text-muted-foreground" title={inv.inviteUrl}>
+                      {inv.inviteUrl}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={isZh ? "复制链接" : "Copy link"}
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(inv.inviteUrl);
+                        toast({ title: isZh ? "链接已复制" : "Link copied" });
+                      } catch {
+                        toast({
+                          title: isZh ? "复制失败" : "Could not copy",
+                          variant: "destructive",
+                        });
+                      }
+                    }}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-7 w-7"
+                    aria-label={isZh ? "取消邀请" : "Cancel invite"}
+                    disabled={revokeInviteMutation.isPending}
+                    onClick={() =>
+                      revokeInviteMutation.mutate({
+                        organizationId: currentOrg.id,
+                        inviteId: inv.id,
+                      })
+                    }
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      ) : null}
 
       <Card>
         <CardContent className="p-0">

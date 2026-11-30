@@ -291,11 +291,14 @@ export default function OrgSettingsMembersPage() {
                   key={inv.id}
                   className="flex flex-wrap items-center gap-3 px-3 py-2.5 text-sm"
                 >
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 space-y-0.5">
                     <p className="truncate font-medium">{inv.email}</p>
                     <p className="text-xs text-muted-foreground">
                       {inv.role.toLowerCase()}
                       {inv.status === "EXPIRED" ? " · expired" : ""}
+                    </p>
+                    <p className="truncate text-xs text-muted-foreground" title={inv.inviteUrl}>
+                      {inv.inviteUrl}
                     </p>
                   </div>
                   <Button
