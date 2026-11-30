@@ -1,5 +1,11 @@
 import { extractJson } from "@/lib/ai/extract-json";
-import { AI_CALL_TIMEOUT_MS, budgetSignal, describeAiFailure, raceAbort } from "@/lib/ai/fail-fast";
+import {
+  AI_CALL_TIMEOUT_MS,
+  budgetSignal,
+  describeAiFailure,
+  GENERATE_TIMEOUT_MESSAGE,
+  raceAbort,
+} from "@/lib/ai/fail-fast";
 import { assertCan, getPermissions, permissionDeniedMessage } from "../permissions";
 import { normalizeInterviewerGender, resolveInterviewerName } from "@/lib/interviewer-persona";
 import { buildGeneratorPrompt } from "@/lib/ai/prompts/generator";
@@ -336,14 +342,14 @@ export const batchRouter = router({
         } catch (err) {
           lastError = err;
           log.warn(`Batch generation attempt ${attempt + 1} failed`, err);
-          const timed = describeAiFailure(err, signal);
+          const timed = describeAiFailure(err, signal, { timeoutMessage: GENERATE_TIMEOUT_MESSAGE });
           if (timed?.code === "TIMEOUT") break;
           // Quota/auth on every key: more attempts hit the same wall and just burn time.
           if (classifyAiFailure(err)) break;
         }
       }
       if (!generated) {
-        const timed = describeAiFailure(lastError, signal);
+        const timed = describeAiFailure(lastError, signal, { timeoutMessage: GENERATE_TIMEOUT_MESSAGE });
         throw new TRPCError({
           code: timed?.code === "TIMEOUT" ? "TIMEOUT" : "INTERNAL_SERVER_ERROR",
           message: timed?.error ?? `Could not generate interview: ${lastError instanceof Error ? lastError.message : "unknown error"}`,

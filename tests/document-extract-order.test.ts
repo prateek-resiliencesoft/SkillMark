@@ -15,5 +15,6 @@ test("extractPdf: pdf-parse then vision (no Docling)", () => {
 
 test("parse-cv extract budget leaves room for profile", () => {
   const src = readFileSync(path.join(process.cwd(), "src/app/api/batches/parse-cv/route.ts"), "utf8");
-  assert.match(src, /EXTRACT_BUDGET_MS = 45_000/);
+  assert.match(src, /EXTRACT_BUDGET_MS = 28_000/);
+  assert.match(src, /PROFILE_BUDGET_MS = 22_000/);
 });

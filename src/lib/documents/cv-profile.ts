@@ -8,13 +8,13 @@
 import { extractJson } from "@/lib/ai/extract-json";
 import { AI_CALL_TIMEOUT_MS, budgetSignal, isAbortError } from "@/lib/ai/fail-fast";
 import { classifyAiFailure } from "@/lib/ai/key-chain";
-import { resolveFallbackProviders, resolveTaskModels } from "@/lib/ai/registry";
+import { resolveTaskModels } from "@/lib/ai/registry";
 import type { LLMProvider } from "@/lib/ai/types";
 import { isPlausiblePersonName, prettifyName, resolveCandidateName } from "@/lib/documents/candidate-name";
 import { wrapUntrustedCv } from "@/lib/documents/cv-sanitize";
 
 /** Cap one profile LLM call so Gemini 503/slow paths fall back to heuristics before parse-cv's budget dies. */
-const PROFILE_CALL_TIMEOUT_MS = Math.min(AI_CALL_TIMEOUT_MS, 15_000);
+const PROFILE_CALL_TIMEOUT_MS = Math.min(AI_CALL_TIMEOUT_MS, 12_000);
 
 export interface ReviewFlag {
   field: string;
@@ -153,17 +153,11 @@ export async function extractCandidateProfile(
   const { provider, generatorModel } =
     options.models ?? (await resolveTaskModels(options.organizationId, "resume"));
 
-  // ponytail: primary + one fallback only. Walking every model × variant burned 45–75s on 503s.
+  // ponytail: primary model, one jsonMode call. Extra variants/fallbacks burned the parse-cv budget.
   const attempts: { provider: LLMProvider; model: string }[] = [{ provider, model: generatorModel }];
-  const fallbacks = await resolveFallbackProviders(options.organizationId, provider.id);
-  if (fallbacks[0]) attempts.push(fallbacks[0]);
 
   let lastErr: unknown;
-  // jsonMode first (cleaner); plain retry only if provider rejects response_format.
-  const variants: { strict: boolean; jsonMode: boolean }[] = [
-    { strict: false, jsonMode: true },
-    { strict: false, jsonMode: false },
-  ];
+  const variants: { strict: boolean; jsonMode: boolean }[] = [{ strict: false, jsonMode: true }];
 
   for (const attempt of attempts) {
     for (const variant of variants) {
