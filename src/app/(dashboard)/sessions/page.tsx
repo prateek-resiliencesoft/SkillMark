@@ -1230,26 +1230,8 @@ export default function CandidatesPage() {
       }
       case "decision": {
         const review = getReviewOutcome(row);
-        // Incomplete follow-up is tracked in Follow-up column / filters — not Decision.
-        if (!review || review === "followup_sent") {
-          return <span className="text-muted-foreground">-</span>;
-        }
-        const label = reviewOutcomeLabel(review, isZh);
-        // Same round prefix style as Status (R2 Ended / R1 · Completed).
-        const roundTag = isZh ? "第1轮" : "R1";
-        return (
-          <Badge
-            variant="outline"
-            className={cn(
-              "whitespace-nowrap",
-              review === "approved" && "border-green-600 text-green-700",
-              review === "rejected" && "border-red-600 text-red-700",
-              review === "put_aside" && "border-amber-600 text-amber-700",
-            )}
-          >
-            {roundTag} {label}
-          </Badge>
-        );
+        // Incomplete follow-up lives in Follow-up column — not Decision.
+        return <DecisionCell review={review} label={reviewOutcomeLabel(review, isZh)} />;
       }
       case "followup":
         return c && rowFollowup(row).relevant ? (
