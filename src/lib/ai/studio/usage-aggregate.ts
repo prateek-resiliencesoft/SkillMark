@@ -118,6 +118,11 @@ type Attr = {
   splitEstimated: boolean;
   /** Only paid-key (or legacy/env) tokens contribute to ₹ cost. */
   billable: boolean;
+  /**
+   * True when billable only because the step lacked free/paid fields
+   * (pre-tier runs). Can be downgraded to free when org provider keys are all free.
+   */
+  legacyAssumedPaid: boolean;
 };
 
 function pushModelAttrs(
@@ -128,6 +133,7 @@ function pushModelAttrs(
   calls: number,
   splitEstimated: boolean,
   billable: boolean,
+  legacyAssumedPaid = false,
 ) {
   const list = models.length ? models : ["unknown"];
   const tokens = inputTokens + outputTokens;
@@ -143,6 +149,7 @@ function pushModelAttrs(
       calls,
       splitEstimated,
       billable,
+      legacyAssumedPaid,
     });
   }
 }
@@ -180,10 +187,10 @@ function attributeRun(run: AiRunRow): Attr[] {
       continue;
     }
 
-    // Legacy steps (no key-tier fields): treat as billable paid so we don't under-report.
+    // Legacy steps (no key-tier fields): assume paid unless caller reclassifies via freeOnlyProviders.
     const inputTokens = hasIo ? Math.max(0, prompt ?? 0) : tok * 0.7;
     const outputTokens = hasIo ? Math.max(0, completion ?? 0) : tok * 0.3;
-    pushModelAttrs(attrs, models, inputTokens, outputTokens, 1, !hasIo, true);
+    pushModelAttrs(attrs, models, inputTokens, outputTokens, 1, !hasIo, true, true);
     stepped += inputTokens + outputTokens || tok;
   }
   const remainder = Math.max(0, (run.tokens ?? 0) - stepped);
@@ -194,6 +201,7 @@ function attributeRun(run: AiRunRow): Attr[] {
       (remainder || (run.tokens ?? 0)) * 0.7,
       (remainder || (run.tokens ?? 0)) * 0.3,
       attrs.length ? 0 : 1,
+      true,
       true,
       true,
     );
@@ -232,11 +240,29 @@ export function resolveUsageRange(period: UsagePeriod): { start: Date; end: Date
   return { start: new Date(end.getFullYear(), end.getMonth(), 1), end };
 }
 
+/**
+ * Providers whose org Settings → AI key badges are all Free (≥1 key).
+ * Usage for these providers is tokens-only (no ₹), driven by the live badge —
+ * including older runs that stored paid* fields before the badge flip.
+ */
+export type FreeOnlyProviders = ReadonlySet<string>;
+
+/** Billable? Live Free badges win over stored step paid/free splits. */
+export function isUsageBillable(
+  attr: { billable: boolean; legacyAssumedPaid?: boolean },
+  provider: string,
+  freeOnlyProviders: FreeOnlyProviders,
+): boolean {
+  if (freeOnlyProviders.has(provider)) return false;
+  return attr.billable;
+}
+
 export function aggregateAiUsage(
   runs: AiRunRow[],
   catalog: CatalogModel[],
   usdInr: number,
   range: { start: Date; end: Date },
+  freeOnlyProviders: FreeOnlyProviders = new Set(),
 ) {
   const modelMap = new Map<
     string,
@@ -322,6 +348,8 @@ export function aggregateAiUsage(
 
     for (const a of attributeRun(run)) {
       const rates = catalogRate(catalog, a.modelId);
+      // Live Free/Paid badges (all Free on this provider) → tokens only, no ₹.
+      const billable = isUsageBillable(a, rates.provider, freeOnlyProviders);
       const key = `${rates.provider}::${a.modelId}`;
       const bucket = modelMap.get(key) ?? {
         provider: rates.provider,
@@ -342,7 +370,7 @@ export function aggregateAiUsage(
       bucket.inputTokens += a.inputTokens;
       bucket.outputTokens += a.outputTokens;
       bucket.calls += a.calls;
-      if (a.billable) bucket.paidTokens += a.tokens;
+      if (billable) bucket.paidTokens += a.tokens;
       else bucket.freeTokens += a.tokens;
       if (a.splitEstimated) bucket.splitEstimated = true;
       if (!a.splitEstimated) measuredIoTokens += a.tokens;
@@ -351,7 +379,7 @@ export function aggregateAiUsage(
       runOut += a.outputTokens;
 
       // Free-tier keys: count tokens, ₹0 cost.
-      if (!a.billable) {
+      if (!billable) {
         modelMap.set(key, bucket);
         continue;
       }
@@ -546,15 +574,19 @@ export function aggregateAiUsage(
       const attrs = attributeRun(r);
       const inputTokens = Math.round(attrs.reduce((n, a) => n + a.inputTokens, 0));
       const outputTokens = Math.round(attrs.reduce((n, a) => n + a.outputTokens, 0));
-      const freeTokens = Math.round(attrs.filter((a) => !a.billable).reduce((n, a) => n + a.tokens, 0));
-      const paidTokens = Math.round(attrs.filter((a) => a.billable).reduce((n, a) => n + a.tokens, 0));
+      const isBillable = (a: Attr) => {
+        const rates = catalogRate(catalog, a.modelId);
+        return isUsageBillable(a, rates.provider, freeOnlyProviders);
+      };
+      const freeTokens = Math.round(attrs.filter((a) => !isBillable(a)).reduce((n, a) => n + a.tokens, 0));
+      const paidTokens = Math.round(attrs.filter((a) => isBillable(a)).reduce((n, a) => n + a.tokens, 0));
       const splitEstimated = attrs.some((a) => a.splitEstimated);
       let costUsd: number | null = 0;
       let anyBillable = false;
       for (const a of attrs) {
-        if (!a.billable) continue;
-        anyBillable = true;
+        if (!isBillable(a)) continue;
         const rates = catalogRate(catalog, a.modelId);
+        anyBillable = true;
         const piece = estimateUsdForTokens(
           a.tokens,
           rates.inRate,

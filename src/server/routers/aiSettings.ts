@@ -27,14 +27,9 @@ import { loadCatalogRows, loadUsdInr, upsertListedModels, withInrEstimate } from
 import { STUDIO_MODULES } from "@/lib/ai/studio/modules";
 import { estimateWorkloadUsd, formatInr } from "@/lib/ai/studio/pricing";
 import { rankModelsForTask, suggestionStrip } from "@/lib/ai/studio/suitability";
-import {
-  aggregateAiUsage,
-  resolveUsageRange,
-  type AiRunRow,
-  type UsagePeriod,
-} from "@/lib/ai/studio/usage-aggregate";
+import { fetchOrgAiUsage } from "@/lib/ai/studio/usage-dashboard";
+import type { UsagePeriod } from "@/lib/ai/studio/usage-aggregate";
 import { langfuseTraceUrl } from "@/lib/ai/tracing";
-import type { ReasoningStep } from "@/lib/ai/graph/types";
 import { assertSafeRemoteUrl } from "@/lib/network-security";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { TRPCError } from "@trpc/server";
@@ -371,47 +366,10 @@ export const aiSettingsRouter = router({
         canSeeTraces = true;
       }
       const period = input.period as UsagePeriod;
-      const range = resolveUsageRange(period);
-      const [{ usdInr, asOf }, catalog, runsRes] = await Promise.all([
-        loadUsdInr(),
-        loadCatalogRows(),
-        supabaseAdmin
-          .from("ai_runs")
-          .select(
-            'id, flow, status, tokens, steps, "startedAt", "endedAt", error, "subjectType", "subjectId", "traceId"',
-          )
-          .eq("organizationId", input.organizationId)
-          .gte("startedAt", range.start.toISOString())
-          .lte("startedAt", range.end.toISOString())
-          .order("startedAt", { ascending: false })
-          .limit(2500),
-      ]);
-      const raw = runsRes.error ? [] : (runsRes.data ?? []);
-      const traceById = new Map(
-        raw.map((r) => [r.id as string, (r.traceId as string | null) ?? null] as const),
-      );
-      const runs: AiRunRow[] = raw.map((r) => ({
-        id: r.id as string,
-        flow: (r.flow as string) ?? "unknown",
-        status: (r.status as string) ?? "done",
-        tokens: Number(r.tokens) || 0,
-        steps: (r.steps as ReasoningStep[] | null) ?? null,
-        startedAt: r.startedAt as string,
-        endedAt: (r.endedAt as string | null) ?? null,
-        error: (r.error as string | null) ?? null,
-        subjectType: (r.subjectType as string | null) ?? null,
-        subjectId: (r.subjectId as string | null) ?? null,
-      }));
-      const aggregated = aggregateAiUsage(runs, catalog, usdInr, range);
+      const { traceById, ...snap } = await fetchOrgAiUsage(input.organizationId, period);
       return {
-        period,
-        range: { start: range.start.toISOString(), end: range.end.toISOString() },
-        usdInr,
-        pricesAsOf: asOf,
-        estimateNote:
-          "₹ cost counts paid keys only (free-tier keys show tokens at ₹0). Formula: (input / 1M) × ₹-per-MTok_in + (output / 1M) × ₹-per-MTok_out (catalog USD × FX). Env/platform keys count as paid. Legacy runs without key-tier metadata are treated as paid.",
-        ...aggregated,
-        recent: aggregated.recent.map((r) => ({
+        ...snap,
+        recent: snap.recent.map((r) => ({
           ...r,
           traceUrl: canSeeTraces ? langfuseTraceUrl(traceById.get(r.id)) : null,
         })),

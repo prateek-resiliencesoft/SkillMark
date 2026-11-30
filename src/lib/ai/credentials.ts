@@ -640,6 +640,23 @@ export async function loadOrgAiProvidersRaw(supabase: Db, organizationId: string
   return data?.aiProviders ?? {};
 }
 
+/**
+ * Providers with ≥1 org key where every Free/Paid badge is Free.
+ * Used by AI Usage: those providers show token counts only (no ₹), for any model
+ * under that provider (openai / gemini / nvidia / anthropic / groq / custom).
+ */
+export function freeOnlyProvidersFromRaw(raw: unknown): Set<string> {
+  const plain = decryptAiProviders(raw);
+  const out = new Set<string>();
+  for (const id of AI_PROVIDER_IDS) {
+    const keys = plain[id]?.apiKeys ?? [];
+    if (!keys.length) continue;
+    const tiers = normalizeKeyTiers(plain[id]?.keyTiers, keys.length);
+    if (tiers.length && tiers.every((t) => t === "free")) out.add(id);
+  }
+  return out;
+}
+
 export async function loadOrgAiBundle(supabase: Db, organizationId?: string | null) {
   let orgPlain: AiProvidersStored = {};
   if (organizationId) {

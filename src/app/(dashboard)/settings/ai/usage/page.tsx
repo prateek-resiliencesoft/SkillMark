@@ -194,8 +194,8 @@ export default function AiUsagePage() {
         <div>
           <h2 className="text-lg font-semibold tracking-tight">AI Usage</h2>
           <p className="mt-1 max-w-xl text-sm text-muted-foreground">
-            Free keys: tokens only. Paid keys: tokens + ₹ (catalog rates × FX). Match Free/Paid badge
-            on each key in Settings → AI.
+            Driven by Free/Paid badges on every provider key (OpenAI, Gemini, Groq, …). Free → tokens
+            only. Paid → tokens + ₹ (catalog × FX). Change a badge, refresh — pricing updates.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -299,13 +299,16 @@ export default function AiUsagePage() {
       )}
 
       <div className="rounded-xl border border-border/70 bg-muted/30 px-4 py-3 text-xs leading-relaxed text-muted-foreground sm:px-5">
-        <span className="font-medium text-foreground">₹ pricing (paid keys only): </span>
+        <span className="font-medium text-foreground">₹ pricing (Paid badges only): </span>
         (input ÷ 1M) × ₹/MTok<sub>in</sub> + (output ÷ 1M) × ₹/MTok<sub>out</sub>
         {data?.usdInr
           ? ` · FX ₹${Number(data.usdInr).toLocaleString("en-IN", { maximumFractionDigits: 2 })}/USD`
           : ""}
+        {data?.freeOnlyProviders?.length
+          ? ` · Free-badge providers: ${data.freeOnlyProviders.join(", ")}`
+          : ""}
         {totals?.freeTokens
-          ? ` · ${formatTokens(totals.freeTokens)} free-tier tokens excluded from cost`
+          ? ` · ${formatTokens(totals.freeTokens)} free-key tokens (no ₹)`
           : ""}
         {totals?.measuredIoShare != null && totals.measuredIoShare < 0.999
           ? ` · ${Math.round((1 - totals.measuredIoShare) * 100)}% legacy ≈70/30 split`
