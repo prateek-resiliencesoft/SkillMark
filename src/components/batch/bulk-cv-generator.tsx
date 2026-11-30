@@ -92,6 +92,8 @@ interface CvRow {
   candidateId?: string;
   interviewId?: string;
   questionCount?: number;
+  /** Set when this email/phone already exists in the org (or earlier in this upload). Blocks generating. */
+  duplicate?: string;
 }
 
 const ACCEPT = ".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp";
@@ -192,6 +194,50 @@ export function BulkCvGenerator({
   const [dragging, setDragging] = useState(false);
   const [batchId, setBatchId] = useState<string | null>(existingBatchId ?? null);
   const [running, setRunning] = useState(false);
+  const utils = trpc.useUtils();
+
+  // Duplicate check: before generating, ask the server which scanned CVs already exist in the
+  // org (same email or phone) or repeat another row; those rows are blocked with a warning.
+  const dupTargets = rows.filter((r) => r.status === "parsed" || r.status === "generate_error");
+  const dupKey = dupTargets.map((r) => `${r.key}|${r.email.trim().toLowerCase()}|${r.phone.trim()}`).join(";");
+  const dupScopeBatch = existingBatchId ?? batchId ?? undefined;
+  const dupScopeProject = projectId ?? currentProject?.id;
+  const announcedDupes = useRef(new Set<string>());
+  useEffect(() => {
+    if (!dupTargets.length || (!dupScopeBatch && !dupScopeProject)) return;
+    let cancelled = false;
+    const targets = dupTargets.map((r) => ({ key: r.key, name: r.name, email: r.email.trim() || null, phone: r.phone.trim() || null }));
+    const t = setTimeout(async () => {
+      try {
+        const res = await utils.candidate.checkDuplicates.fetch({
+          ...(dupScopeBatch ? { batchId: dupScopeBatch } : { projectId: dupScopeProject }),
+          contacts: targets.map(({ email, phone }) => ({ email, phone })),
+        });
+        if (cancelled) return;
+        const byKey = new Map(targets.map((t, i) => [t.key, res[i]?.duplicate ? (res[i]?.message ?? "Duplicate candidate") : undefined]));
+        setRows((prev) => prev.map((r) => (byKey.has(r.key) ? { ...r, duplicate: byKey.get(r.key) } : r)));
+        const fresh = targets.filter((t) => byKey.get(t.key) && !announcedDupes.current.has(t.key));
+        fresh.forEach((t) => announcedDupes.current.add(t.key));
+        if (fresh.length) {
+          toast({
+            title: fresh.length === 1 ? "Duplicate candidate" : `${fresh.length} duplicate candidates`,
+            description:
+              fresh.length === 1
+                ? byKey.get(fresh[0].key)
+                : `${fresh.map((f) => f.name || f.email || f.phone).join(", ")} already exist in this organization. They won't be added.`,
+            variant: "destructive",
+          });
+        }
+      } catch {
+        /* the server checks again on save */
+      }
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dupKey, dupScopeBatch, dupScopeProject]);
 
   useEffect(() => {
     if (existingBatchId) setBatchId(existingBatchId);
@@ -393,7 +439,12 @@ export function BulkCvGenerator({
             questionCount: r.questionCount,
           });
         } catch (err) {
-          patchRow(row.key, { status: "generate_error", error: friendlyGenerateError(err) });
+          const conflict = (err as { data?: { code?: string } } | null)?.data?.code === "CONFLICT";
+          patchRow(row.key, {
+            status: "generate_error",
+            error: conflict ? undefined : friendlyGenerateError(err),
+            ...(conflict ? { duplicate: err instanceof Error ? err.message : "Duplicate candidate" } : {}),
+          });
         }
       });
     } catch (err) {
@@ -404,6 +455,7 @@ export function BulkCvGenerator({
   };
 
   const rowProblem = (r: CvRow): string | null => {
+    if (r.duplicate) return r.duplicate;
     if (!r.name.trim()) return "Name is required";
     if (r.email && !EMAIL_RE.test(r.email.trim())) return "Invalid email";
     if (!r.email.trim() && !r.phone.trim()) return "Add an email or phone to send the link";
@@ -631,7 +683,7 @@ export function BulkCvGenerator({
                     const editable = r.status === "parsed" || r.status === "generate_error";
                     const problem = editable ? rowProblem(r) : null;
                     return (
-                      <TableRow key={r.key}>
+                      <TableRow key={r.key} className={cn(r.duplicate && "bg-destructive/5")}>
                         <TableCell>
                           {editable ? (
                             <Input className="h-8" value={r.name} placeholder="Full name" onChange={(e) => patchRow(r.key, { name: e.target.value })} />
@@ -678,7 +730,9 @@ export function BulkCvGenerator({
                             {r.reviewFlags.length > 0 && <FlagsPopover flags={r.reviewFlags} />}
                           </div>
                           {(r.error || problem) && (
-                            <p className="mt-1 max-w-[220px] text-xs text-destructive">{r.error ?? problem}</p>
+                            <p className="mt-1 max-w-[260px] text-xs text-destructive" role={r.duplicate ? "alert" : undefined}>
+                              {r.error ?? problem}
+                            </p>
                           )}
                         </TableCell>
                         <TableCell>

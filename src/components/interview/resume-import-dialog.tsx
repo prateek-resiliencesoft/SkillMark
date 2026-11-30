@@ -1,5 +1,6 @@
 "use client";
 
+import { DuplicateCandidatesList, duplicateToast } from "@/components/interview/duplicate-candidates-list";
 import { useOrg } from "@/components/org-provider";
 import { AiButton } from "@/components/ui/ai-button";
 import { Button } from "@/components/ui/button";
@@ -81,6 +82,7 @@ interface ImportSummary {
   created: number;
   total: number;
   delivery?: { email: { sent: number; failed: number }; whatsapp: { sent: number; failed: number }; errors: string[] };
+  duplicates?: { index: number; message: string }[];
 }
 
 let keySeq = 0;
@@ -157,6 +159,8 @@ export function ResumeImportDialog({
       setSummary(data);
       setStep("complete");
       onImported();
+      const dup = duplicateToast(data.duplicates);
+      if (dup) toast(dup);
       const d = data.delivery;
       if (d && d.email.sent + d.email.failed + d.whatsapp.sent + d.whatsapp.failed > 0) {
         const failed = d.email.failed + d.whatsapp.failed;
@@ -760,6 +764,7 @@ export function ResumeImportDialog({
                 Created {summary?.created ?? 0} session{(summary?.created ?? 0) !== 1 ? "s" : ""}
                 {summary && summary.total > summary.created ? ` (${summary.total - summary.created} skipped)` : ""}.
               </p>
+              <DuplicateCandidatesList duplicates={summary?.duplicates} />
               {summary?.delivery &&
                 summary.delivery.email.sent + summary.delivery.email.failed + summary.delivery.whatsapp.sent + summary.delivery.whatsapp.failed > 0 && (
                   <p className="mt-1 text-xs text-muted-foreground">

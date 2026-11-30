@@ -1,4 +1,5 @@
 import { extractJson } from "@/lib/ai/extract-json";
+import { assertNotDuplicateCandidate, canOverrideDuplicates } from "../candidate-duplicates";
 import {
   AI_CALL_TIMEOUT_MS,
   budgetSignal,
@@ -272,11 +273,17 @@ export const batchRouter = router({
           email: z.string().email().nullable(),
           phone: z.string().max(20).nullable(),
         }),
+        /** Owner/Admin only: add even though the email/phone already exists in the org. */
+        allowDuplicate: z.boolean().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       const { batch, role, organizationId } = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id, { write: true });
       await assertCan(ctx.supabase, organizationId, ctx.user.id, "batches.manage", role);
+      // Refuse a CV whose email/phone is already a candidate in this org (before any AI work).
+      if (!(input.allowDuplicate && canOverrideDuplicates(role))) {
+        await assertNotDuplicateCandidate(ctx.supabase, organizationId, input.contact, { batchId: input.batchId });
+      }
       const settings = batch.settings as BatchSettings;
       const contactName = sanitizeContactName({
         name: input.contact.name,

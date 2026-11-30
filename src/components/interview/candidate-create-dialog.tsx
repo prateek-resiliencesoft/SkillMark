@@ -115,7 +115,7 @@ export function CandidateCreateDialog({
     },
     onError: (err) => {
       toast({
-        title: "Failed to add session",
+        title: err.data?.code === "CONFLICT" ? "Duplicate candidate — not added" : "Failed to add session",
         description: err.message,
         variant: "destructive",
       });
