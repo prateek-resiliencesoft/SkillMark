@@ -13,8 +13,8 @@ import type { LLMProvider } from "@/lib/ai/types";
 import { isPlausiblePersonName, prettifyName, resolveCandidateName } from "@/lib/documents/candidate-name";
 import { wrapUntrustedCv } from "@/lib/documents/cv-sanitize";
 
-/** Cap one profile LLM call so Gemini 503/slow paths fall back before parse-cv's 75s budget dies. */
-const PROFILE_CALL_TIMEOUT_MS = Math.min(AI_CALL_TIMEOUT_MS, 22_000);
+/** Cap one profile LLM call so Gemini 503/slow paths fall back to heuristics before parse-cv's budget dies. */
+const PROFILE_CALL_TIMEOUT_MS = Math.min(AI_CALL_TIMEOUT_MS, 15_000);
 
 export interface ReviewFlag {
   field: string;
@@ -153,21 +153,16 @@ export async function extractCandidateProfile(
   const { provider, generatorModel } =
     options.models ?? (await resolveTaskModels(options.organizationId, "resume"));
 
-  const attempts: { provider: LLMProvider; model: string }[] = [
-    { provider, model: generatorModel },
-    ...provider.models
-      .filter((m) => m !== generatorModel)
-      .map((model) => ({ provider, model })),
-  ];
-  for (const fb of await resolveFallbackProviders(options.organizationId, provider.id)) {
-    attempts.push(fb);
-  }
+  // ponytail: primary + one fallback only. Walking every model × variant burned 45–75s on 503s.
+  const attempts: { provider: LLMProvider; model: string }[] = [{ provider, model: generatorModel }];
+  const fallbacks = await resolveFallbackProviders(options.organizationId, provider.id);
+  if (fallbacks[0]) attempts.push(fallbacks[0]);
 
   let lastErr: unknown;
-  // Keep to two variants — a third "strict" pass often burns the parse-cv budget after Gemini 503s.
+  // jsonMode first (cleaner); plain retry only if provider rejects response_format.
   const variants: { strict: boolean; jsonMode: boolean }[] = [
-    { strict: false, jsonMode: false },
     { strict: false, jsonMode: true },
+    { strict: false, jsonMode: false },
   ];
 
   for (const attempt of attempts) {

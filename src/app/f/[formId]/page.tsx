@@ -28,11 +28,14 @@ function HostedFormPageInner() {
   useEffect(() => {
     fetch(`/api/public/forms/${encodeURIComponent(formId)}`)
       .then(async (r) => {
-        const j = await r.json();
-        if (!r.ok) throw new Error(j?.error?.message || "Form not available");
-        setForm(j.data);
+        const j = (await r.json().catch(() => null)) as {
+          data?: PublicForm;
+          error?: { message?: string };
+        } | null;
+        if (!r.ok || !j) throw new Error(j?.error?.message || "Form not available");
+        setForm(j.data ?? null);
       })
-      .catch((e) => setLoadError(e.message));
+      .catch((e) => setLoadError(e instanceof Error ? e.message : "Form not available"));
   }, [formId]);
 
   const onSubmit = async (fd: FormData) => {

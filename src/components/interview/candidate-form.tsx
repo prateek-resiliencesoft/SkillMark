@@ -242,8 +242,21 @@ export async function parseResumeFile(
   if (opts.interviewId) formData.append("interviewId", opts.interviewId);
   const res = await fetch("/api/ai/parse-resume", { method: "POST", body: formData });
   if (!res.ok) {
-    const errData = await res.json().catch(() => ({}));
-    throw new Error((errData as { error?: string }).error || "Failed to parse resume");
+    const text = await res.text().catch(() => "");
+    let msg = "Failed to parse resume";
+    try {
+      const errData = text.trim() ? (JSON.parse(text) as { error?: string }) : null;
+      if (errData?.error) msg = errData.error;
+      else if (!text.trim() && (res.status === 502 || res.status === 504 || res.status === 408)) {
+        msg = "The server took too long to parse this resume. Please try again.";
+      }
+    } catch {
+      /* empty / HTML body from proxy */
+      if (res.status === 502 || res.status === 504 || res.status === 408) {
+        msg = "The server took too long to parse this resume. Please try again.";
+      }
+    }
+    throw new Error(msg);
   }
   const reader = res.body?.getReader();
   if (!reader) throw new Error("No response stream");
@@ -275,6 +288,12 @@ export async function parseResumeFile(
     }
   }
   const cleaned = accumulated.replace(/```json\s*/g, "").replace(/```\s*/g, "").trim();
+  if (!cleaned) {
+    throw new Error(
+      streamError ||
+        "The server returned an empty resume parse result. Please try again.",
+    );
+  }
   try {
     return JSON.parse(cleaned) as Record<string, unknown>;
   } catch {
