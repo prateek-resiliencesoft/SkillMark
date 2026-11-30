@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { latestTimestamp, timeRangeCutoff } from "@/lib/time-range";
 import { listDurationSeconds } from "@/lib/session-activity";
 import { livePollInterval } from "@/lib/live-poll";
@@ -481,6 +482,7 @@ export default function CandidatesPage() {
   const { locale } = useAppLocale();
   const { toast } = useToast();
   const utils = trpc.useUtils();
+  const { can: canPerm } = useOrgPermissions();
   const { currentProject } = useProject();
   const projectId = currentProject?.id;
   const isZh = locale === "zh";
@@ -1428,7 +1430,7 @@ export default function CandidatesPage() {
 
         {selectedIds.size > 0 && (
           <>
-            <Button
+            {canPerm("candidates.delete", false) && (<Button
               variant="destructive"
               onClick={() => setConfirmDelete(true)}
               disabled={isBulkDeleting}
@@ -1441,7 +1443,7 @@ export default function CandidatesPage() {
               {isZh
                 ? `删除（${selectedIds.size}）`
                 : `Delete (${selectedIds.size})`}
-            </Button>
+            </Button>)}
             <Button variant="outline" onClick={() => setSelectedIds(new Set())}>
               <X className="mr-1 h-4 w-4" />
               {isZh ? "取消" : "Cancel"}

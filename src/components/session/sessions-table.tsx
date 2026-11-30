@@ -1,5 +1,6 @@
 "use client";
 
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { listDurationSeconds } from "@/lib/session-activity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -285,6 +286,7 @@ export function SessionsTable({
 }: SessionsTableProps) {
   const { toast } = useToast();
   const utils = trpc.useUtils();
+  const { can: canPerm } = useOrgPermissions();
 
   // ── State ──
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
@@ -739,7 +741,7 @@ export function SessionsTable({
 
         {selectedIds.size > 0 && (
           <>
-            <Button
+            {canPerm("sessions.delete", false) && (<Button
               variant="outline"
               onClick={() => setConfirmArchive(true)}
               disabled={archiveMutation.isLoading || deleteMutation.isLoading}
@@ -750,8 +752,8 @@ export function SessionsTable({
                 <Hugeicon icon={Delete02Icon} className="mr-2 h-4 w-4" />
               )}
               Delete data ({selectedIds.size})
-            </Button>
-            <Button
+            </Button>)}
+            {canPerm("sessions.delete", false) && (<Button
               variant="destructive"
               onClick={() => setConfirmDelete(true)}
               disabled={deleteMutation.isLoading}
@@ -762,7 +764,7 @@ export function SessionsTable({
                 <Hugeicon icon={Delete02Icon} className="mr-2 h-4 w-4" />
               )}
               Delete ({selectedIds.size})
-            </Button>
+            </Button>)}
             <Button
               variant="outline"
               className="border-foreground/50 hover:bg-foreground/5"
@@ -972,7 +974,7 @@ export function SessionsTable({
                               <Hugeicon icon={ExternalLinkIcon} className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
                             </Button>
                           )}
-                          <Button
+                          {canPerm("sessions.delete", false) && (<Button
                             variant="ghost"
                             size="icon"
                             className="h-7 w-7 hover:bg-destructive/10"
@@ -981,7 +983,7 @@ export function SessionsTable({
                             onClick={() => setDeleteTarget(session)}
                           >
                             <Hugeicon icon={Delete02Icon} className="h-3.5 w-3.5 text-destructive" />
-                          </Button>
+                          </Button>)}
                         </div>
                       </TableCell>
                     </TableRow>

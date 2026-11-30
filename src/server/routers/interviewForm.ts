@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import type { Permission } from "@/lib/org-permissions";
+import { assertCan } from "../permissions";
 import { nanoid } from "@/lib/id";
 import {
   FIELD_TYPES,
@@ -21,7 +23,6 @@ import { syncFormInterview } from "@/server/integrations/form-interview";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
-  assertMinRole,
   filterAccessibleProjectIds,
   getEffectiveProjectRole,
   getOrgMembership,
@@ -104,7 +105,7 @@ async function requireProject(
 ) {
   const m = await requireOrg(ctx, organizationId, min);
   if (!projectId) {
-    assertMinRole(m.role, min);
+    await assertCan(ctx.supabase, organizationId, ctx.user.id, formPermission(min), m.role);
     return m.role;
   }
   const { data: project } = await ctx.supabase.from("projects").select("organizationId").eq("id", projectId).maybeSingle();
@@ -112,8 +113,13 @@ async function requireProject(
     throw new TRPCError({ code: "FORBIDDEN", message: "You do not have access to this project" });
   }
   const role = await getEffectiveProjectRole(ctx.supabase, projectId, ctx.user.id, m.role);
-  assertMinRole(role, min);
+  await assertCan(ctx.supabase, organizationId, ctx.user.id, formPermission(min), role);
   return role;
+}
+
+/** Forms create interviews: reading needs "View interviews", changes "Create interviews", admin actions "Edit anyone's interviews". */
+function formPermission(min: MemberRole): Permission {
+  return min === "VIEWER" ? "interviews.view" : min === "MEMBER" ? "interviews.create" : "interviews.edit_any";
 }
 
 async function loadForm(ctx: Ctx, id: string, min: MemberRole = "VIEWER"): Promise<FormRow> {

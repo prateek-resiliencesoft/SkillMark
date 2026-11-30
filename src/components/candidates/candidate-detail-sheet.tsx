@@ -1,5 +1,6 @@
 "use client";
 
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { livePollInterval } from "@/lib/live-poll";
 import {
     AlertDialog,
@@ -339,8 +340,12 @@ export function CandidateDetailSheet({
     }),
     [c?.session, c?.decisionStatus, score, sessionStatus],
   );
-  const rounds = useCandidateRounds(c ? candidateId : null, r1Facts);
-  const showRound2 = !editing && rounds.active === 2;
+  const { can: canPerm } = useOrgPermissions();
+  // Round 2 UI is hidden when the owner switched "Manage Round 2" off for this user.
+  const canRoundTwo = canPerm("round2.manage", false);
+  const roundsState = useCandidateRounds(c ? candidateId : null, r1Facts);
+  const rounds = canRoundTwo ? roundsState : { ...roundsState, hasRound2: false, active: 1 as const };
+  const showRound2 = canRoundTwo && !editing && rounds.active === 2;
   const link = c?.inviteToken && typeof window !== "undefined" ? `${window.location.origin}/i/invite/${c.inviteToken}` : null;
   const needsNewLink = needsFreshInviteLink({ session: c?.session ?? null, expiresAt: c?.expiresAt ?? null });
   const linkExpired = isLinkExpired({ session: c?.session ?? null, expiresAt: c?.expiresAt ?? null });
@@ -447,7 +452,7 @@ export function CandidateDetailSheet({
                     <span className={cn("rounded-full border px-2 py-0.5 text-[11px] font-medium", STATUS_STYLE[sessionLabel] ?? STATUS_STYLE[sessionStatus] ?? "bg-muted text-muted-foreground")}>
                       Round 1 · {sessionLabel}
                     </span>
-                    {existingRoundTwo ? (
+                    {!canRoundTwo ? null : existingRoundTwo ? (
                       <span className="inline-flex items-center gap-1">
                         <span className="text-[11px] text-muted-foreground">Round 2</span>
                         <RoundTwoStatusBadge status={existingRoundTwo.status} />
@@ -481,7 +486,7 @@ export function CandidateDetailSheet({
             )}
           </SheetHeader>
 
-          {c && !editing && <RoundSwitcher state={rounds} />}
+          {c && !editing && canRoundTwo && <RoundSwitcher state={rounds} />}
 
           <div className="min-h-0 flex-1 overflow-y-auto p-5 code-scrollbar">
             {q.isError && <p className="text-sm text-destructive">{q.error.message}</p>}
@@ -729,7 +734,7 @@ export function CandidateDetailSheet({
                 </section>
 
                 {/* Round 2 — same schedule flow as the session report actions */}
-                {c.sessionId && interviewBegun && (
+                {canRoundTwo && c.sessionId && interviewBegun && (
                   <section className="rounded-xl border bg-card p-4 shadow-sm">
                     <h4 className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
                       <Video className="h-3.5 w-3.5 text-primary" />

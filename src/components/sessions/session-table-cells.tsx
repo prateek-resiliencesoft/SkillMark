@@ -9,6 +9,7 @@ import { ExpiredBadge } from "@/components/candidates/extend-expiry-dialog";
 import { QuitEarlyBadge } from "@/components/candidates/quit-early-badge";
 import { RoundTwoStatusBadge } from "@/components/round-two/status-badge";
 import { Badge } from "@/components/ui/badge";
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
@@ -122,6 +123,9 @@ export function RoundChipsCell({
   round2Label?: string;
   round2Href?: string | null;
 }) {
+  // Round 2 chip only for people allowed to manage Round 2 (owner-controlled).
+  const { can } = useOrgPermissions();
+  const showRound2 = hasRound2 && can("round2.manage", false);
   const r2Chip = (
     <Badge
       variant="outline"
@@ -138,7 +142,7 @@ export function RoundChipsCell({
       <Badge variant="outline" className="whitespace-nowrap text-xs font-normal">
         {round1Label}
       </Badge>
-      {hasRound2 &&
+      {showRound2 &&
         (round2Href ? (
           <Link href={round2Href} onClick={(e) => e.stopPropagation()} title="Open Round 2" aria-label="Open Round 2">
             {r2Chip}

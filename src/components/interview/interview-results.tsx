@@ -179,8 +179,11 @@ function useRoundTwoCta(candidateId: string | null | undefined, sessionApproved:
   const latest = trpc.roundTwo.forCandidate.useQuery({ candidateId: candidateId ?? "" }, { enabled });
   const eligibility = trpc.roundTwo.createEligibility.useQuery({ candidateId: candidateId ?? "" }, { enabled, retry: false });
   const approved = sessionApproved || eligibility.data?.decisionStatus === "approved";
+  // Round 2 is hidden entirely when the owner switched "Manage Round 2" off for this user.
+  const { can: canPerm } = useOrgPermissions();
+  const canRoundTwo = canPerm("round2.manage", false);
   const cta =
-    !enabled || latest.isLoading
+    !enabled || latest.isLoading || !canRoundTwo
       ? null
       : roundTwoCta({ approved, latest: latest.data ?? null, canManage: eligibility.data?.canManage, hasCandidate: enabled });
   const refresh = () => {
@@ -188,7 +191,7 @@ function useRoundTwoCta(candidateId: string | null | undefined, sessionApproved:
     void utils.roundTwo.roundsForCandidate.invalidate();
     void utils.roundTwo.projectRoundMeta.invalidate();
   };
-  return { cta, latest: latest.data ?? null, canManage: !!eligibility.data?.canManage, refresh };
+  return { cta, latest: latest.data ?? null, canManage: canRoundTwo && !!eligibility.data?.canManage, canRoundTwo, refresh };
 }
 
 /** Shown above the Round 1 report when the candidate is approved but has no Round 2 yet. */
@@ -485,7 +488,7 @@ function MediaReviewActions({
         open={approveOpen}
         onOpenChange={(open) => {
           setApproveOpen(open);
-          if (open) setApproveChoice("round2");
+          if (open) setApproveChoice(r2.canRoundTwo ? "round2" : "later");
         }}
       >
         {/* Header + scrolling body + sticky footer: the confirm button is always on screen. */}
@@ -497,14 +500,14 @@ function MediaReviewActions({
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 py-4" role="radiogroup" aria-label="After approval">
             {(
               [
-                {
+                ...(r2.canRoundTwo ? [{
                   id: "round2" as const,
                   icon: Video,
                   title: "Create Round 2 now",
                   hint: "Opens Round 2 planner. Approve + WhatsApp only after schedule succeeds.",
                   previewLabel: "WhatsApp after you schedule (preview)",
                   preview: approvalRoundTwoPreview,
-                },
+                }] : []),
                 {
                   id: "later" as const,
                   icon: UserCheck,
@@ -994,6 +997,7 @@ function SessionDetail({
   const summary = trpc.analysis.getSessionSummary.useQuery({ sessionId });
   const [cvOpen, setCvOpen] = useState(false);
   const candidateId = summary.data?.candidateId ?? null;
+  const { can: canPerm } = useOrgPermissions();
 
   // The CV belongs to one candidate: close it when switching to another session.
   useEffect(() => setCvOpen(false), [sessionId]);
@@ -1009,7 +1013,9 @@ function SessionDetail({
     }),
     [summary.data],
   );
-  const rounds = useCandidateRounds(candidateId, r1Facts);
+  const roundsState = useCandidateRounds(candidateId, r1Facts);
+  // Without "Manage Round 2" the Round 2 switcher/report stay hidden (Round 1 only).
+  const rounds = canPerm("round2.manage", false) ? roundsState : { ...roundsState, hasRound2: false };
 
   if (rounds.hasRound2 && rounds.active === 2) {
     return (

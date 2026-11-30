@@ -3,6 +3,9 @@
 import { useAppLocale } from "@/components/app-locale-provider";
 import { useAuth } from "@/components/auth-provider";
 import { OrgRequireGate } from "@/components/org-require-gate";
+import { RoutePermissionGate } from "@/components/permission-gate";
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
+import { visibleNav } from "@/lib/permission-gates";
 import { useOrg } from "@/components/org-provider";
 import { TourCelebration } from "@/components/tour/tour-celebration";
 import { TourOverlay } from "@/components/tour/tour-overlay";
@@ -208,15 +211,23 @@ export function Sidebar({
   const [creatingInterview, setCreatingInterview] = useState(false);
   const [navigatingTo, setNavigatingTo] = useState<string | null>(null);
   const { t } = useAppLocale();
+  const { can: canPerm } = useOrgPermissions();
+  // Hide pages the owner switched off for this user (fallback while loading: show).
+  const navCan = (p: Parameters<typeof canPerm>[0]) => canPerm(p, true);
 
-  const projectNavigation = [
+  const projectNavigation = visibleNav([
     { name: t("sidebar.dashboard"), href: "/dashboard", icon: createHugeicon(LayoutDashboardIcon) },
     { name: t("sidebar.interviews"), href: "/interviews", icon: createHugeicon(MessageSquareIcon) },
     { name: t("sidebar.batches"), href: "/batches", icon: createHugeicon(Files01Icon) },
     { name: t("sidebar.sessions"), href: "/sessions", icon: createHugeicon(PlayCircleIcon) },
     { name: "Round 2", href: "/round-two", icon: createHugeicon(CameraVideoIcon) },
     { name: t("sidebar.questions"), href: "/questions", icon: createHugeicon(HelpCircleIcon) },
-  ];
+  ], navCan);
+  const integrationNavigation = visibleNav([
+    { name: "Interview Form Integration", href: "/integrations/forms", icon: LucideFileText },
+    { name: "Integrations", href: "/integrations", icon: LucidePlug },
+    { name: "API", href: "/developers", icon: LucideCode },
+  ], navCan);
 
   useEffect(() => {
     setCreatingInterview(false);
@@ -356,7 +367,7 @@ export function Sidebar({
       ) : (
         <>
           {/* New Interview */}
-          <div className="p-3">
+          {navCan("interviews.create") ? <div className="p-3">
             <Button
               className={cn(
                 "w-full gap-2",
@@ -379,7 +390,7 @@ export function Sidebar({
               )}
               {!collapsed && t("sidebar.newInterview")}
             </Button>
-          </div>
+          </div> : null}
 
           {/* Navigation */}
           <nav className="flex-1 space-y-1 px-3">
@@ -394,17 +405,13 @@ export function Sidebar({
                 onClick={() => setNavigatingTo(item.href)}
               />
             ))}
-            <div className="pt-4">
+            {integrationNavigation.length > 0 && <div className="pt-4">
               {!collapsed && (
                 <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
                   Integrations
                 </p>
               )}
-              {[
-                { name: "Interview Form Integration", href: "/integrations/forms", icon: LucideFileText },
-                { name: "Integrations", href: "/integrations", icon: LucidePlug },
-                { name: "API", href: "/developers", icon: LucideCode },
-              ].map((item) => (
+              {integrationNavigation.map((item) => (
                 <SidebarLink
                   key={item.href}
                   href={item.href}
@@ -419,7 +426,7 @@ export function Sidebar({
                   onClick={() => setNavigatingTo(item.href)}
                 />
               ))}
-            </div>
+            </div>}
           </nav>
 
           {/* Bottom section: Settings + Support */}
@@ -446,12 +453,12 @@ export function Sidebar({
               </Button>
             ) : null}
             <SidebarLink
-              href="/settings"
+              href={navCan("settings.manage") ? "/settings" : "/settings/access"}
               icon={createHugeicon(Settings01Icon)}
               label={t("sidebar.projectSettings")}
               active={isSettingsActive}
               collapsed={collapsed}
-              onClick={() => setNavigatingTo("/settings")}
+              onClick={() => setNavigatingTo(navCan("settings.manage") ? "/settings" : "/settings/access")}
             />
             <button
               type="button"
@@ -702,7 +709,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
             />
             <PausedOrgBanner />
             <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-3 sm:p-4 lg:p-6 code-scrollbar bg-background">
-              <OrgRequireGate>{children}</OrgRequireGate>
+              <OrgRequireGate><RoutePermissionGate>{children}</RoutePermissionGate></OrgRequireGate>
             </main>
           </div>
         </div>
