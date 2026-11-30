@@ -50,10 +50,10 @@ export function extractJson<T = Record<string, unknown>>(raw: string): T {
   log.error(
     "Failed to parse after sanitisation. First 500 chars:",
     candidate.slice(0, 500),
+    lastErr instanceof Error ? lastErr.message : lastErr,
   );
-  throw lastErr instanceof Error
-    ? lastErr
-    : new Error("Failed to parse AI response as JSON");
+  // Stable message — never surface browser/engine SyntaxError text (e.g. Firefox empty JSON.parse).
+  throw new Error("Failed to parse AI response as JSON");
 }
 
 /** First balanced `{...}` (string-aware). Truncated → slice from `{` for repair. */

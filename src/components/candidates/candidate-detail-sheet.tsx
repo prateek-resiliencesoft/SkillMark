@@ -350,6 +350,13 @@ export function CandidateDetailSheet({
   const needsNewLink = needsFreshInviteLink({ session: c?.session ?? null, expiresAt: c?.expiresAt ?? null });
   const linkExpired = isLinkExpired({ session: c?.session ?? null, expiresAt: c?.expiresAt ?? null });
   const tailored: { text: string; skill?: string | null }[] = Array.isArray(c?.tailoredQuestions) ? c.tailoredQuestions : [];
+  const sessionDetailId =
+    (c?.session?.id as string | undefined) ?? (c?.sessionId as string | undefined) ?? null;
+  const sessionDetailHref =
+    sessionDetailId && c?.interviewId
+      ? `/interviews/${c.interviewId}/edit/sessions?session=${sessionDetailId}`
+      : null;
+  const canOpenSessionDetail = !!sessionDetailHref && interviewBegun;
 
   const update = trpc.candidate.update.useMutation({
     onSuccess: (data: any) => {
@@ -477,10 +484,20 @@ export function CandidateDetailSheet({
                   </div>
                 </div>
                 {!editing && (
-                  <Button size="sm" variant="outline" className="shrink-0" onClick={() => setEditing(true)}>
-                    <Pencil className="mr-1.5 h-3.5 w-3.5" />
-                    Edit
-                  </Button>
+                  <div className="flex shrink-0 flex-col gap-1.5 sm:items-end">
+                    {canOpenSessionDetail && sessionDetailHref ? (
+                      <Button size="sm" className="shrink-0" asChild>
+                        <Link href={sessionDetailHref} target="_blank" rel="noreferrer">
+                          Session detail
+                          <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
+                        </Link>
+                      </Button>
+                    ) : null}
+                    <Button size="sm" variant="outline" className="shrink-0" onClick={() => setEditing(true)}>
+                      <Pencil className="mr-1.5 h-3.5 w-3.5" />
+                      Edit
+                    </Button>
+                  </div>
                 )}
               </div>
             )}
@@ -721,16 +738,14 @@ export function CandidateDetailSheet({
                     session={c.session ?? null}
                     firstMessageAt={activity?.firstMessageAt ?? null}
                   />
-                  {interviewBegun && (
-                    <a
-                      href={`/interviews/${c.interviewId}/edit/sessions?session=${c.session.id}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-                    >
-                      Open report <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
+                  {canOpenSessionDetail && sessionDetailHref ? (
+                    <Button size="sm" variant="outline" className="mt-3 w-full sm:w-auto" asChild>
+                      <Link href={sessionDetailHref} target="_blank" rel="noreferrer">
+                        Open session detail
+                        <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
+                      </Link>
+                    </Button>
+                  ) : null}
                 </section>
 
                 {/* Round 2 — same schedule flow as the session report actions */}

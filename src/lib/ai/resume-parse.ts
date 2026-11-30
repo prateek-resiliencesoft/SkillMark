@@ -138,7 +138,8 @@ async function probeGeminiDailyQuota(provider: LLMProvider, model?: string): Pro
 
 export type StatusFn = (msg: string) => void;
 
-const BACKOFF = [2000, 5000, 10000];
+// Short backoff — long waits made resume upload feel stuck; FailoverProvider already rotates keys.
+const BACKOFF = [1000, 2500];
 
 /** generateResponse with 429/503 backoff (+jitter, honours Retry-After). Throws AiRateLimitError when exhausted. */
 async function generateWithBackoff(
@@ -158,12 +159,12 @@ async function generateWithBackoff(
       if (attempt === 0 && status === 429 && provider.id === "gemini") {
         const probe = await probeGeminiDailyQuota(provider, params.model);
         if (probe.daily) throw new AiRateLimitError("daily quota exhausted", true);
-        if (probe.retryMs != null && probe.retryMs > 30_000) throw new AiRateLimitError(`${provider.name} rate limit (429)`);
+        if (probe.retryMs != null && probe.retryMs > 15_000) throw new AiRateLimitError(`${provider.name} rate limit (429)`);
       }
       if (attempt >= BACKOFF.length) throw new AiRateLimitError(`${provider.name} rate limit (${status})`);
       const ra = retryAfterMs(err);
-      if (ra != null && ra > 30_000) throw new AiRateLimitError(`${provider.name} rate limit (${status})`, ra > 3_600_000);
-      const wait = Math.min(30_000, ra ?? BACKOFF[attempt]) + Math.floor(Math.random() * 750);
+      if (ra != null && ra > 15_000) throw new AiRateLimitError(`${provider.name} rate limit (${status})`, ra > 3_600_000);
+      const wait = Math.min(8_000, ra ?? BACKOFF[attempt]) + Math.floor(Math.random() * 400);
       log.warn(`${provider.name} returned ${status}; retry ${attempt + 1}/${BACKOFF.length} in ${wait}ms`);
       onStatus?.(`AI rate limit reached — waiting ${Math.round(wait / 1000)}s and retrying…`);
       await sleep(wait);

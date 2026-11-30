@@ -1,10 +1,14 @@
 import { extractJson } from "@/lib/ai/extract-json";
+import { AI_CALL_TIMEOUT_MS, budgetSignal, describeAiFailure, raceAbort } from "@/lib/ai/fail-fast";
 import { assertCan, getPermissions, permissionDeniedMessage } from "../permissions";
 import { normalizeInterviewerGender, resolveInterviewerName } from "@/lib/interviewer-persona";
 import { buildGeneratorPrompt } from "@/lib/ai/prompts/generator";
 import { resolveTaskModels } from "@/lib/ai/registry";
 import { classifyAiFailure } from "@/lib/ai/key-chain";
 import type { GeneratedInterview } from "@/lib/ai/types";
+
+/** Whole mutation must finish under proxy timeout (see api/trpc maxDuration). */
+const GENERATE_CANDIDATE_BUDGET_MS = 70_000;
 import { resolveJobRole } from "@/lib/job-role";
 import { LANGUAGES } from "@/lib/constants";
 import { cleanInterviewTitle, sanitizeContactName } from "@/lib/documents/candidate-name";
@@ -308,25 +312,41 @@ export const batchRouter = router({
       );
 
       const { provider, generatorModel } = await resolveTaskModels(organizationId, "generate");
+      const signal = budgetSignal(GENERATE_CANDIDATE_BUDGET_MS);
       let generated: GeneratedInterview | null = null;
       let lastError: unknown;
-      for (let attempt = 0; attempt < 3 && !generated; attempt++) {
+      // Two attempts max — a third often hits the proxy empty-504 wall.
+      for (let attempt = 0; attempt < 2 && !generated; attempt++) {
+        if (signal.aborted) break;
         try {
-          const res = await provider.generateResponse({ messages, model: generatorModel, temperature: 0.6, maxTokens: 8192 });
+          const res = await raceAbort(
+            provider.generateResponse({
+              messages,
+              model: generatorModel,
+              temperature: 0.6,
+              maxTokens: 8192,
+              maxRetries: 0,
+              signal: budgetSignal(Math.min(AI_CALL_TIMEOUT_MS, 35_000), signal),
+            }),
+            signal,
+          );
           const parsed = extractJson<GeneratedInterview>(res.content.replace(/<think>[\s\S]*?<\/think>/g, ""));
           if (Array.isArray(parsed.questions) && parsed.questions.length > 0) generated = parsed;
           else lastError = new Error("AI returned no questions");
         } catch (err) {
           lastError = err;
           log.warn(`Batch generation attempt ${attempt + 1} failed`, err);
+          const timed = describeAiFailure(err, signal);
+          if (timed?.code === "TIMEOUT") break;
           // Quota/auth on every key: more attempts hit the same wall and just burn time.
           if (classifyAiFailure(err)) break;
         }
       }
       if (!generated) {
+        const timed = describeAiFailure(lastError, signal);
         throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: `Could not generate interview: ${lastError instanceof Error ? lastError.message : "unknown error"}`,
+          code: timed?.code === "TIMEOUT" ? "TIMEOUT" : "INTERNAL_SERVER_ERROR",
+          message: timed?.error ?? `Could not generate interview: ${lastError instanceof Error ? lastError.message : "unknown error"}`,
         });
       }
 

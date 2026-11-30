@@ -21,12 +21,12 @@ import {
     Upload,
     X,
 } from "lucide-react";
-import { responseErrorMessage } from "@/lib/fetch-json";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
     CandidateFormFields,
     EMPTY_CANDIDATE_FORM,
     formToCandidateInput,
+    parseResumeFile,
     parsedToForm,
     SendLinkOptions,
     validateCandidateForm,
@@ -149,92 +149,17 @@ export function CandidateCreateDialog({
       setStreamText("");
 
       try {
-        const formData = new FormData();
-        formData.append("file", file);
-        if (currentOrg?.id) formData.append("organizationId", currentOrg.id);
-        if (interviewId) formData.append("interviewId", interviewId);
-
-        const res = await fetch("/api/ai/parse-resume", {
-          method: "POST",
-          body: formData,
+        const parsed = await parseResumeFile(file, {
+          organizationId: currentOrg?.id,
+          interviewId,
+          onStream: setStreamText,
         });
-
-        if (!res.ok) {
-          toast({ title: "Failed to parse resume", description: await responseErrorMessage(res), variant: "destructive" });
-          setParsingResume(false);
-          return;
-        }
-
-        // Consume SSE stream
-        const reader = res.body?.getReader();
-        if (!reader) {
-          toast({
-            title: "Failed to parse resume",
-            description: "No response stream",
-            variant: "destructive",
-          });
-          setParsingResume(false);
-          return;
-        }
-
-        const decoder = new TextDecoder();
-        let accumulated = "";
-        let buffer = "";
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
-
-          for (const line of lines) {
-            if (!line.startsWith("data: ")) continue;
-            const payload = line.slice(6).trim();
-            if (payload === "[DONE]") continue;
-
-            try {
-              const { token, error } = JSON.parse(payload);
-              if (error) {
-                toast({
-                  title: "Parse error",
-                  description: error,
-                  variant: "destructive",
-                });
-                continue;
-              }
-              if (token) {
-                accumulated += token;
-                setStreamText(accumulated);
-              }
-            } catch {
-              // skip malformed SSE
-            }
-          }
-        }
-
-        // Parse final accumulated JSON
-        const cleaned = accumulated
-          .replace(/```json\s*/g, "")
-          .replace(/```\s*/g, "")
-          .trim();
-
-        try {
-          const parsed = JSON.parse(cleaned);
-          setForm((prev) => parsedToForm(parsed, prev));
-          toast({ title: "Resume parsed successfully" });
-        } catch {
-          toast({
-            title: "Failed to parse resume result",
-            description: "AI response was not valid JSON. Please try again.",
-            variant: "destructive",
-          });
-        }
-      } catch {
+        setForm((prev) => parsedToForm(parsed, prev));
+        toast({ title: "Resume parsed successfully" });
+      } catch (err) {
         toast({
           title: "Failed to parse resume",
-          description: "Network error. Please try again.",
+          description: err instanceof Error ? err.message : "Please try again.",
           variant: "destructive",
         });
       } finally {

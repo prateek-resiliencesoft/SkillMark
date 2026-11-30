@@ -1,10 +1,15 @@
 import { getAuthUser } from "@/lib/auth";
+import { budgetSignal, describeAiFailure, raceAbort } from "@/lib/ai/fail-fast";
 import { resolveTaskModels } from "@/lib/ai/registry";
 import { createLogger } from "@/lib/logger";
 import { parseResumeText } from "@/lib/ai/resume-parse";
 import { resolveCandidateName } from "@/lib/documents/candidate-name";
 import { sanitizeCvMarkdown } from "@/lib/documents/cv-sanitize";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+
+/** Stay under proxy 90s so client gets SSE/JSON, not an empty 504 body. */
+export const maxDuration = 75;
+const PARSE_RESUME_BUDGET_MS = 60_000;
 
 /**
  * Org whose AI keys to use: the requested org (if the user is a member), else the
@@ -95,13 +100,17 @@ export async function POST(req: Request) {
 
     // Non-streamed JSON-mode call with tolerant parsing + one strict retry; the result is
     // sent as a single SSE token so existing clients keep working.
+    const signal = budgetSignal(PARSE_RESUME_BUDGET_MS, req.signal);
     const encoder = new TextEncoder();
     const readable = new ReadableStream({
       async start(controller) {
         try {
-          const parsed = await parseResumeText(provider, generatorModel, resumeText, {
-            onStatus: (status) => controller.enqueue(encoder.encode(`data: ${JSON.stringify({ status })}\n\n`)),
-          });
+          const parsed = await raceAbort(
+            parseResumeText(provider, generatorModel, resumeText, {
+              onStatus: (status) => controller.enqueue(encoder.encode(`data: ${JSON.stringify({ status })}\n\n`)),
+            }),
+            signal,
+          );
           const resolved = resolveCandidateName({
             candidate: typeof parsed.name === "string" ? parsed.name : null,
             source: resumeText,
@@ -113,7 +122,8 @@ export async function POST(req: Request) {
           controller.enqueue(encoder.encode("data: [DONE]\n\n"));
         } catch (err) {
           log.error("Resume parse failed:", err instanceof Error ? err.message : err);
-          const msg = err instanceof Error ? err.message : "Resume parse failed";
+          const info = describeAiFailure(err, signal);
+          const msg = info?.error ?? (err instanceof Error ? err.message : "Resume parse failed");
           controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: msg })}\n\n`));
         }
         controller.close();

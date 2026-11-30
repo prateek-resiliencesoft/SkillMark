@@ -399,14 +399,18 @@ async function geminiPdfToMarkdown(
       signal,
     },
   );
+  const raw = await res.text().catch(() => "");
   if (!res.ok) {
-    const body = (await res.text()).slice(0, 300);
+    const body = raw.slice(0, 300);
     // Keep the HTTP status so quota (429) / auth (401, 403) are recognised by classifyAiFailure.
     throw Object.assign(new Error(body || `${res.status} status code (no body)`), { status: res.status });
   }
-  const json = (await res.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] } }[];
-  };
+  let json: { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+  try {
+    json = raw.trim() ? (JSON.parse(raw) as typeof json) : {};
+  } catch {
+    throw new Error("Vision model returned an empty or invalid response");
+  }
   const text = (json.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
   return normalise(text.replace(/^```(?:markdown|md)?\s*\n?|\n?```\s*$/g, ""));
 }
