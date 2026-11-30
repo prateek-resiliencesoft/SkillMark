@@ -147,10 +147,16 @@ export default function AiUsagePage() {
   const maxFlowTokens = Math.max(1, ...(data?.byFlow.map((f) => f.tokens) ?? [1]));
 
   const byProvider = useMemo(() => {
-    const map = new Map<string, { tokens: number; usd: number | null }>();
+    const map = new Map<string, { tokens: number; freeTokens: number; usd: number | null }>();
     for (const m of data?.byModel ?? []) {
-      const cur = map.get(m.provider) ?? { tokens: 0, usd: 0 };
+      const cur = map.get(m.provider) ?? { tokens: 0, freeTokens: 0, usd: 0 };
       cur.tokens += m.tokens;
+      cur.freeTokens += m.freeTokens;
+      // Free-key-only models contribute tokens, not ₹.
+      if (m.paidTokens <= 0) {
+        map.set(m.provider, cur);
+        continue;
+      }
       if (m.estimateUsd == null) cur.usd = null;
       else if (cur.usd != null) cur.usd += m.estimateUsd;
       map.set(m.provider, cur);
@@ -159,6 +165,7 @@ export default function AiUsagePage() {
       .map(([provider, v]) => ({
         provider,
         tokens: v.tokens,
+        freeTokens: v.freeTokens,
         estimateInr: v.usd == null ? null : v.usd * (data?.usdInr ?? 93),
       }))
       .sort((a, b) => b.tokens - a.tokens);
@@ -187,8 +194,8 @@ export default function AiUsagePage() {
         <div>
           <h2 className="text-lg font-semibold tracking-tight">AI Usage</h2>
           <p className="mt-1 max-w-xl text-sm text-muted-foreground">
-            ₹ cost for <span className="font-medium text-foreground">paid keys only</span>. Free-tier
-            keys still show tokens at ₹0. Rates from catalog (OpenAI list × FX).
+            Free keys: tokens only. Paid keys: tokens + ₹ (catalog rates × FX). Match Free/Paid badge
+            on each key in Settings → AI.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -235,29 +242,31 @@ export default function AiUsagePage() {
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
           <Kpi
-            label="Total cost"
-            value={totals?.estimateInrLabel ?? "₹ —"}
+            label="Paid ₹ cost"
+            value={totals?.estimateInrLabel ?? "—"}
             hint={
-              totals?.pricedTokenShare != null && totals.pricedTokenShare < 0.999
-                ? `${Math.round(totals.pricedTokenShare * 100)}% of tokens priced`
-                : data?.pricesAsOf
-                  ? `FX ₹${data.usdInr}/USD · ${new Date(data.pricesAsOf).toLocaleDateString()}`
-                  : `FX ₹${data?.usdInr ?? "—"}/USD`
+              !(totals?.paidTokens)
+                ? "No paid-key usage in this period"
+                : totals?.pricedTokenShare != null && totals.pricedTokenShare < 0.999
+                  ? `${Math.round(totals.pricedTokenShare * 100)}% of paid tokens priced`
+                  : data?.pricesAsOf
+                    ? `FX ₹${data.usdInr}/USD · ${new Date(data.pricesAsOf).toLocaleDateString()}`
+                    : `FX ₹${data?.usdInr ?? "—"}/USD`
             }
             icon={Coins}
             accent="#0d9488"
           />
           <Kpi
-            label="Input cost"
-            value={totals?.inputCostInrLabel ?? "₹ —"}
-            hint={`${formatTokens(totals?.inputTokens ?? 0)} input tokens`}
+            label="Paid input ₹"
+            value={totals?.inputCostInrLabel ?? "—"}
+            hint={`${formatTokens(totals?.inputTokens ?? 0)} input tok · ₹ on paid keys`}
             icon={Zap}
             accent="#2563eb"
           />
           <Kpi
-            label="Output cost"
-            value={totals?.outputCostInrLabel ?? "₹ —"}
-            hint={`${formatTokens(totals?.outputTokens ?? 0)} output tokens`}
+            label="Paid output ₹"
+            value={totals?.outputCostInrLabel ?? "—"}
+            hint={`${formatTokens(totals?.outputTokens ?? 0)} output tok · ₹ on paid keys`}
             icon={Sparkles}
             accent="#db2777"
           />
@@ -467,11 +476,20 @@ export default function AiUsagePage() {
                       fontSize: 12,
                     }}
                     formatter={(value, _n, item) => {
-                      const row = item?.payload as { estimateInr: number | null };
-                      return [
-                        `${formatTokens(Number(value))} · ${formatInr(row?.estimateInr)}`,
-                        "Usage",
-                      ];
+                      const row = item?.payload as {
+                        estimateInr: number | null;
+                        freeTokens?: number;
+                      };
+                      const tok = formatTokens(Number(value));
+                      if (row?.estimateInr == null) {
+                        return [
+                          row?.freeTokens
+                            ? `${tok} · free keys (no ₹)`
+                            : tok,
+                          "Usage",
+                        ];
+                      }
+                      return [`${tok} · ${formatInr(row.estimateInr)}`, "Usage"];
                     }}
                   />
                   <Bar dataKey="tokens" radius={[0, 6, 6, 0]} maxBarSize={22}>
@@ -516,7 +534,8 @@ export default function AiUsagePage() {
                     <div className="flex items-baseline justify-between gap-3 text-sm">
                       <span className="truncate font-medium">{f.label}</span>
                       <span className="shrink-0 tabular-nums text-muted-foreground">
-                        {f.estimateInrLabel}
+                        {formatTokens(f.tokens)}
+                        {f.estimateInrLabel !== "—" ? ` · ${f.estimateInrLabel}` : ""}
                       </span>
                     </div>
                     <div className="h-2 overflow-hidden rounded-full bg-muted">
@@ -587,6 +606,11 @@ export default function AiUsagePage() {
                             }}
                           />
                           {m.provider}
+                          {m.paidTokens > 0 ? (
+                            <span className="rounded bg-emerald-500/15 px-1 text-[10px] text-emerald-700 dark:text-emerald-400">
+                              {formatTokens(m.paidTokens)} paid
+                            </span>
+                          ) : null}
                           {m.freeTokens > 0 ? (
                             <span className="rounded bg-sky-500/15 px-1 text-[10px] text-sky-700 dark:text-sky-400">
                               {formatTokens(m.freeTokens)} free
@@ -600,7 +624,9 @@ export default function AiUsagePage() {
                         </div>
                       </td>
                       <td className="px-3 py-2 text-xs tabular-nums text-muted-foreground">
-                        {m.inputUsdPerMtok != null && m.outputUsdPerMtok != null
+                        {m.paidTokens > 0 &&
+                        m.inputUsdPerMtok != null &&
+                        m.outputUsdPerMtok != null
                           ? `${formatInrPerMtok(m.inputUsdPerMtok, data.usdInr)} / ${formatInrPerMtok(m.outputUsdPerMtok, data.usdInr)}`
                           : "—"}
                       </td>
@@ -675,10 +701,15 @@ export default function AiUsagePage() {
                 <div className="flex shrink-0 flex-wrap items-center gap-3 text-sm">
                   <span className="tabular-nums text-muted-foreground">
                     in {formatTokens(r.inputTokens)} · out {formatTokens(r.outputTokens)}
+                    {r.paidTokens > 0 ? ` · ${formatTokens(r.paidTokens)} paid` : ""}
                     {r.freeTokens > 0 ? ` · ${formatTokens(r.freeTokens)} free` : ""}
                     {r.splitEstimated ? " ≈" : ""}
                   </span>
-                  <span className="font-medium tabular-nums">{r.estimateInrLabel}</span>
+                  {r.estimateInrLabel !== "—" ? (
+                    <span className="font-medium tabular-nums">{r.estimateInrLabel}</span>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">no ₹ (free key)</span>
+                  )}
                   {r.traceUrl ? (
                     <a
                       href={r.traceUrl}

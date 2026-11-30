@@ -90,6 +90,64 @@ describe("paid-key-only usage cost", () => {
     assert.equal(out.totals.freeTokens, 1000);
     assert.equal(out.byModel[0]?.estimateInrLabel, "₹0.04");
   });
+
+  it("free-key-only usage shows tokens but no ₹ / rates", async () => {
+    const { aggregateAiUsage } = await import("@/lib/ai/studio/usage-aggregate");
+    const catalog = [
+      {
+        provider: "gemini" as const,
+        modelId: "gemini-2.0-flash",
+        qualityTier: 3,
+        inputUsdPerMtok: 0.1,
+        outputUsdPerMtok: 0.4,
+      },
+    ];
+    const range = { start: new Date("2026-11-01"), end: new Date("2026-11-30") };
+    const out = aggregateAiUsage(
+      [
+        {
+          id: "free-1",
+          flow: "round1-summary",
+          status: "done",
+          tokens: 2000,
+          startedAt: "2026-11-15T10:00:00.000Z",
+          endedAt: "2026-11-15T10:00:01.000Z",
+          error: null,
+          subjectType: null,
+          subjectId: null,
+          steps: [
+            {
+              id: "a",
+              node: "a",
+              label: "a",
+              status: "done",
+              startedAt: 0,
+              tokens: 2000,
+              promptTokens: 1000,
+              completionTokens: 1000,
+              freePromptTokens: 1000,
+              freeCompletionTokens: 1000,
+              models: ["gemini-2.0-flash"],
+            },
+          ],
+        },
+      ],
+      catalog,
+      100,
+      range,
+    );
+    assert.equal(out.totals.paidTokens, 0);
+    assert.equal(out.totals.freeTokens, 2000);
+    assert.equal(out.totals.estimateUsd, null);
+    assert.equal(out.totals.estimateInrLabel, "₹ —");
+    assert.equal(out.byModel[0]?.paidTokens, 0);
+    assert.equal(out.byModel[0]?.freeTokens, 2000);
+    assert.equal(out.byModel[0]?.inputUsdPerMtok, null);
+    assert.equal(out.byModel[0]?.estimateInrLabel, "—");
+    assert.equal(out.byFlow[0]?.estimateInrLabel, "—");
+    assert.equal(out.recent[0]?.estimateInrLabel, "—");
+    assert.equal(out.recent[0]?.paidTokens, 0);
+  });
 });
 
 describe("rankModelsForTask", () => {
