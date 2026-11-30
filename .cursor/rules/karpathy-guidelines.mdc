@@ -1,0 +1,25 @@
+---
+description: Always follow Andrej Karpathy guidelines skill for every coding task — think first, simplicity, surgical diffs, verifiable goals.
+alwaysApply: true
+---
+
+# Always use Karpathy guidelines
+
+For **every** task (write, review, refactor, debug, plan), before implementing:
+
+1. Read and follow the skill at `~/.cursor/skills/karpathy-guidelines/SKILL.md` (or the project copy if present).
+2. Apply all four rules below. Do not skip for "small" changes.
+
+## 1. Think before coding
+- State assumptions. Ask when unclear. Surface tradeoffs. Don't pick silently among interpretations.
+
+## 2. Simplicity first
+- Minimum code that solves the ask. No speculative features, abstractions, or config.
+
+## 3. Surgical changes
+- Touch only what the request requires. Match existing style. Don't drive-by refactor.
+
+## 4. Goal-driven execution
+- Define verifiable success criteria. Plan steps with checks. Loop until verified.
+
+**Tradeoff:** caution over speed. Trivial one-liners may stay light — still no overbuild.
