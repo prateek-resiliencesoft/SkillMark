@@ -148,6 +148,11 @@ describe("MCP AI usage tools", () => {
     assert.ok(Array.isArray(data.freeOnlyProviders));
     assert.ok(data.providers.groq);
     assert.equal(data.providers.groq.keyCount, 0);
+    // Never leak hints / raw base URLs / key material to the agent.
+    assert.equal(data.providers.groq.apiKeyHints, undefined);
+    assert.equal(data.providers.groq.apiKeyHint, undefined);
+    assert.equal(data.providers.groq.baseUrl, undefined);
+    assert.equal(typeof data.providers.groq.hasCustomBaseUrl, "boolean");
   });
 
   it("get_ai_usage returns totals and free-key model with no ₹", async () => {

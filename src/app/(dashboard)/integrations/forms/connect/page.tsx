@@ -85,7 +85,7 @@ function McpTab({ baseUrl }: { baseUrl: string }) {
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="text-base">MCP server for AI assistants</CardTitle>
-          <CardDescription>Connect Cursor, Claude, VS Code Copilot, Windsurf, Antigravity, ChatGPT and other MCP clients to ResilienceSoft Interview. They can list forms, read form schemas, submit candidates, check application status and results, list/create interviews and read session results — all scoped to your organization and your key&apos;s permissions. Every call appears in the API usage log.</CardDescription>
+          <CardDescription>Connect Cursor, Claude, VS Code Copilot, Windsurf, Antigravity, ChatGPT and other MCP clients. Agents get discovery (<code>list_capabilities</code>), forms, invites, interviews, search, session results, AI usage, prompts and deep links — all scoped to your organization and key permissions. Every call appears in the API usage log.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <CodeBlock label="MCP server URL (Streamable HTTP)" code={mcpUrl} />

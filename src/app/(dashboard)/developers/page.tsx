@@ -275,7 +275,7 @@ export default function DevelopersPage() {
               <CardHeader>
                 <CardTitle className="font-heading text-base">Connect via MCP</CardTitle>
                 <CardDescription>
-                  AI assistants such as Claude or Cursor can read your sessions and results through this server. It uses the same API keys and scopes.
+                  Any MCP agent (Cursor, Claude, VS Code Copilot, Windsurf, …) can operate this web app: forms, invites, interviews, sessions, results, search, and dashboard deep links — same API keys and scopes. AI provider keys and other secrets never leave encrypted storage into MCP responses.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
@@ -286,12 +286,16 @@ export default function DevelopersPage() {
                     <CopyButton text={mcpUrl} />
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Header: <code>Authorization: Bearer rsi_live_…</code>. Tools: list_sessions, get_session, get_result, get_transcript, list_interviews, list_candidates (plus the older form and interview tools). A read-only key is safest for assistants.
+                    Header: <code>Authorization: Bearer rsi_live_…</code> — put the key only in the MCP client config, never in chat. Agents should call <code>list_capabilities</code> first. Prefer a dedicated least-privilege key (avoid <code>*</code>). Tool payloads are scrubbed of secrets, key prefixes, and raw invite tokens.
                   </p>
                 </div>
                 <div className="space-y-1.5">
                   <Label>Cursor (~/.cursor/mcp.json)</Label>
                   <CodeBlock code={configs.cursor} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>VS Code / Copilot (.vscode/mcp.json)</Label>
+                  <CodeBlock code={configs.vscode} />
                 </div>
                 <div className="space-y-1.5">
                   <Label>Claude Desktop (claude_desktop_config.json)</Label>
@@ -301,6 +305,14 @@ export default function DevelopersPage() {
                 <div className="space-y-1.5">
                   <Label>Claude Code</Label>
                   <CodeBlock code={configs.claudeCode} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Windsurf</Label>
+                  <CodeBlock code={configs.windsurf} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Smoke test (curl)</Label>
+                  <CodeBlock code={configs.curlInit} />
                 </div>
                 <p className="text-xs text-muted-foreground">Replace <code>rsi_live_YOUR_KEY</code> with a key from the API keys tab.</p>
               </CardContent>

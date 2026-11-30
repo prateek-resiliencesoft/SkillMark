@@ -657,6 +657,38 @@ export function freeOnlyProvidersFromRaw(raw: unknown): Set<string> {
   return out;
 }
 
+/**
+ * MCP / agent-safe provider summary: key counts + Free/Paid badges only.
+ * Never decrypts keys and never returns hints/prefixes.
+ */
+export function aiProviderSummaryForMcp(raw: unknown): {
+  freeOnlyProviders: string[];
+  providers: Record<
+    string,
+    { keyCount: number; keyTiers: AiKeyTier[]; hasCustomBaseUrl: boolean }
+  >;
+} {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as AiProvidersStored;
+  const freeOnlyProviders: string[] = [];
+  const providers: Record<
+    string,
+    { keyCount: number; keyTiers: AiKeyTier[]; hasCustomBaseUrl: boolean }
+  > = {};
+  for (const id of AI_PROVIDER_IDS) {
+    const row = obj[id];
+    // Length of encrypted slots only — values are never returned.
+    const keyCount = normalizeKeyList(row).length;
+    const keyTiers = normalizeKeyTiers(row?.keyTiers, keyCount);
+    providers[id] = {
+      keyCount,
+      keyTiers,
+      hasCustomBaseUrl: !!(row?.baseUrl && String(row.baseUrl).trim()),
+    };
+    if (keyCount > 0 && keyTiers.every((t) => t === "free")) freeOnlyProviders.push(id);
+  }
+  return { freeOnlyProviders, providers };
+}
+
 export async function loadOrgAiBundle(supabase: Db, organizationId?: string | null) {
   let orgPlain: AiProvidersStored = {};
   if (organizationId) {

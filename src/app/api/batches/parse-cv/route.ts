@@ -1,15 +1,22 @@
-import { budgetSignal, describeAiFailure, PARSE_CV_BUDGET_MS, raceAbort } from "@/lib/ai/fail-fast";
+import {
+  budgetSignal,
+  describeAiFailure,
+  isAbortError,
+  PARSE_CV_BUDGET_MS,
+  raceAbort,
+  TIMEOUT_MESSAGE,
+} from "@/lib/ai/fail-fast";
 import { aiOrgAccessResponse, authorizeAiOrg } from "@/lib/ai/org-access";
 import { getAuthUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/admin";
-import { extractCandidateProfile } from "@/lib/documents/cv-profile";
+import { extractCandidateProfile, heuristicCandidateProfile } from "@/lib/documents/cv-profile";
 import { extractDocument, MAX_DOCUMENT_BYTES } from "@/lib/documents/extract";
 import { createLogger } from "@/lib/logger";
 
 const log = createLogger("api/batches/parse-cv");
 
 // Must stay below the proxy's response timeout (Caddy 90s) so the client always gets JSON, not an empty 504.
-export const maxDuration = 85;
+export const maxDuration = 70;
 
 /** One CV per request so the client controls concurrency and shows per-file progress. */
 export async function POST(req: Request) {
@@ -45,7 +52,7 @@ export async function POST(req: Request) {
   } catch (err) {
     log.error(`Failed to parse ${file.name}:`, err);
     // Quota / auth / timeout → clear JSON message with 429 / 503 / 504.
-    const info = describeAiFailure(err, signal);
+    const info = describeAiFailure(err, signal, { timeoutMessage: TIMEOUT_MESSAGE });
     if (info) return Response.json({ error: info.error, code: info.code, fileName: file.name }, { status: info.status });
     const message = err instanceof Error ? err.message : "Failed to parse CV";
     const status = (err as { status?: number } | null)?.status;
@@ -57,8 +64,10 @@ export async function POST(req: Request) {
   }
 }
 
-/** Extract budget: pdf-parse (+ rare vision); profile uses rest of PARSE_CV. */
-const EXTRACT_BUDGET_MS = 45_000;
+/** Extract budget: pdf-parse (+ rare vision); leave room for a short profile call. */
+const EXTRACT_BUDGET_MS = 28_000;
+/** Cap profile LLM so slow Gemini fails over to heuristics instead of hard 504. */
+const PROFILE_BUDGET_MS = 22_000;
 
 async function parseFile(
   file: File,
@@ -79,14 +88,26 @@ async function parseFile(
     );
   }
 
-  signal.throwIfAborted();
   log.info(`parse-cv extract done method=${doc.method} pages=${doc.pages} file=${file.name}`);
-  const { profile, reviewFlags } = await extractCandidateProfile(doc.markdown, {
-    defaultCountryCode,
-    organizationId,
-    signal,
-    fileName: file.name,
-  });
+
+  // Text extracted → always return 200 with a profile. Prefer LLM; on timeout/abort use heuristics.
+  const profileSignal = budgetSignal(PROFILE_BUDGET_MS, signal);
+  let profile;
+  let reviewFlags;
+  try {
+    ({ profile, reviewFlags } = await extractCandidateProfile(doc.markdown, {
+      defaultCountryCode,
+      organizationId,
+      signal: profileSignal,
+      fileName: file.name,
+    }));
+  } catch (err) {
+    if (!isAbortError(err) && !signal.aborted && !profileSignal.aborted) throw err;
+    log.warn(`parse-cv profile timed out — heuristic fallback file=${file.name}`);
+    ({ profile, reviewFlags } = heuristicCandidateProfile(doc.markdown, defaultCountryCode, "AI timed out", {
+      fileName: file.name,
+    }));
+  }
   for (const w of doc.warnings) reviewFlags.push({ field: "document", reason: w });
 
   return Response.json({

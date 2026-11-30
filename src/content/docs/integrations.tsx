@@ -27,7 +27,7 @@ export const integrationsArticles: DocArticle[] = [
             <strong>Inbound & Outbound Webhooks</strong> — Receive real-time HMAC-signed events when candidates are invited or complete their interviews.
           </li>
           <li>
-            <strong>Model Context Protocol (MCP)</strong> — Connect AI assistants to interview management tools via our standard MCP server.
+            <strong>Model Context Protocol (MCP)</strong> — Connect any AI agent to the full product surface (forms, invites, interviews, sessions, results, search, deep links) via <code>/api/mcp</code>. Start with <code>list_capabilities</code>.
           </li>
         </ul>
       </>

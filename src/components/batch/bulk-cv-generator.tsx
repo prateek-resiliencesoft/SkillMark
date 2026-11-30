@@ -97,11 +97,13 @@ interface CvRow {
 const ACCEPT = ".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp";
 const MAX_FILES = 200;
 /** Keep modest — profile LLM + rare vision OCR compete for API budget. */
-const PARSE_CONCURRENCY = 3;
+const PARSE_CONCURRENCY = 2;
 const GENERATE_CONCURRENCY = 2;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const EMPTY_JSON_RE = /Unexpected end of JSON|end of data at line 1|Failed to execute ['"]json['"]/i;
-const GEN_TIMEOUT_MSG = "The server took too long to generate this interview. Please try again.";
+const GEN_TIMEOUT_MSG = "The server took too long to create this interview. Please try again.";
+const PARSE_TIMEOUT_MSG = "The server took too long to read this CV. Please try again.";
+const CV_PARSE_TIMEOUT_RE = /took too long to process the CVs/i;
 
 function nameFromFile(file: File): string {
   return file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || file.name;
@@ -109,7 +111,14 @@ function nameFromFile(file: File): string {
 
 function friendlyGenerateError(err: unknown): string {
   const msg = err instanceof Error ? err.message : "Failed";
-  return EMPTY_JSON_RE.test(msg) ? GEN_TIMEOUT_MSG : msg;
+  if (EMPTY_JSON_RE.test(msg) || CV_PARSE_TIMEOUT_RE.test(msg)) return GEN_TIMEOUT_MSG;
+  return msg;
+}
+
+function friendlyParseError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : "Failed";
+  if (EMPTY_JSON_RE.test(msg) || CV_PARSE_TIMEOUT_RE.test(msg)) return PARSE_TIMEOUT_MSG;
+  return msg;
 }
 
 async function runPool<T>(items: T[], size: number, fn: (item: T) => Promise<void>) {
@@ -122,7 +131,7 @@ async function runPool<T>(items: T[], size: number, fn: (item: T) => Promise<voi
 }
 
 const STATUS_LABEL: Record<RowStatus, string> = {
-  queued: "Queued — read on Add",
+  queued: "Queued",
   parsing: "Reading CV…",
   parsed: "Ready",
   parse_error: "Couldn't read",
@@ -225,9 +234,9 @@ export function BulkCvGenerator({
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   }, []);
 
-  /** PDF extract once. Returns updated row fields, or null on failure (row already patched). */
+  /** Scan CV once on drop/retry. Add button must not call this again. */
   const parseRow = useCallback(
-    async (row: CvRow): Promise<CvRow | null> => {
+    async (row: CvRow) => {
       patchRow(row.key, { status: "parsing", error: undefined });
       try {
         const form = new FormData();
@@ -237,11 +246,10 @@ export function BulkCvGenerator({
         const json = await fetchJson<ParseCvResponse>(
           "/api/batches/parse-cv",
           { method: "POST", body: form },
-          { timeoutMessage: "The server took too long to process the CVs. Please try again with fewer files." },
+          { timeoutMessage: PARSE_TIMEOUT_MSG },
         );
         const p = json.profile;
-        const next: CvRow = {
-          ...row,
+        patchRow(row.key, {
           status: "parsed",
           profile: p,
           reviewFlags: json.reviewFlags ?? [],
@@ -251,19 +259,9 @@ export function BulkCvGenerator({
           email: p.email ?? "",
           phone: p.phone ?? "",
           error: undefined,
-        };
-        patchRow(row.key, next);
-        return next;
-      } catch (err) {
-        patchRow(row.key, {
-          status: "parse_error",
-          error: friendlyGenerateError(err) === GEN_TIMEOUT_MSG
-            ? "The server took too long to read this CV. Please try again."
-            : err instanceof Error
-              ? err.message
-              : "Failed",
         });
-        return null;
+      } catch (err) {
+        patchRow(row.key, { status: "parse_error", error: friendlyParseError(err) });
       }
     },
     [countryCode, currentOrg?.id, patchRow],
@@ -273,7 +271,6 @@ export function BulkCvGenerator({
     (files: FileList | File[]) => {
       const list = Array.from(files).slice(0, MAX_FILES - rows.length);
       if (!list.length) return;
-      // Queue only — PDF is read once when you click Add (parse then generate).
       const newRows: CvRow[] = list.map((file) => ({
         key: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 8)}`,
         file,
@@ -284,8 +281,10 @@ export function BulkCvGenerator({
         reviewFlags: [],
       }));
       setRows((prev) => [...prev, ...newRows]);
+      // Scan immediately — Add candidate uses this result and must not re-scan.
+      void runPool(newRows, PARSE_CONCURRENCY, parseRow);
     },
-    [rows.length],
+    [parseRow, rows.length],
   );
 
   const ensureBatch = async (): Promise<string> => {
@@ -354,53 +353,40 @@ export function BulkCvGenerator({
     setRunning(true);
     try {
       const id = await ensureBatch();
-      // Parse (if needed) then generate under one pool — PDF extracted at most once per file.
-      const poolSize = targets.some((t) => !t.markdown || !t.profile) ? PARSE_CONCURRENCY : GENERATE_CONCURRENCY;
-      await runPool(targets, poolSize, async (row) => {
+      // Generate only — CV was scanned on drop. Never call parse-cv here.
+      await runPool(targets, GENERATE_CONCURRENCY, async (row) => {
+        if (!row.markdown || !row.profile) {
+          patchRow(row.key, {
+            status: "generate_error",
+            error: "CV not scanned yet. Wait for Reading CV to finish, or use Retry.",
+          });
+          return;
+        }
+        patchRow(row.key, { status: "generating", error: undefined });
         try {
-          let current = row;
-          if (!current.markdown || !current.profile) {
-            const parsed = await parseRow(current);
-            if (!parsed) return;
-            current = parsed;
-            const problem = rowProblem(current);
-            if (problem) {
-              // Leave as parsed so user can fix contact, then click Add again (no second PDF read).
-              patchRow(current.key, { status: "parsed", error: problem });
-              return;
-            }
-          } else {
-            const problem = rowProblem(current);
-            if (problem) {
-              patchRow(current.key, { status: "parsed", error: problem });
-              return;
-            }
-          }
-
-          patchRow(current.key, { status: "generating", error: undefined });
           const r = await generateCandidate.mutateAsync({
             batchId: id,
-            fileName: current.file.name,
-            extractionMethod: current.extractionMethod ?? "unknown",
-            resumeMarkdown: current.markdown ?? "",
-            profile: current.profile!,
-            reviewFlags: current.reviewFlags,
+            fileName: row.file.name,
+            extractionMethod: row.extractionMethod ?? "unknown",
+            resumeMarkdown: row.markdown,
+            profile: row.profile,
+            reviewFlags: row.reviewFlags,
             contact: {
-              name: current.name.trim(),
-              email: current.email.trim() || null,
-              phone: current.phone.trim() || null,
+              name: row.name.trim(),
+              email: row.email.trim() || null,
+              phone: row.phone.trim() || null,
             },
           });
-          // Persist original CV so sessions screen can open it later (storage only — no re-parse).
+          // Persist original CV (storage only — no re-parse).
           try {
             const fd = new FormData();
-            fd.append("file", current.file);
+            fd.append("file", row.file);
             fd.append("candidateId", r.candidateId);
             await fetch("/api/batches/upload-cv", { method: "POST", body: fd });
           } catch {
             /* non-fatal — resumeMarkdown still on profile */
           }
-          patchRow(current.key, {
+          patchRow(row.key, {
             status: "generated",
             candidateId: r.candidateId,
             interviewId: r.interviewId,
@@ -424,23 +410,14 @@ export function BulkCvGenerator({
     return null;
   };
 
-  // Queued/parse_error: Add will parse once then generate. Parsed/generate_error: generate only (no re-scan).
-  const ready = rows.filter(
-    (r) =>
-      r.status === "queued" ||
-      r.status === "parsed" ||
-      r.status === "parse_error" ||
-      r.status === "generate_error",
-  );
-  const readyValid = ready.filter((r) => {
-    if (r.status === "queued" || r.status === "parse_error") return true;
-    return !rowProblem(r);
-  });
+  const ready = rows.filter((r) => r.status === "parsed" || r.status === "generate_error");
+  const readyValid = ready.filter((r) => !rowProblem(r) && !!r.markdown && !!r.profile);
   const generated = rows.filter((r) => r.status === "generated");
-  const parsingCount = rows.filter((r) => r.status === "parsing").length;
+  const parsingCount = rows.filter((r) => r.status === "queued" || r.status === "parsing").length;
   const canGenerate =
     readyValid.length > 0 &&
     !running &&
+    parsingCount === 0 &&
     (appendMode || (!!batchName.trim() && !!roleDescription.trim()));
 
   return (
@@ -596,8 +573,8 @@ export function BulkCvGenerator({
         <CardHeader>
           <CardTitle>{compact ? "1. Upload CVs" : "2. Upload CVs"}</CardTitle>
           <CardDescription>
-            PDF, DOCX, scanned PDFs and photos. Each file is read once when you click Add — then the interview is created
-            from that extract (no second PDF scan).
+            PDF, DOCX, scanned PDFs and photos. Each file is scanned when you drop it; Add candidate creates the interview
+            from that scan (no second PDF read).
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -651,13 +628,8 @@ export function BulkCvGenerator({
                 </TableHeader>
                 <TableBody>
                   {rows.map((r) => {
-                    const editable =
-                      r.status === "queued" ||
-                      r.status === "parsed" ||
-                      r.status === "parse_error" ||
-                      r.status === "generate_error";
-                    const problem =
-                      r.status === "parsed" || r.status === "generate_error" ? rowProblem(r) : null;
+                    const editable = r.status === "parsed" || r.status === "generate_error";
+                    const problem = editable ? rowProblem(r) : null;
                     return (
                       <TableRow key={r.key}>
                         <TableCell>
