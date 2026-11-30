@@ -22,6 +22,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ENDPOINTS } from "@/server/public-api/endpoints";
 import { runEndpoint, zodDetails } from "@/server/public-api/handler";
 import { ApiProblem } from "@/server/public-api/service";
+import { fetchOrgAiUsage } from "@/lib/ai/studio/usage-dashboard";
+import { freeOnlyProvidersFromRaw, loadOrgAiProvidersRaw, maskAiProviders } from "@/lib/ai/credentials";
 import { z } from "zod";
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -81,7 +83,7 @@ async function interviewInScope(id: string, auth: ApiKeyAuth) {
   return { interview: data };
 }
 
-const INSTRUCTIONS = `ResilienceSoft Interview platform. Typical flow: list_interview_forms → get_interview_form (read field keys, required fields, file rules) → submit_application (candidate + answers keyed by field key) → share the returned interview_url with the candidate → get_application later for status (pending, in_progress, completed, disqualified) and results. Interviews: list_interviews / get_interview / create_interview; results: list_sessions (filter by status, interview_id, candidate_email, dates) → get_result for scores, summary, recommendation, strengths and weaknesses → get_transcript for the conversation; get_session for status; list_candidates for invited people. get_session_results is the older combined call. All data is scoped to the organization of the API key.`;
+const INSTRUCTIONS = `ResilienceSoft Interview platform. Typical flow: list_interview_forms → get_interview_form (read field keys, required fields, file rules) → submit_application (candidate + answers keyed by field key) → share the returned interview_url with the candidate → get_application later for status (pending, in_progress, completed, disqualified) and results. Interviews: list_interviews / get_interview / create_interview; results: list_sessions (filter by status, interview_id, candidate_email, dates) → get_result for scores, summary, recommendation, strengths and weaknesses → get_transcript for the conversation; get_session for status; list_candidates for invited people. get_session_results is the older combined call. AI usage: get_ai_key_tiers (Free/Paid badges) → get_ai_usage (tokens + ₹ for paid keys only). All data is scoped to the organization of the API key.`;
 
 /** Build an MCP server bound to one authenticated API key (stateless, per request). */
 export function buildMcpServer(auth: ApiKeyAuth, request: Request): McpServer {
@@ -292,6 +294,103 @@ export function buildMcpServer(auth: ApiKeyAuth, request: Request): McpServer {
     }
     return ok(out);
   }, { readOnlyHint: true });
+
+  tool(
+    "get_ai_usage",
+    "Org AI usage dashboard (same data as Settings → AI → Usage): totals, by model (paid/free tokens + ₹ for paid keys only), by flow, recent runs. Use to debug why a provider shows pricing.",
+    "interviews:read",
+    {
+      period: z.enum(["last7", "last30", "thisMonth"]).default("last30").describe("Time window."),
+    },
+    async (args) => {
+      const period = args.period ?? "last30";
+      try {
+        const { traceById: _t, ...snap } = await fetchOrgAiUsage(auth.organizationId, period);
+        // Strip non-JSON / bulky fields for MCP clients.
+        return ok({
+          organizationId: auth.organizationId,
+          period: snap.period,
+          range: snap.range,
+          usdInr: snap.usdInr,
+          pricesAsOf: snap.pricesAsOf,
+          freeOnlyProviders: snap.freeOnlyProviders,
+          estimateNote: snap.estimateNote,
+          runsInWindow: snap.runsInWindow,
+          totals: snap.totals,
+          byFlow: snap.byFlow.map((f) => ({
+            flow: f.flow,
+            label: f.label,
+            tokens: f.tokens,
+            runs: f.runs,
+            estimateInrLabel: f.estimateInrLabel,
+          })),
+          byModel: snap.byModel.map((m) => ({
+            provider: m.provider,
+            modelId: m.modelId,
+            tokens: m.tokens,
+            paidTokens: m.paidTokens,
+            freeTokens: m.freeTokens,
+            estimateInrLabel: m.estimateInrLabel,
+            inputCostInrLabel: m.inputCostInrLabel,
+            outputCostInrLabel: m.outputCostInrLabel,
+            rateInOut:
+              m.inputUsdPerMtok != null && m.outputUsdPerMtok != null
+                ? { inputUsdPerMtok: m.inputUsdPerMtok, outputUsdPerMtok: m.outputUsdPerMtok }
+                : null,
+          })),
+          recent: snap.recent.slice(0, 15).map((r) => ({
+            id: r.id,
+            label: r.label,
+            status: r.status,
+            tokens: r.tokens,
+            paidTokens: r.paidTokens,
+            freeTokens: r.freeTokens,
+            estimateInrLabel: r.estimateInrLabel,
+            startedAt: r.startedAt,
+            models: r.models,
+          })),
+        });
+      } catch (err) {
+        return fail("INTERNAL_ERROR", err instanceof Error ? err.message : "Failed to load AI usage");
+      }
+    },
+    { readOnlyHint: true },
+  );
+
+  tool(
+    "get_ai_key_tiers",
+    "List org AI provider key Free/Paid badges (masked hints only, no secrets). Explains which providers count as free-only for Usage ₹ gating.",
+    "interviews:read",
+    {
+      // MCP clients often send {}; keep a no-op optional so empty schema stays valid.
+      include_empty: z.boolean().optional().describe("Unused; include providers with zero keys (always true)."),
+    },
+    async () => {
+      try {
+        const raw = await loadOrgAiProvidersRaw(supabaseAdmin, auth.organizationId);
+        const masked = maskAiProviders(raw);
+        const freeOnly = [...freeOnlyProvidersFromRaw(raw)];
+        return ok({
+          organizationId: auth.organizationId,
+          freeOnlyProviders: freeOnly,
+          providers: Object.fromEntries(
+            Object.entries(masked).map(([id, row]) => [
+              id,
+              {
+                keyCount: row.keyCount,
+                keyTiers: row.keyTiers,
+                apiKeyHints: row.apiKeyHints,
+                baseUrl: row.baseUrl || null,
+              },
+            ]),
+          ),
+        });
+      } catch (err) {
+        return fail("INTERNAL_ERROR", err instanceof Error ? err.message : "Failed to load AI key tiers");
+      }
+    },
+    { readOnlyHint: true },
+  );
 
   return server;
 }

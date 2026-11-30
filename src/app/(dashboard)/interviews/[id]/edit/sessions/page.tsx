@@ -2,8 +2,14 @@
 
 import { InterviewResults } from "@/components/interview/interview-results";
 import { CandidateManager } from "@/components/interview/candidate-manager";
+import {
+  browserSessionStore,
+  readSessionFromSearch,
+  rememberSession,
+  withSessionParam,
+} from "@/lib/session-tab-memory";
 import { useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useEditInterview } from "../edit-context";
 
 export default function SessionsTab() {
@@ -15,12 +21,31 @@ export default function SessionsTab() {
     initialSessionId ?? null,
   );
 
+  // Keep ?session= in the URL (refresh / deep link) and remember it for the Sessions tab link,
+  // so leaving for Content / Settings / History and coming back reopens this report.
+  const selectSession = useCallback(
+    (sessionId: string | null) => {
+      setSelectedSessionId(sessionId);
+      if (typeof window === "undefined") return;
+      const { pathname, search, hash } = window.location;
+      const next = withSessionParam(search, sessionId);
+      if (next !== search) window.history.replaceState(window.history.state, "", `${pathname}${next}${hash}`);
+      rememberSession(browserSessionStore(), interviewId, sessionId ? readSessionFromSearch(next) : null);
+    },
+    [interviewId],
+  );
+
+  // Opened straight from a link: remember it too.
+  useEffect(() => {
+    if (initialSessionId) rememberSession(browserSessionStore(), interviewId, readSessionFromSearch(window.location.search));
+  }, [initialSessionId, interviewId]);
+
   if (selectedSessionId) {
     return (
       <InterviewResults
         interviewId={interviewId}
         initialSessionId={selectedSessionId}
-        onBack={() => setSelectedSessionId(null)}
+        onBack={() => selectSession(null)}
       />
     );
   }
@@ -29,7 +54,7 @@ export default function SessionsTab() {
     <CandidateManager
       interviewId={interviewId}
       interview={interview}
-      onViewSession={(sessionId) => setSelectedSessionId(sessionId)}
+      onViewSession={(sessionId) => selectSession(sessionId)}
     />
   );
 }

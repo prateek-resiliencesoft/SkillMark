@@ -1336,7 +1336,7 @@ export const interviewRouter = router({
           questionTypeBreakdown[t as keyof typeof questionTypeBreakdown]++;
       }
 
-      // Status breakdown — same recruiter-facing buckets as /candidates filters
+      // Status breakdown — same recruiter-facing buckets as /sessions filters
       const nowMs = Date.now();
       const statusBreakdown = emptyDashboardStatusBreakdown();
       let beganInterview = 0;

@@ -8,16 +8,18 @@ import {
   Compass01Icon,
   PlusSignIcon,
   Settings01Icon,
+  Tick02Icon,
 } from "@/components/ui/hugeicon";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useOrg } from "@/components/org-provider";
 import { useProject } from "@/components/project-provider";
 import { useTourSafe } from "@/components/tour/tour-provider";
 import { TourChecklist } from "@/components/tour/tour-checklist";
 import { ThemeSwitcherButton } from "@/components/ui/theme-transition";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,10 +40,21 @@ function InterviewBreadcrumbLabel({ id }: { id: string }) {
   return <>{id.slice(0, 8)}...</>;
 }
 
+const SWITCHER_TRIGGER =
+  "flex min-w-0 max-w-[110px] items-center gap-1 rounded-md px-1.5 py-1 text-sm transition-colors hover:bg-muted outline-none sm:max-w-[160px] lg:max-w-[220px]";
+
 function OrgSwitcher() {
   const { orgs, currentOrg, setCurrentOrg } = useOrg();
   const router = useRouter();
   const { t } = useAppLocale();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return orgs;
+    return orgs.filter((org) => org.name.toLowerCase().includes(q));
+  }, [orgs, query]);
 
   if (!currentOrg) return null;
 
@@ -52,41 +65,80 @@ function OrgSwitcher() {
     }
   };
 
+  const switchLabel = t("header.switchOrganization", { name: currentOrg.name });
+  const showSearch = orgs.length > 4;
+
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setQuery("");
+      }}
+    >
       <DropdownMenuTrigger asChild>
-        <button className="flex items-center gap-1 rounded-md px-1.5 py-1 text-sm transition-colors hover:bg-muted outline-none">
-          <span className="truncate max-w-[72px] sm:max-w-[120px] lg:max-w-[160px]">{currentOrg.name}</span>
-          <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <button
+          type="button"
+          aria-label={switchLabel}
+          title={currentOrg.name}
+          className={SWITCHER_TRIGGER}
+        >
+          <span className="truncate">{currentOrg.name}</span>
+          <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-56">
+      <DropdownMenuContent align="start" className="w-72">
         <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
           {t("header.orgList")}
         </div>
-        {orgs.map((org) => (
-          <DropdownMenuItem
-            key={org.id}
-            onClick={() => handleSwitch(org.id)}
-            className="flex items-center justify-between"
+        {showSearch ? (
+          <div
+            className="px-2 pb-1.5"
+            onKeyDown={(e) => e.stopPropagation()}
           >
-            <span className="truncate">{org.name}</span>
-            <Link
-              href="/org/settings"
-              onClick={(e) => {
-                e.stopPropagation();
-                setCurrentOrg(org.id);
-              }}
-              className="rounded-md p-1 -mr-1 text-muted-foreground hover:text-foreground hover:bg-muted"
-            >
-              <Hugeicon icon={Settings01Icon} className="h-4 w-4 shrink-0" />
-            </Link>
-          </DropdownMenuItem>
-        ))}
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t("header.searchOrganizations")}
+              className="h-8"
+              autoFocus
+            />
+          </div>
+        ) : null}
+        <div className="max-h-64 overflow-y-auto">
+          {filtered.length === 0 ? (
+            <p className="px-2 py-2 text-sm text-muted-foreground">
+              {t("header.noMatchingOrganizations")}
+            </p>
+          ) : (
+            filtered.map((org) => (
+              <DropdownMenuItem
+                key={org.id}
+                onClick={() => handleSwitch(org.id)}
+                className="items-start gap-2"
+              >
+                <span className="min-w-0 flex-1 whitespace-normal break-words">
+                  {org.name}
+                </span>
+                {org.id === currentOrg.id ? (
+                  <Hugeicon icon={Tick02Icon} className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                ) : null}
+              </DropdownMenuItem>
+            ))
+          )}
+        </div>
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
+          <Link href="/org/settings" className="flex items-center gap-2">
+            <Hugeicon icon={Settings01Icon} className="h-4 w-4 shrink-0" aria-hidden />
+            <span className="min-w-0 whitespace-normal break-words">
+              {t("header.openOrgSettings", { name: currentOrg.name })}
+            </span>
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
           <Link href="/org/new?create=1" className="flex items-center gap-2">
-            <Hugeicon icon={PlusSignIcon} className="h-4 w-4" />
+            <Hugeicon icon={PlusSignIcon} className="h-4 w-4" aria-hidden />
             {t("header.newOrganization")}
           </Link>
         </DropdownMenuItem>
@@ -100,6 +152,14 @@ function ProjectSwitcher() {
   const { currentOrg } = useOrg();
   const router = useRouter();
   const { t } = useAppLocale();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return projects;
+    return projects.filter((project) => project.name.toLowerCase().includes(q));
+  }, [projects, query]);
 
   if (!currentProject || !currentOrg) return null;
 
@@ -110,45 +170,84 @@ function ProjectSwitcher() {
     }
   };
 
+  const switchLabel = t("header.switchProject", { name: currentProject.name });
+  const showSearch = projects.length > 4;
+
   return (
     <>
-      <span className="mx-1 text-muted-foreground/50 text-sm">/</span>
-      <DropdownMenu>
+      <span className="mx-1 text-muted-foreground/50 text-sm" aria-hidden>
+        /
+      </span>
+      <DropdownMenu
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) setQuery("");
+        }}
+      >
         <DropdownMenuTrigger asChild>
-          <button className="flex items-center gap-1 rounded-md px-1.5 py-1 text-sm transition-colors hover:bg-muted outline-none">
-            <span className="truncate max-w-[72px] sm:max-w-[120px] lg:max-w-[160px]">
-              {currentProject.name}
-            </span>
-            <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <button
+            type="button"
+            aria-label={switchLabel}
+            title={currentProject.name}
+            className={SWITCHER_TRIGGER}
+          >
+            <span className="truncate">{currentProject.name}</span>
+            <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-56">
+        <DropdownMenuContent align="start" className="w-72">
           <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
             {t("header.projectList")}
           </div>
-          {projects.map((project) => (
-            <DropdownMenuItem
-              key={project.id}
-              onClick={() => handleSwitch(project.id)}
-              className="flex items-center justify-between"
+          {showSearch ? (
+            <div
+              className="px-2 pb-1.5"
+              onKeyDown={(e) => e.stopPropagation()}
             >
-              <span className="truncate">{project.name}</span>
-              <Link
-                href="/settings"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setCurrentProject(project.id);
-                }}
-                className="rounded-md p-1 -mr-1 text-muted-foreground hover:text-foreground hover:bg-muted"
-              >
-                <Hugeicon icon={Settings01Icon} className="h-4 w-4 shrink-0" />
-              </Link>
-            </DropdownMenuItem>
-          ))}
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t("header.searchProjects")}
+                className="h-8"
+                autoFocus
+              />
+            </div>
+          ) : null}
+          <div className="max-h-64 overflow-y-auto">
+            {filtered.length === 0 ? (
+              <p className="px-2 py-2 text-sm text-muted-foreground">
+                {t("header.noMatchingProjects")}
+              </p>
+            ) : (
+              filtered.map((project) => (
+                <DropdownMenuItem
+                  key={project.id}
+                  onClick={() => handleSwitch(project.id)}
+                  className="items-start gap-2"
+                >
+                  <span className="min-w-0 flex-1 whitespace-normal break-words">
+                    {project.name}
+                  </span>
+                  {project.id === currentProject.id ? (
+                    <Hugeicon icon={Tick02Icon} className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                  ) : null}
+                </DropdownMenuItem>
+              ))
+            )}
+          </div>
           <DropdownMenuSeparator />
           <DropdownMenuItem asChild>
-            <Link href="/organizations" className="flex items-center gap-2">
-              <Hugeicon icon={PlusSignIcon} className="h-4 w-4" />
+            <Link href="/settings" className="flex items-center gap-2">
+              <Hugeicon icon={Settings01Icon} className="h-4 w-4 shrink-0" aria-hidden />
+              <span className="min-w-0 whitespace-normal break-words">
+                {t("header.openProjectSettings", { name: currentProject.name })}
+              </span>
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <Link href="/projects/new" className="flex items-center gap-2">
+              <Hugeicon icon={PlusSignIcon} className="h-4 w-4" aria-hidden />
               {t("header.newProject")}
             </Link>
           </DropdownMenuItem>
@@ -253,47 +352,58 @@ export function Header({ sidebarToggle }: { sidebarToggle?: React.ReactNode }) {
     }
   }
 
+  // Skip top-level crumbs: page H1 / org switcher already name the scope.
+  const visibleBreadcrumbs =
+    isOrgLevelPage && segments[0] === "org"
+      ? breadcrumbs.slice(1)
+      : breadcrumbs.length > 1
+        ? breadcrumbs
+        : [];
+
   return (
     <header className="flex h-14 items-center gap-2 border-b bg-background px-2 sm:px-4 lg:gap-0">
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden lg:flex-none lg:overflow-visible">
         {sidebarToggle}
 
-        {!isOrgLevelPage ? (
+        {isOrgLevelPage ? (
+          <OrgSwitcher />
+        ) : (
           <>
             <OrgSwitcher />
             <ProjectSwitcher />
           </>
-        ) : segments[0] === "usage" ? (
-          <OrgSwitcher />
-        ) : null}
+        )}
 
-        {breadcrumbs.length > 0 && (
-          <nav className="flex min-w-0 items-center text-sm">
-            {breadcrumbs.map((crumb, i) => (
+        {visibleBreadcrumbs.length > 0 ? (
+          <nav aria-label="Breadcrumb" className="flex min-w-0 items-center text-sm">
+            {visibleBreadcrumbs.map((crumb, i) => (
               <React.Fragment key={i}>
-                {(i > 0 ||
-                  !isOrgLevelPage ||
-                  segments[0] === "usage") && (
-                  <span className={`mx-1 text-muted-foreground/50 text-sm ${i < breadcrumbs.length - 1 ? "hidden lg:inline" : ""}`}>
-                    /
-                  </span>
-                )}
-                {i < breadcrumbs.length - 1 ? (
+                <span
+                  className={`mx-1 text-muted-foreground/50 text-sm ${i < visibleBreadcrumbs.length - 1 ? "hidden lg:inline" : ""}`}
+                  aria-hidden
+                >
+                  /
+                </span>
+                {i < visibleBreadcrumbs.length - 1 ? (
                   <Link
                     href={crumb.href}
                     className="hidden lg:inline px-1.5 text-foreground hover:text-foreground/80 transition-colors truncate max-w-[160px]"
+                    title={typeof crumb.label === "string" ? crumb.label : undefined}
                   >
                     {crumb.label}
                   </Link>
                 ) : (
-                  <span className="block px-1.5 text-foreground truncate max-w-[120px] sm:max-w-[200px]">
+                  <span
+                    className="block px-1.5 text-foreground truncate max-w-[120px] sm:max-w-[200px]"
+                    title={typeof crumb.label === "string" ? crumb.label : undefined}
+                  >
                     {crumb.label}
                   </span>
                 )}
               </React.Fragment>
             ))}
           </nav>
-        )}
+        ) : null}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2 relative" style={{ zIndex: 10002 }}>
         <ThemeSwitcherButton />
@@ -349,11 +459,12 @@ function TourHeaderButton() {
         data-tour-trigger
         onClick={handleIconClick}
         className="relative h-8 w-8 text-muted-foreground hover:text-foreground"
+        aria-label={t("header.guidedTour")}
         title={t("header.guidedTour")}
       >
-        <Hugeicon icon={Compass01Icon} className="h-4 w-4" />
+        <Hugeicon icon={Compass01Icon} className="h-4 w-4" aria-hidden />
         {showDot && (
-          <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-destructive" />
+          <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-destructive" aria-hidden />
         )}
       </Button>
       <TourChecklist open={checklistOpen} onClose={handleClose} />

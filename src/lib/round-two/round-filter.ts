@@ -1,4 +1,4 @@
-/** Round filter for /interviews + /candidates lists. "ALL" or round number 1..N */
+/** Round filter for /interviews + /sessions lists. "ALL" or round number 1..N */
 
 export type RoundFilterValue = "ALL" | number;
 

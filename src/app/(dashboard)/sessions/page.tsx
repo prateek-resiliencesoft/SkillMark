@@ -66,6 +66,7 @@ import {
     ExternalLink,
     Pencil,
     GripVertical,
+    ListFilter,
     Loader2,
     Search,
     Settings,
@@ -477,21 +478,25 @@ function SortableHead({
   const isActive = activeKey === sortKey;
   return (
     <TableHead
-      className="group cursor-pointer select-none whitespace-nowrap hover:text-foreground"
-      onClick={() => onSort(sortKey)}
+      aria-sort={isActive ? (direction === "asc" ? "ascending" : "descending") : "none"}
+      className="p-0 whitespace-nowrap"
     >
-      <span className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className="group inline-flex h-12 w-full items-center gap-1 px-4 text-left font-medium select-none hover:text-foreground"
+      >
         {label}
         {isActive ? (
           direction === "asc" ? (
-            <ArrowUp className="h-3.5 w-3.5" />
+            <ArrowUp className="h-3.5 w-3.5" aria-hidden />
           ) : (
-            <ArrowDown className="h-3.5 w-3.5" />
+            <ArrowDown className="h-3.5 w-3.5" aria-hidden />
           )
         ) : (
-          <ArrowUpDown className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" />
+          <ArrowUpDown className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" aria-hidden />
         )}
-      </span>
+      </button>
     </TableHead>
   );
 }
@@ -1056,9 +1061,15 @@ export default function CandidatesPage() {
           case "round":
             record[col.label] = formatRoundExport(row, r2CandidateIds, isZh);
             break;
-          case "decision":
-            record[col.label] = reviewOutcomeLabel(getReviewOutcome(row), isZh);
+          case "decision": {
+            const review = getReviewOutcome(row);
+            const label = reviewOutcomeLabel(review, isZh);
+            record[col.label] =
+              label && review && review !== "followup_sent"
+                ? `${isZh ? "第1轮" : "R1"} ${label}`
+                : "";
             break;
+          }
           case "followup": {
             const f = rowFollowup(row);
             record[col.label] = !f.relevant
@@ -1277,6 +1288,8 @@ export default function CandidatesPage() {
           return <span className="text-muted-foreground">-</span>;
         }
         const label = reviewOutcomeLabel(review, isZh);
+        // Same round prefix style as Status (R2 Ended / R1 · Completed).
+        const roundTag = isZh ? "第1轮" : "R1";
         return (
           <Badge
             variant="outline"
@@ -1287,7 +1300,7 @@ export default function CandidatesPage() {
               review === "put_aside" && "border-amber-600 text-amber-700",
             )}
           >
-            {label}
+            {roundTag} {label}
           </Badge>
         );
       }
@@ -1343,9 +1356,9 @@ export default function CandidatesPage() {
         </p>
       </div>
 
-      {/* Filters toolbar */}
-      <div className="flex items-center gap-3">
-        <div className="relative flex-1">
+      {/* Filters toolbar: search + status primary; time/round in Filters */}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative min-w-[200px] flex-1">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder={
@@ -1361,26 +1374,6 @@ export default function CandidatesPage() {
             className="pl-9"
           />
         </div>
-
-        <Select
-          value={timeRange}
-          onValueChange={(v) => {
-            setTimeRange(v);
-            setPage(0);
-          }}
-        >
-          <SelectTrigger className="w-[160px]">
-            <Calendar className="mr-2 h-4 w-4 text-muted-foreground" />
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {timeRangeOptions.map((opt) => (
-              <SelectItem key={opt.value} value={opt.value}>
-                {opt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
 
         <Select
           value={statusFilter}
@@ -1439,14 +1432,61 @@ export default function CandidatesPage() {
           </SelectContent>
         </Select>
 
-        <RoundFilterSegments
-          value={effectiveRoundFilter}
-          maxRound={maxRound}
-          onChange={(v) => {
-            setRoundFilter(v);
-            setPage(0);
-          }}
-        />
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button variant="outline" className="gap-2">
+              <ListFilter className="h-4 w-4" />
+              {isZh ? "筛选" : "Filters"}
+              {(timeRange !== "ALL" ? 1 : 0) +
+                (effectiveRoundFilter !== "ALL" ? 1 : 0) >
+                0 && (
+                <Badge variant="secondary" className="h-5 min-w-5 px-1.5">
+                  {(timeRange !== "ALL" ? 1 : 0) +
+                    (effectiveRoundFilter !== "ALL" ? 1 : 0)}
+                </Badge>
+              )}
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-72 space-y-3 p-3">
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-muted-foreground">
+                {isZh ? "时间" : "Time"}
+              </p>
+              <Select
+                value={timeRange}
+                onValueChange={(v) => {
+                  setTimeRange(v);
+                  setPage(0);
+                }}
+              >
+                <SelectTrigger className="w-full">
+                  <Calendar className="mr-2 h-4 w-4 text-muted-foreground" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {timeRangeOptions.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-muted-foreground">
+                {isZh ? "轮次" : "Round"}
+              </p>
+              <RoundFilterSegments
+                value={effectiveRoundFilter}
+                maxRound={maxRound}
+                onChange={(v) => {
+                  setRoundFilter(v);
+                  setPage(0);
+                }}
+              />
+            </div>
+          </PopoverContent>
+        </Popover>
 
         <Button
           variant="outline"
@@ -1512,21 +1552,25 @@ export default function CandidatesPage() {
                           }
                           onCheckedChange={toggleSelectAll}
                         />
-                        <span
-                          className="group inline-flex cursor-pointer items-center gap-1 select-none whitespace-nowrap hover:text-foreground"
+                        <button
+                          type="button"
+                          className="group inline-flex items-center gap-1 select-none whitespace-nowrap hover:text-foreground"
                           onClick={() => handleSort(frozenCol.sortKey)}
                         >
                           {columnLabel[frozenCol.key] ?? frozenCol.label}
                           {sortKey === frozenCol.sortKey ? (
                             sortDir === "asc" ? (
-                              <ArrowUp className="h-3.5 w-3.5" />
+                              <ArrowUp className="h-3.5 w-3.5" aria-hidden />
                             ) : (
-                              <ArrowDown className="h-3.5 w-3.5" />
+                              <ArrowDown className="h-3.5 w-3.5" aria-hidden />
                             )
                           ) : (
-                            <ArrowUpDown className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" />
+                            <ArrowUpDown
+                              className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40"
+                              aria-hidden
+                            />
                           )}
-                        </span>
+                        </button>
                       </div>
                     </TableHead>
 
@@ -1550,8 +1594,9 @@ export default function CandidatesPage() {
                             variant="ghost"
                             size="icon"
                             className="h-7 w-7"
+                            aria-label={isZh ? "列设置" : "Column settings"}
                           >
-                            <Settings className="h-4 w-4 text-muted-foreground" />
+                            <Settings className="h-4 w-4 text-muted-foreground" aria-hidden />
                           </Button>
                         </PopoverTrigger>
                         <PopoverContent align="end" className="w-48 p-1">
@@ -1682,13 +1727,14 @@ export default function CandidatesPage() {
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
+                              aria-label={isZh ? "编辑" : "Edit session details"}
                               title={isZh ? "编辑" : "Edit session details"}
                               onClick={() => {
                                 setDetailEdit(true);
                                 setDetailId(row.id);
                               }}
                             >
-                              <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                              <Pencil className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
                             </Button>
                           )}
                           {hasSession && (
@@ -1696,12 +1742,15 @@ export default function CandidatesPage() {
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
+                              aria-label={
+                                isZh ? "查看会话详情" : "View session details"
+                              }
                               title={
                                 isZh ? "查看会话详情" : "View session details"
                               }
                               onClick={() => handleRowClick(row)}
                             >
-                              <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
+                              <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
                             </Button>
                           )}
                         </TableCell>

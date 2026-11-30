@@ -300,7 +300,7 @@ export default function DashboardPage() {
                 Verified candidate assessments and evaluation scores
               </p>
             </div>
-            <Link href="/candidates">
+            <Link href="/sessions">
               <Button variant="ghost" size="sm" className="text-xs">
                 {t("common.viewAll")}{" "}
                 <Hugeicon icon={ArrowRight01Icon} className="ml-1 h-3.5 w-3.5" />

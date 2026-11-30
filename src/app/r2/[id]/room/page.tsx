@@ -9,6 +9,7 @@ import { PanelSidebar, ScorecardTab } from "@/components/round-two/room/panel-si
 import { RoomControls } from "@/components/round-two/room/controls";
 import { RoomShareLinks } from "@/components/round-two/room/share-links";
 import { VideoStage } from "@/components/round-two/room/stage";
+import { FillResizableSplit } from "@/components/ui/resizable-split";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -183,21 +184,21 @@ function PanelRoom({ id }: { id: string }) {
     { id },
     { staleTime: 30_000, refetchOnWindowFocus: false, refetchOnMount: false },
   );
-  // Poll slower; data-channel bumps are debounced so STT spam does not thrash React.
+  // Backup poll; LiveKit transcript/copilot bumps invalidate almost immediately.
   const live = trpc.roundTwo.live.useQuery(
     { id },
-    { refetchInterval: 12_000, refetchOnWindowFocus: false, staleTime: 4_000 },
+    { refetchInterval: 5_000, refetchOnWindowFocus: false, staleTime: 1_000 },
   );
   const remotes = useRemoteParticipants();
   const [confirmEnd, setConfirmEnd] = useState(false);
   const liveBumpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refreshLive = useCallback(() => {
-    if (liveBumpTimer.current) return;
+    if (liveBumpTimer.current) clearTimeout(liveBumpTimer.current);
     liveBumpTimer.current = setTimeout(() => {
       liveBumpTimer.current = null;
       void utils.roundTwo.live.invalidate({ id });
-    }, 2500);
+    }, 300);
   }, [id, utils.roundTwo.live]);
   useEffect(() => () => {
     if (liveBumpTimer.current) clearTimeout(liveBumpTimer.current);
@@ -260,82 +261,100 @@ function PanelRoom({ id }: { id: string }) {
   const st = boards.state;
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 bg-background lg:grid-cols-[minmax(0,1fr)_420px]">
-      <div className="relative flex min-h-0 min-w-0 flex-col gap-2 p-3">
-        <div className="flex shrink-0 flex-wrap items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="truncate font-semibold">{candidate?.name ?? "Candidate"}</div>
-            <div className="truncate text-xs text-muted-foreground">{round.title}</div>
-          </div>
-          <ElapsedBadge startedAt={live.data?.startedAt ?? round.startedAt} durationMin={round.durationMin} />
-          {!candidateP && <span className="rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">Candidate not joined yet</span>}
-          {canManage && (
-            <Button variant="destructive" size="sm" onClick={() => setConfirmEnd(true)}>
-              End for all
-            </Button>
-          )}
-        </div>
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <FillResizableSplit
+        className="min-h-0 flex-1"
+        storageKey={`r2-room-panel:${id}`}
+        defaultRightPct={34}
+        minRightPct={22}
+        maxRightPct={58}
+        left={
+          <div className="relative flex h-full min-h-0 min-w-0 flex-col gap-2 p-3">
+            <div className="flex shrink-0 flex-wrap items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-semibold">{candidate?.name ?? "Candidate"}</div>
+                <div className="truncate text-xs text-muted-foreground">{round.title}</div>
+              </div>
+              <ElapsedBadge startedAt={live.data?.startedAt ?? round.startedAt} durationMin={round.durationMin} />
+              {!candidateP && (
+                <span className="rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
+                  Candidate not joined yet
+                </span>
+              )}
+              {canManage && (
+                <Button variant="destructive" size="sm" onClick={() => setConfirmEnd(true)}>
+                  End for all
+                </Button>
+              )}
+            </div>
 
-        {canManage && <RoomShareLinks roundTwoId={id} />}
+            {canManage && <RoomShareLinks roundTwoId={id} />}
 
-        {inLobby && (
-          <div className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-primary/40 bg-primary/5 p-3 text-sm">
-            <span>
-              <strong>{candidateP.name || "The candidate"}</strong> is waiting in the lobby.
-            </span>
-            {canManage ? (
-              <Button size="sm" onClick={() => admit.mutate({ id })} disabled={admit.isLoading}>
-                <UserCheck className="mr-1.5 h-4 w-4" /> Admit
-              </Button>
-            ) : (
-              <span className="text-xs text-muted-foreground">The host will admit them.</span>
+            {inLobby && (
+              <div className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-primary/40 bg-primary/5 p-3 text-sm">
+                <span>
+                  <strong>{candidateP.name || "The candidate"}</strong> is waiting in the lobby.
+                </span>
+                {canManage ? (
+                  <Button size="sm" onClick={() => admit.mutate({ id })} disabled={admit.isLoading}>
+                    <UserCheck className="mr-1.5 h-4 w-4" /> Admit
+                  </Button>
+                ) : (
+                  <span className="text-xs text-muted-foreground">The host will admit them.</span>
+                )}
+              </div>
             )}
-          </div>
-        )}
 
-        <VideoStage className={st.coding || st.whiteboard ? "min-h-[160px] flex-[0.55]" : "min-h-[240px] flex-1"} />
-        <BoardSurfaces
-          state={st}
-          writer={false}
-          onClose={canControl ? () => endTask.mutate({ id }) : undefined}
-          remoteCoding={boards.remoteCoding}
-          remoteWhiteboard={boards.remoteWhiteboard}
-          className="min-h-[200px] flex-1"
-        />
-        {boards.history.length > 0 && (
-          <div className="flex shrink-0 items-start gap-2">
-            <TaskHistory items={boards.history} activeId={st.task?.id} className="max-h-20 min-w-0 flex-1 overflow-auto" />
-            <Button type="button" size="sm" variant="outline" onClick={() => setAnswersOpen(true)}>
-              View answers
-            </Button>
-          </div>
-        )}
-        <div className="flex shrink-0 flex-wrap items-center justify-center gap-2">
-          {canControl && (
-            <TaskToolbar
-              state={st}
-              busy={give.isLoading || endTask.isLoading}
-              onGive={(kind) => setTaskDialog(kind)}
-              onEnd={() => endTask.mutate({ id })}
-              onAskShare={candidateP && !inLobby ? () => askShare.mutate({ id }) : undefined}
+            <VideoStage
+              className={st.coding || st.whiteboard ? "min-h-[140px] flex-[0.5]" : "min-h-[200px] flex-1"}
             />
-          )}
-          <RoomControls guardScreenShare canScreenShare={canControl} onLeave={() => void room.disconnect()} />
-        </div>
-      </div>
-
-      <aside className="min-h-0 min-w-0 overflow-hidden border-t bg-card text-card-foreground lg:border-l lg:border-t-0">
-        <PanelSidebar
-          roundTwoId={id}
-          plan={round.questionPlan}
-          round1={round.round1Context}
-          myRole={myRole}
-          live={live.data}
-          myScorecard={myScorecard as Record<string, unknown> | null}
-          candidateId={candidate?.id}
-          candidateName={candidate?.name}
-        />
-      </aside>
+            <BoardSurfaces
+              state={st}
+              writer={false}
+              onClose={canControl ? () => endTask.mutate({ id }) : undefined}
+              remoteCoding={boards.remoteCoding}
+              remoteWhiteboard={boards.remoteWhiteboard}
+              className="min-h-[180px] flex-1"
+            />
+            {boards.history.length > 0 && (
+              <div className="flex shrink-0 items-start gap-2">
+                <TaskHistory
+                  items={boards.history}
+                  activeId={st.task?.id}
+                  className="max-h-20 min-w-0 flex-1 overflow-auto"
+                />
+                <Button type="button" size="sm" variant="outline" onClick={() => setAnswersOpen(true)}>
+                  View answers
+                </Button>
+              </div>
+            )}
+            <div className="flex shrink-0 flex-wrap items-center justify-center gap-2">
+              {canControl && (
+                <TaskToolbar
+                  state={st}
+                  busy={give.isLoading || endTask.isLoading}
+                  onGive={(kind) => setTaskDialog(kind)}
+                  onEnd={() => endTask.mutate({ id })}
+                  onAskShare={candidateP && !inLobby ? () => askShare.mutate({ id }) : undefined}
+                />
+              )}
+              <RoomControls guardScreenShare canScreenShare={canControl} onLeave={() => void room.disconnect()} />
+            </div>
+          </div>
+        }
+        right={
+          <PanelSidebar
+            roundTwoId={id}
+            plan={round.questionPlan}
+            round1={round.round1Context}
+            myRole={myRole}
+            live={live.data}
+            myScorecard={myScorecard as Record<string, unknown> | null}
+            candidateId={candidate?.id}
+            candidateName={candidate?.name}
+          />
+        }
+      />
 
       <AlertDialog open={confirmEnd} onOpenChange={setConfirmEnd}>
         <AlertDialogContent>

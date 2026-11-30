@@ -10,7 +10,14 @@ import { cn } from "@/lib/utils";
 import { Eye, History, Link2, ListOrdered, Lock, Loader2, Settings, Share2, Users } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
-import { useMemo, useState } from "react";
+import {
+  browserSessionStore,
+  readSessionFromSearch,
+  recallSession,
+  rememberSession,
+  sessionsTabHref,
+} from "@/lib/session-tab-memory";
+import { useEffect, useMemo, useState } from "react";
 import { EditInterviewProvider } from "./edit-context";
 
 const tabs = [
@@ -49,6 +56,17 @@ export default function EditInterviewLayout({
     if (pathname.endsWith("/history")) return "history";
     return "content";
   }, [pathname]);
+
+  // Sessions tab returns to the report that was open (per interview), not the list.
+  const [sessionsHref, setSessionsHref] = useState(`${basePath}/sessions`);
+  useEffect(() => {
+    setSessionsHref(sessionsTabHref(basePath, recallSession(browserSessionStore(), id)));
+  }, [basePath, id, pathname]);
+  const rememberOpenSession = () => {
+    // Leaving the Sessions tab: keep the open report and its round (?round= is set without navigation).
+    if (activeTab !== "sessions") return;
+    rememberSession(browserSessionStore(), id, readSessionFromSearch(window.location.search));
+  };
 
   const publishMutation = trpc.interview.publish.useMutation();
 
@@ -185,7 +203,13 @@ export default function EditInterviewLayout({
             return (
               <Link
                 key={tab.value}
-                href={`${basePath}${tab.href}`}
+                href={tab.value === "sessions" ? sessionsHref : `${basePath}${tab.href}`}
+                onClick={(e) => {
+                  // Already on Sessions: stay on whatever is open (report or list).
+                  if (tab.value === "sessions") {
+                    if (isActive) e.preventDefault();
+                  } else rememberOpenSession();
+                }}
                 prefetch={true}
                 role="tab"
                 aria-selected={isActive}

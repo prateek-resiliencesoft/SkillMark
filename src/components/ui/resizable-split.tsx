@@ -203,3 +203,159 @@ export function ResizableSplit({
     </div>
   );
 }
+
+/**
+ * Full-viewport left/right split (e.g. Round 2 interviewer room).
+ * Drag the divider (←/→, Home/End, double-click reset). Width remembered via `storageKey`.
+ * Below `lg`, stacks vertically with no drag.
+ */
+export function FillResizableSplit({
+  left,
+  right,
+  defaultRightPct = 34,
+  minRightPct = 22,
+  maxRightPct = 58,
+  storageKey,
+  className,
+}: {
+  left: ReactNode;
+  right: ReactNode;
+  defaultRightPct?: number;
+  minRightPct?: number;
+  maxRightPct?: number;
+  storageKey?: string;
+  className?: string;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [pct, setPct] = useState(defaultRightPct);
+  const [dragging, setDragging] = useState(false);
+  const [wide, setWide] = useState(false);
+  const pctRef = useRef(pct);
+  pctRef.current = pct;
+
+  useEffect(() => {
+    const mql = window.matchMedia("(min-width: 1024px)");
+    setWide(mql.matches);
+    const onChange = (e: MediaQueryListEvent) => setWide(e.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!storageKey) return;
+    try {
+      const saved = Number(window.localStorage.getItem(storageKey));
+      if (Number.isFinite(saved) && saved > 0) setPct(clamp(saved, minRightPct, maxRightPct));
+    } catch {
+      /* storage unavailable */
+    }
+  }, [storageKey, minRightPct, maxRightPct]);
+
+  const persist = useCallback(
+    (value: number) => {
+      if (!storageKey) return;
+      try {
+        window.localStorage.setItem(storageKey, String(Math.round(value * 10) / 10));
+      } catch {
+        /* storage unavailable */
+      }
+    },
+    [storageKey],
+  );
+
+  const updateFromPointer = (clientX: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    setPct(clamp(((rect.right - clientX) / rect.width) * 100, minRightPct, maxRightPct));
+  };
+
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragging(true);
+  };
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (dragging) updateFromPointer(e.clientX);
+  };
+  const endDrag = (e: PointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    setDragging(false);
+    persist(pctRef.current);
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    let next: number | null = null;
+    const step = e.shiftKey ? 5 : 2;
+    if (e.key === "ArrowLeft") next = pct + step;
+    else if (e.key === "ArrowRight") next = pct - step;
+    else if (e.key === "Home") next = maxRightPct;
+    else if (e.key === "End") next = minRightPct;
+    else if (e.key === "Enter") next = defaultRightPct;
+    if (next === null) return;
+    e.preventDefault();
+    const v = clamp(next, minRightPct, maxRightPct);
+    setPct(v);
+    persist(v);
+  };
+
+  if (!wide) {
+    return (
+      <div ref={containerRef} className={cn("flex h-full min-h-0 flex-col", className)}>
+        <div className="min-h-0 min-w-0 flex-[1.2] overflow-hidden">{left}</div>
+        <div className="min-h-0 min-w-0 flex-1 overflow-hidden border-t">{right}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      className={cn("flex h-full min-h-0", dragging && "select-none", className)}
+    >
+      <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{left}</div>
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize panel"
+        aria-valuemin={minRightPct}
+        aria-valuemax={maxRightPct}
+        aria-valuenow={Math.round(pct)}
+        tabIndex={0}
+        title="Drag to resize · double-click to reset"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onKeyDown={onKeyDown}
+        onDoubleClick={() => {
+          setPct(defaultRightPct);
+          persist(defaultRightPct);
+        }}
+        className="group relative z-10 w-3 shrink-0 cursor-col-resize touch-none self-stretch outline-none"
+      >
+        <div
+          className={cn(
+            "absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border transition-colors",
+            "group-hover:bg-primary/50 group-focus-visible:bg-primary",
+            dragging && "bg-primary",
+          )}
+        />
+        <div
+          className={cn(
+            "absolute left-1/2 top-1/2 h-12 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-border transition-colors",
+            "group-hover:bg-primary/60 group-focus-visible:bg-primary",
+            dragging && "bg-primary",
+          )}
+        />
+      </div>
+      <aside
+        className="flex min-h-0 shrink-0 flex-col overflow-hidden border-l bg-card text-card-foreground"
+        style={{ width: `${pct}%`, minWidth: 280 }}
+      >
+        {right}
+      </aside>
+      {dragging && <div className="fixed inset-0 z-50 cursor-col-resize" />}
+    </div>
+  );
+}

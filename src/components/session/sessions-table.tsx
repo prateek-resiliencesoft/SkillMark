@@ -57,6 +57,7 @@ import {
   Delete02Icon,
   Cancel01Icon,
   Download01Icon,
+  FilterIcon,
 } from "@/components/ui/hugeicon";
 import { exportToXlsx } from "@/lib/export-xlsx";
 import { cleanInterviewTitle } from "@/lib/documents/candidate-name";
@@ -228,21 +229,29 @@ function SortableHead({
   const isActive = activeKey === sortKey;
   return (
     <TableHead
-      className="group cursor-pointer select-none whitespace-nowrap hover:text-foreground"
-      onClick={() => onSort(sortKey)}
+      aria-sort={isActive ? (direction === "asc" ? "ascending" : "descending") : "none"}
+      className="p-0 whitespace-nowrap"
     >
-      <span className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className="group inline-flex h-12 w-full items-center gap-1 px-4 text-left font-medium select-none hover:text-foreground"
+      >
         {label}
         {isActive ? (
           direction === "asc" ? (
-            <Hugeicon icon={ArrowUp01Icon} className="h-3.5 w-3.5" />
+            <Hugeicon icon={ArrowUp01Icon} className="h-3.5 w-3.5" aria-hidden />
           ) : (
-            <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5" />
+            <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5" aria-hidden />
           )
         ) : (
-          <Hugeicon icon={ArrowUpDownIcon} className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" />
+          <Hugeicon
+            icon={ArrowUpDownIcon}
+            className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40"
+            aria-hidden
+          />
         )}
-      </span>
+      </button>
     </TableHead>
   );
 }
@@ -654,10 +663,10 @@ export function SessionsTable({
 
   return (
     <>
-      {/* Filters row */}
-      <div className="flex flex-wrap items-center gap-2 sm:gap-3 lg:flex-nowrap">
-        <div className="relative flex-1">
-          <Hugeicon icon={Search01Icon} className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+      {/* Filters row: search + status primary; time in Filters */}
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+        <div className="relative min-w-[180px] flex-1">
+          <Hugeicon icon={Search01Icon} className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <Input
             placeholder={searchPlaceholder}
             value={searchQuery}
@@ -670,26 +679,6 @@ export function SessionsTable({
         </div>
 
         <Select
-          value={timeRange}
-          onValueChange={(v) => {
-            setTimeRange(v);
-            setPage(0);
-          }}
-        >
-          <SelectTrigger className="w-[160px]">
-            <Hugeicon icon={Calendar01Icon} className="mr-2 h-4 w-4 text-muted-foreground" />
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {TIME_RANGE_OPTIONS.map((opt) => (
-              <SelectItem key={opt.value} value={opt.value}>
-                {opt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <Select
           value={statusFilter}
           onValueChange={(v) => {
             setStatusFilter(v);
@@ -697,7 +686,7 @@ export function SessionsTable({
           }}
         >
           <SelectTrigger className="w-[150px]">
-            <Hugeicon icon={CircleDotIcon} className="mr-2 h-4 w-4 text-muted-foreground" />
+            <Hugeicon icon={CircleDotIcon} className="mr-2 h-4 w-4 text-muted-foreground" aria-hidden />
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -707,8 +696,44 @@ export function SessionsTable({
           </SelectContent>
         </Select>
 
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button variant="outline" className="gap-2">
+              <Hugeicon icon={FilterIcon} className="h-4 w-4" aria-hidden />
+              Filters
+              {timeRange !== "ALL" ? (
+                <Badge variant="secondary" className="h-5 min-w-5 px-1.5">
+                  1
+                </Badge>
+              ) : null}
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-64 space-y-1.5 p-3">
+            <p className="text-xs font-medium text-muted-foreground">Time</p>
+            <Select
+              value={timeRange}
+              onValueChange={(v) => {
+                setTimeRange(v);
+                setPage(0);
+              }}
+            >
+              <SelectTrigger className="w-full">
+                <Hugeicon icon={Calendar01Icon} className="mr-2 h-4 w-4 text-muted-foreground" aria-hidden />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {TIME_RANGE_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </PopoverContent>
+        </Popover>
+
         <Button variant="outline" onClick={handleExport} disabled={processedSessions.length === 0}>
-          <Hugeicon icon={Download01Icon} className="mr-2 h-4 w-4" />
+          <Hugeicon icon={Download01Icon} className="mr-2 h-4 w-4" aria-hidden />
           Export
         </Button>
 
@@ -775,21 +800,26 @@ export function SessionsTable({
                           }
                           onCheckedChange={toggleSelectAll}
                         />
-                        <span
-                          className="group inline-flex cursor-pointer items-center gap-1 select-none whitespace-nowrap hover:text-foreground"
+                        <button
+                          type="button"
+                          className="group inline-flex items-center gap-1 select-none whitespace-nowrap hover:text-foreground"
                           onClick={() => handleSort(frozenSortKey)}
                         >
                           {frozenLabel}
                           {sortKey === frozenSortKey ? (
                             sortDir === "asc" ? (
-                              <Hugeicon icon={ArrowUp01Icon} className="h-3.5 w-3.5" />
+                              <Hugeicon icon={ArrowUp01Icon} className="h-3.5 w-3.5" aria-hidden />
                             ) : (
-                              <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5" />
+                              <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5" aria-hidden />
                             )
                           ) : (
-                            <Hugeicon icon={ArrowUpDownIcon} className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" />
+                            <Hugeicon
+                              icon={ArrowUpDownIcon}
+                              className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40"
+                              aria-hidden
+                            />
                           )}
-                        </span>
+                        </button>
                       </div>
                     </TableHead>
 
@@ -813,8 +843,9 @@ export function SessionsTable({
                             variant="ghost"
                             size="icon"
                             className="h-7 w-7"
+                            aria-label="Column settings"
                           >
-                            <Hugeicon icon={Settings01Icon} className="h-4 w-4 text-muted-foreground" />
+                            <Hugeicon icon={Settings01Icon} className="h-4 w-4 text-muted-foreground" aria-hidden />
                           </Button>
                         </PopoverTrigger>
                         <PopoverContent align="end" className="w-48 p-1">
@@ -934,10 +965,11 @@ export function SessionsTable({
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
+                              aria-label="View session details"
                               title="View session details"
                               onClick={() => onSessionClick(session)}
                             >
-                              <Hugeicon icon={ExternalLinkIcon} className="h-3.5 w-3.5 text-muted-foreground" />
+                              <Hugeicon icon={ExternalLinkIcon} className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
                             </Button>
                           )}
                           <Button

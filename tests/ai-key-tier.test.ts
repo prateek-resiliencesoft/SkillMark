@@ -5,6 +5,7 @@ process.env.AUTH_SECRET ||= "x".repeat(40);
 
 import {
   applyKeyOrderPatch,
+  freeOnlyProvidersFromRaw,
   maskAiProviders,
   mergeAiProvidersPatch,
   normalizeKeyTiers,
@@ -47,5 +48,21 @@ describe("keyTiers persistence", () => {
     assert.equal(masked.openai.keyCount, 2);
     assert.deepEqual(masked.openai.keyTiers, ["paid", "free"]);
     assert.equal(masked.openai.apiKeyHints.length, 2);
+  });
+
+  it("freeOnlyProvidersFromRaw follows Free/Paid badges across providers", () => {
+    let raw = applyKeyOrderPatch({}, "groq", [
+      { value: "g1", tier: "free" },
+      { value: "g2", tier: "free" },
+    ]);
+    raw = applyKeyOrderPatch(raw, "gemini", [{ value: "ge1", tier: "free" }]);
+    raw = applyKeyOrderPatch(raw, "openai", [
+      { value: "o1", tier: "paid" },
+      { value: "o2", tier: "free" },
+    ]);
+    const freeOnly = freeOnlyProvidersFromRaw(raw);
+    assert.ok(freeOnly.has("groq"));
+    assert.ok(freeOnly.has("gemini"));
+    assert.equal(freeOnly.has("openai"), false); // mixed → not free-only
   });
 });
