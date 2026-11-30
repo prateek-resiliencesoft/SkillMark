@@ -52,12 +52,19 @@ function OrgSwitcher() {
     }
   };
 
+  const switchLabel = t("header.switchOrganization", { name: currentOrg.name });
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button className="flex items-center gap-1 rounded-md px-1.5 py-1 text-sm transition-colors hover:bg-muted outline-none">
+        <button
+          type="button"
+          aria-label={switchLabel}
+          title={currentOrg.name}
+          className="flex items-center gap-1 rounded-md px-1.5 py-1 text-sm transition-colors hover:bg-muted outline-none"
+        >
           <span className="truncate max-w-[72px] sm:max-w-[120px] lg:max-w-[160px]">{currentOrg.name}</span>
-          <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-56">
@@ -68,25 +75,23 @@ function OrgSwitcher() {
           <DropdownMenuItem
             key={org.id}
             onClick={() => handleSwitch(org.id)}
-            className="flex items-center justify-between"
+            className="min-w-0"
           >
-            <span className="truncate">{org.name}</span>
-            <Link
-              href="/org/settings"
-              onClick={(e) => {
-                e.stopPropagation();
-                setCurrentOrg(org.id);
-              }}
-              className="rounded-md p-1 -mr-1 text-muted-foreground hover:text-foreground hover:bg-muted"
-            >
-              <Hugeicon icon={Settings01Icon} className="h-4 w-4 shrink-0" />
-            </Link>
+            <span className="truncate" title={org.name}>
+              {org.name}
+            </span>
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
+          <Link href="/org/settings" className="flex items-center gap-2">
+            <Hugeicon icon={Settings01Icon} className="h-4 w-4 shrink-0" aria-hidden />
+            <span className="truncate">{t("header.openOrgSettings", { name: currentOrg.name })}</span>
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
           <Link href="/org/new?create=1" className="flex items-center gap-2">
-            <Hugeicon icon={PlusSignIcon} className="h-4 w-4" />
+            <Hugeicon icon={PlusSignIcon} className="h-4 w-4" aria-hidden />
             {t("header.newOrganization")}
           </Link>
         </DropdownMenuItem>
@@ -110,16 +115,25 @@ function ProjectSwitcher() {
     }
   };
 
+  const switchLabel = t("header.switchProject", { name: currentProject.name });
+
   return (
     <>
-      <span className="mx-1 text-muted-foreground/50 text-sm">/</span>
+      <span className="mx-1 text-muted-foreground/50 text-sm" aria-hidden>
+        /
+      </span>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button className="flex items-center gap-1 rounded-md px-1.5 py-1 text-sm transition-colors hover:bg-muted outline-none">
+          <button
+            type="button"
+            aria-label={switchLabel}
+            title={currentProject.name}
+            className="flex items-center gap-1 rounded-md px-1.5 py-1 text-sm transition-colors hover:bg-muted outline-none"
+          >
             <span className="truncate max-w-[72px] sm:max-w-[120px] lg:max-w-[160px]">
               {currentProject.name}
             </span>
-            <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-56">
@@ -130,25 +144,25 @@ function ProjectSwitcher() {
             <DropdownMenuItem
               key={project.id}
               onClick={() => handleSwitch(project.id)}
-              className="flex items-center justify-between"
+              className="min-w-0"
             >
-              <span className="truncate">{project.name}</span>
-              <Link
-                href="/settings"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setCurrentProject(project.id);
-                }}
-                className="rounded-md p-1 -mr-1 text-muted-foreground hover:text-foreground hover:bg-muted"
-              >
-                <Hugeicon icon={Settings01Icon} className="h-4 w-4 shrink-0" />
-              </Link>
+              <span className="truncate" title={project.name}>
+                {project.name}
+              </span>
             </DropdownMenuItem>
           ))}
           <DropdownMenuSeparator />
           <DropdownMenuItem asChild>
-            <Link href="/organizations" className="flex items-center gap-2">
-              <Hugeicon icon={PlusSignIcon} className="h-4 w-4" />
+            <Link href="/settings" className="flex items-center gap-2">
+              <Hugeicon icon={Settings01Icon} className="h-4 w-4 shrink-0" aria-hidden />
+              <span className="truncate">
+                {t("header.openProjectSettings", { name: currentProject.name })}
+              </span>
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <Link href="/projects/new" className="flex items-center gap-2">
+              <Hugeicon icon={PlusSignIcon} className="h-4 w-4" aria-hidden />
               {t("header.newProject")}
             </Link>
           </DropdownMenuItem>
@@ -349,11 +363,12 @@ function TourHeaderButton() {
         data-tour-trigger
         onClick={handleIconClick}
         className="relative h-8 w-8 text-muted-foreground hover:text-foreground"
+        aria-label={t("header.guidedTour")}
         title={t("header.guidedTour")}
       >
-        <Hugeicon icon={Compass01Icon} className="h-4 w-4" />
+        <Hugeicon icon={Compass01Icon} className="h-4 w-4" aria-hidden />
         {showDot && (
-          <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-destructive" />
+          <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-destructive" aria-hidden />
         )}
       </Button>
       <TourChecklist open={checklistOpen} onClose={handleClose} />

@@ -228,21 +228,29 @@ function SortableHead({
   const isActive = activeKey === sortKey;
   return (
     <TableHead
-      className="group cursor-pointer select-none whitespace-nowrap hover:text-foreground"
-      onClick={() => onSort(sortKey)}
+      aria-sort={isActive ? (direction === "asc" ? "ascending" : "descending") : "none"}
+      className="p-0 whitespace-nowrap"
     >
-      <span className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className="group inline-flex h-12 w-full items-center gap-1 px-4 text-left font-medium select-none hover:text-foreground"
+      >
         {label}
         {isActive ? (
           direction === "asc" ? (
-            <Hugeicon icon={ArrowUp01Icon} className="h-3.5 w-3.5" />
+            <Hugeicon icon={ArrowUp01Icon} className="h-3.5 w-3.5" aria-hidden />
           ) : (
-            <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5" />
+            <Hugeicon icon={ArrowDown01Icon} className="h-3.5 w-3.5" aria-hidden />
           )
         ) : (
-          <Hugeicon icon={ArrowUpDownIcon} className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40" />
+          <Hugeicon
+            icon={ArrowUpDownIcon}
+            className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-40"
+            aria-hidden
+          />
         )}
-      </span>
+      </button>
     </TableHead>
   );
 }

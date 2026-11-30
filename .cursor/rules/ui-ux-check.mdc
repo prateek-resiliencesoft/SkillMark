@@ -1,0 +1,16 @@
+---
+description: UI/UX reviews use jakubkrehel Interfaces skills (better-interface + better-*). Apply when asked to review UI, UX, screens, navigation, or visual design.
+alwaysApply: false
+---
+
+# UI / UX check
+
+When the user asks for a UI/UX review, interface audit, design critique, or "check the UI":
+
+1. Read and follow `.agents/skills/better-interface/SKILL.md` (also linked from `.cursor/skills/better-interface`).
+2. Load every domain skill it names, in order: accessibility → layout → writing → typography → colors → ui → motion.
+3. Report in the format from `better-interface/review-format.md` (scope/coverage table, ranked findings, verification, verdict).
+4. Prefer evidence (`path:line`) over taste. Cap at 15 findings; list every HIGH trigger.
+5. Do not edit source unless the user also asks to implement fixes.
+
+For **diff/PR-only** interface regressions, use `interface-review` instead (user-invoked change review).

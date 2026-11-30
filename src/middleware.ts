@@ -5,6 +5,7 @@ import { safeNextPath } from "@/lib/safe-next";
 const PROTECTED = [
   "/dashboard",
   "/interviews",
+  "/sessions",
   "/candidates",
   "/questions",
   "/projects",

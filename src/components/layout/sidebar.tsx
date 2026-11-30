@@ -140,6 +140,8 @@ function SidebarLink({
       href={href}
       prefetch={true}
       onClick={onClick}
+      aria-label={label}
+      title={collapsed ? label : undefined}
       onMouseEnter={() => {
         try {
           router.prefetch(href);
@@ -155,6 +157,7 @@ function SidebarLink({
         active
           ? "text-primary dark:text-white font-semibold"
           : "text-muted-foreground hover:text-foreground hover:bg-muted/40",
+        collapsed && "justify-center px-0",
       )}
     >
       {active && (
@@ -206,7 +209,7 @@ export function Sidebar({
     { name: t("sidebar.dashboard"), href: "/dashboard", icon: createHugeicon(LayoutDashboardIcon) },
     { name: t("sidebar.interviews"), href: "/interviews", icon: createHugeicon(MessageSquareIcon) },
     { name: t("sidebar.batches"), href: "/batches", icon: createHugeicon(Files01Icon) },
-    { name: t("sidebar.sessions"), href: "/candidates", icon: createHugeicon(PlayCircleIcon) },
+    { name: t("sidebar.sessions"), href: "/sessions", icon: createHugeicon(PlayCircleIcon) },
     { name: "Round 2", href: "/round-two", icon: createHugeicon(CameraVideoIcon) },
     { name: t("sidebar.questions"), href: "/questions", icon: createHugeicon(HelpCircleIcon) },
   ];
@@ -222,7 +225,7 @@ export function Sidebar({
       "/dashboard",
       "/interviews",
       "/batches",
-      "/candidates",
+      "/sessions",
       "/round-two",
       "/questions",
       "/settings",
@@ -303,20 +306,29 @@ export function Sidebar({
                   collapsed ? "justify-center" : "justify-start gap-2",
                 )}
               >
-                <Link href="/admin" onClick={() => setNavigatingTo("/admin")}>
-                  <Hugeicon icon={GaugeIcon} className="h-4 w-4 shrink-0" />
+                <Link
+                  href="/admin"
+                  onClick={() => setNavigatingTo("/admin")}
+                  aria-label={t("sidebar.enterControlCenter")}
+                  title={collapsed ? t("sidebar.enterControlCenter") : undefined}
+                >
+                  <Hugeicon icon={GaugeIcon} className="h-4 w-4 shrink-0" aria-hidden />
                   {!collapsed ? t("sidebar.enterControlCenter") : null}
                 </Link>
               </Button>
             ) : null}
             <button
+              type="button"
               onClick={() => setSupportOpen(true)}
+              aria-label={t("sidebar.support")}
+              title={collapsed ? t("sidebar.support") : undefined}
               className={cn(
                 "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
                 "text-muted-foreground hover:bg-muted hover:text-foreground",
+                collapsed && "justify-center px-0",
               )}
             >
-              <Hugeicon icon={CustomerService01Icon} className="h-4 w-4 shrink-0" />
+              <Hugeicon icon={CustomerService01Icon} className="h-4 w-4 shrink-0" aria-hidden />
               {!collapsed && t("sidebar.support")}
             </button>
             <SidebarLink
@@ -348,6 +360,8 @@ export function Sidebar({
               )}
               size={collapsed ? "icon" : "default"}
               disabled={creatingInterview}
+              aria-label={t("sidebar.newInterview")}
+              title={collapsed ? t("sidebar.newInterview") : undefined}
               onClick={() => {
                 if (pathname === "/interviews/new") return;
                 setCreatingInterview(true);
@@ -416,8 +430,13 @@ export function Sidebar({
                   collapsed ? "justify-center" : "justify-start gap-2",
                 )}
               >
-                <Link href="/admin" onClick={() => setNavigatingTo("/admin")}>
-                  <Hugeicon icon={GaugeIcon} className="h-4 w-4 shrink-0" />
+                <Link
+                  href="/admin"
+                  onClick={() => setNavigatingTo("/admin")}
+                  aria-label={t("sidebar.enterControlCenter")}
+                  title={collapsed ? t("sidebar.enterControlCenter") : undefined}
+                >
+                  <Hugeicon icon={GaugeIcon} className="h-4 w-4 shrink-0" aria-hidden />
                   {!collapsed ? t("sidebar.enterControlCenter") : null}
                 </Link>
               </Button>
@@ -431,13 +450,17 @@ export function Sidebar({
               onClick={() => setNavigatingTo("/settings")}
             />
             <button
+              type="button"
               onClick={() => setSupportOpen(true)}
+              aria-label={t("sidebar.support")}
+              title={collapsed ? t("sidebar.support") : undefined}
               className={cn(
                 "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
                 "text-muted-foreground hover:bg-muted hover:text-foreground",
+                collapsed && "justify-center px-0",
               )}
             >
-              <Hugeicon icon={CustomerService01Icon} className="h-4 w-4 shrink-0" />
+              <Hugeicon icon={CustomerService01Icon} className="h-4 w-4 shrink-0" aria-hidden />
               {!collapsed && t("sidebar.support")}
             </button>
             <SidebarLink
@@ -478,6 +501,9 @@ export function Sidebar({
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
+              type="button"
+              aria-label={displayName}
+              title={collapsed ? displayName : undefined}
               className={cn(
                 "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted outline-none",
                 collapsed && "justify-center px-0",
