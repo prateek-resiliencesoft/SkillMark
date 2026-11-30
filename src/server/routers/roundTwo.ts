@@ -441,23 +441,30 @@ export const roundTwoRouter = router({
       }
       const { data: rounds } = await ctx.supabase
         .from("round_two_interviews")
-        .select('id, "candidateId", status, "reportStatus", "scheduledAt", "createdAt"')
+        .select('id, "candidateId", status, "reportStatus", "scheduledAt", "durationMin", "createdAt"')
         .eq("projectId", input.projectId)
         .order("createdAt", { ascending: false })
         .limit(1000);
       /** Latest R2 per candidate (rows already newest-first). */
       const r2ByCandidateId: Record<
         string,
-        { id: string; status: string; reportStatus: string; scheduledAt: string | null }
+        { id: string; status: string; reportStatus: string; scheduledAt: string | null; durationMin: number | null; attempts: number }
       > = {};
       for (const r of rounds ?? []) {
         const cid = r.candidateId as string;
-        if (!cid || r2ByCandidateId[cid]) continue;
+        if (!cid) continue;
+        if (r2ByCandidateId[cid]) {
+          // Older attempt (rescheduled): count it, keep showing the newest.
+          r2ByCandidateId[cid].attempts += 1;
+          continue;
+        }
         r2ByCandidateId[cid] = {
           id: r.id as string,
           status: r.status as string,
           reportStatus: (r.reportStatus as string | null) ?? "none",
           scheduledAt: (r.scheduledAt as string | null) ?? null,
+          durationMin: (r.durationMin as number | null) ?? null,
+          attempts: 1,
         };
       }
       const r2CandidateIds = Object.keys(r2ByCandidateId);

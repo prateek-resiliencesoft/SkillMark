@@ -48,15 +48,22 @@ import { useToast } from "@/hooks/use-toast";
 import { summarizeDelivery } from "@/lib/messaging/delivery-toast";
 import { exportToXlsx } from "@/lib/export-xlsx";
 import { isLinkExpired, needsFreshInviteLink } from "@/lib/session-link";
-import { QuitEarlyBadge } from "@/components/candidates/quit-early-badge";
-import { ExpiredBadge, ExtendExpiryDialog } from "@/components/candidates/extend-expiry-dialog";
-import { decisionStatusLabel } from "@/lib/candidate-decision";
+import { ExtendExpiryDialog } from "@/components/candidates/extend-expiry-dialog";
 import { LeftFollowupAction } from "@/components/candidates/left-followup-action";
-import { formatSessionStatusLabel, NEVER_REACHED_FIRST_QUESTION, neverReachedFirstQuestion } from "@/lib/preflight";
-import { cn } from "@/lib/utils";
 import { getSessionOverallScore } from "@/lib/session-score";
 import { ScoreWithBreakdown } from "@/components/session/score-with-breakdown";
 import { trpc } from "@/lib/trpc/client";
+import Link from "next/link";
+import { StatusLegend, StatusPill } from "@/components/interview/session-status-pill";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  decisionDisplay,
+  rescheduledDisplay,
+  round1Display,
+  round2Display,
+  round2ReportDisplay,
+  type Round2Meta,
+} from "@/lib/session-status-display";
 import {
     ArrowDown,
     ArrowUp,
@@ -125,6 +132,8 @@ type CandidateRow = {
   decisionStatus: string | null;
   session: any;
   createdAt: string;
+  /** Latest Round 2 attempt (projectRoundMeta), null when none. */
+  round2?: (Round2Meta & { id: string }) | null;
   hasResume?: boolean;
 };
 
@@ -156,6 +165,8 @@ type SortKey =
   | "finished"
   | "source"
   | "status"
+  | "decision"
+  | "round2"
   | "created";
 
 type SortDir = "asc" | "desc";
@@ -181,6 +192,10 @@ const COLUMNS: ColumnDef[] = [
     alwaysVisible: true,
   },
   { key: "email", label: "Email", sortKey: "email", defaultVisible: true },
+  // Pipeline status, kept next to the candidate so it stays visible on narrow screens.
+  { key: "status", label: "Round 1", sortKey: "status", defaultVisible: true },
+  { key: "decision", label: "Decision", sortKey: "decision", defaultVisible: true },
+  { key: "round2", label: "Round 2", sortKey: "round2", defaultVisible: true },
   { key: "phone", label: "Phone", sortKey: "phone", defaultVisible: false },
   { key: "gender", label: "Gender", sortKey: "gender", defaultVisible: false },
   {
@@ -236,7 +251,6 @@ const COLUMNS: ColumnDef[] = [
     defaultVisible: true,
   },
   { key: "source", label: "Source", sortKey: "source", defaultVisible: true },
-  { key: "status", label: "Status", sortKey: "status", defaultVisible: true },
 ];
 
 const DEFAULT_VISIBLE = new Set(
@@ -281,28 +295,6 @@ function getSessionStatus(row: UnifiedRow): string {
   const session = row.session;
   if (!session) return "Not Started";
   return session.status;
-}
-
-function getSessionBadgeVariant(
-  status: string,
-): "default" | "secondary" | "destructive" | "outline" {
-  switch (status) {
-    case "COMPLETED":
-    case "Completed":
-      return "default";
-    case "IN_PROGRESS":
-    case "In Progress":
-    case "Opened link":
-    case "Setting up":
-      return "outline";
-    case "ABANDONED":
-    case "Abandoned":
-    case "DISQUALIFIED":
-    case "Disqualified":
-      return "destructive";
-    default:
-      return "secondary";
-  }
 }
 
 function formatDuration(seconds: number | null | undefined): string {
@@ -401,8 +393,41 @@ function getSortValue(row: UnifiedRow, key: SortKey): string | number {
       return getSourceLabel(row);
     case "status":
       return getSessionStatus(row);
+    case "decision":
+      return row.type === "candidate" ? (decisionDisplay(row.decisionStatus, isRound1Finished(row))?.label ?? "") : "";
+    case "round2":
+      return row.type === "candidate" ? (row.round2?.status ?? "") : "";
   }
 }
+
+/** Round 1 is over and its result can be reviewed. */
+function isRound1Finished(row: UnifiedRow): boolean {
+  const s = getSessionStatus(row);
+  return s === "COMPLETED" || s === "DISQUALIFIED";
+}
+
+function round1For(row: UnifiedRow) {
+  return round1Display(row.session, {
+    linkExpired: row.type === "candidate" && isLinkExpired({ session: row.session, expiresAt: row.expiresAt }),
+  });
+}
+
+function decisionFor(row: UnifiedRow) {
+  return row.type === "candidate" ? decisionDisplay(row.decisionStatus, isRound1Finished(row)) : null;
+}
+
+function round2For(row: UnifiedRow) {
+  if (row.type !== "candidate") return null;
+  return round2Display(row.round2, row.decisionStatus === "approved");
+}
+
+const DECISION_FILTERS = [
+  { value: "ALL", label: "All decisions" },
+  { value: "NEEDS_REVIEW", label: "Needs review" },
+  { value: "approved", label: "Approved" },
+  { value: "rejected", label: "Rejected" },
+  { value: "followup_sent", label: "Follow-up sent" },
+] as const;
 
 /* ------------------------------------------------------------------ */
 /*  Sortable Header                                                    */
@@ -449,6 +474,7 @@ function SortableHead({
 
 export function CandidateManager({
   interviewId,
+  interview,
   onViewSession,
 }: CandidateManagerProps) {
   const { toast } = useToast();
@@ -457,6 +483,7 @@ export function CandidateManager({
   // ── State ──
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [decisionFilter, setDecisionFilter] = useState("ALL");
   const [timeRange, setTimeRange] = useState("ALL");
   const [sortKey, setSortKey] = useState<SortKey | null>("created");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
@@ -565,6 +592,12 @@ export function CandidateManager({
     { refetchInterval: (data) => livePollInterval(data) },
   );
   const insights = trpc.analysis.getInterviewInsights.useQuery({ interviewId });
+  // Latest Round 2 per candidate, for the Round 2 column (same query the candidates page uses).
+  const projectId = (interview as { projectId?: string } | null)?.projectId ?? "";
+  const roundMeta = trpc.roundTwo.projectRoundMeta.useQuery(
+    { projectId },
+    { enabled: !!projectId, retry: false, refetchInterval: 60_000 },
+  );
 
   const removeCandidatesMutation = trpc.candidate.removeMany.useMutation({
     onSuccess: () => invalidateAll(),
@@ -666,6 +699,7 @@ export function CandidateManager({
         decisionStatus: (c as { decisionStatus?: string | null }).decisionStatus ?? "none",
         session: c.session,
         createdAt: c.createdAt,
+        round2: roundMeta.data?.r2ByCandidateId?.[c.id] ?? null,
         hasResume: !!(profile?.cvPath || profile?.resumeMarkdown?.trim() || profile?.fileName),
       };
     },
@@ -682,7 +716,7 @@ export function CandidateManager({
   );
 
   const isFiltering =
-    searchQuery.trim() || statusFilter !== "ALL" || timeRange !== "ALL";
+    searchQuery.trim() || statusFilter !== "ALL" || decisionFilter !== "ALL" || timeRange !== "ALL";
 
   // ── Filter + Sort ──
   const processedRows = useMemo(() => {
@@ -709,6 +743,14 @@ export function CandidateManager({
       });
     }
 
+    if (decisionFilter !== "ALL") {
+      result = result.filter((row) => {
+        if (row.type !== "candidate") return false;
+        if (decisionFilter === "NEEDS_REVIEW") return decisionFor(row)?.label === "Needs review";
+        return row.decisionStatus === decisionFilter;
+      });
+    }
+
     const cutoff = getTimeRangeCutoff(timeRange);
     if (cutoff) {
       result = result.filter((row) => {
@@ -731,7 +773,7 @@ export function CandidateManager({
     }
 
     return result;
-  }, [candidates, walkIns, searchQuery, statusFilter, timeRange, sortKey, sortDir]);
+  }, [candidates, walkIns, searchQuery, statusFilter, decisionFilter, timeRange, sortKey, sortDir]);
 
   // ── Pagination ──
   const totalPages = Math.max(1, Math.ceil(processedRows.length / pageSize));
@@ -914,8 +956,17 @@ export function CandidateManager({
             record[col.label] = getSourceLabel(row);
             break;
           case "status":
-            record[col.label] = formatSessionStatusLabel(row.session);
+            record[col.label] = round1For(row).label;
             break;
+          case "decision":
+            record[col.label] = decisionFor(row)?.label ?? "";
+            break;
+          case "round2": {
+            const r2 = round2For(row);
+            const rep = row.type === "candidate" ? round2ReportDisplay(row.round2) : null;
+            record[col.label] = [r2?.label, rep?.label].filter(Boolean).join(" · ");
+            break;
+          }
         }
       }
       return record;
@@ -967,8 +1018,8 @@ export function CandidateManager({
       </div>
 
       {/* Filters toolbar — matching sessions table layout */}
-      <div className="flex items-center gap-3">
-        <div className="relative flex-1">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative min-w-[200px] flex-1">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder="Search by name or email..."
@@ -1013,7 +1064,7 @@ export function CandidateManager({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="ALL">All Status</SelectItem>
+            <SelectItem value="ALL">Round 1: all</SelectItem>
             <SelectItem value="COMPLETED">Completed</SelectItem>
             <SelectItem value="IN_PROGRESS">In Progress</SelectItem>
             <SelectItem value="DISQUALIFIED">Disqualified</SelectItem>
@@ -1021,6 +1072,27 @@ export function CandidateManager({
             <SelectItem value="EXPIRED">Link Expired</SelectItem>
           </SelectContent>
         </Select>
+
+        <Select
+          value={decisionFilter}
+          onValueChange={(v) => {
+            setDecisionFilter(v);
+            setPage(0);
+          }}
+        >
+          <SelectTrigger className="w-[170px]" aria-label="Filter by decision">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {DECISION_FILTERS.map((f) => (
+              <SelectItem key={f.value} value={f.value}>
+                {f.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <StatusLegend />
 
         <Button
           variant="outline"
@@ -1111,6 +1183,7 @@ export function CandidateManager({
         ) : (
           <>
             <div className="overflow-x-auto code-scrollbar">
+              <TooltipProvider delayDuration={150}>
               <Table className="border-collapse">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
@@ -1225,7 +1298,6 @@ export function CandidateManager({
                 <TableBody>
                   {paginatedRows.map((row) => {
                     const status = getSessionStatus(row);
-                    const statusLabel = formatSessionStatusLabel(row.session);
                     const session = row.session;
                     const hasSession = !!session && status !== "Not Started";
                     const compositeId = `${row.type}-${row.id}`;
@@ -1336,39 +1408,55 @@ export function CandidateManager({
                           </Badge>
                         );
                       })(),
-                      status: (
-                        <div className="flex flex-col items-start gap-0.5">
-                          <Badge
-                            variant={getSessionBadgeVariant(statusLabel)}
-                            className="whitespace-nowrap"
-                          >
-                            {statusLabel}
-                          </Badge>
-                          {row.type === "candidate" && decisionStatusLabel(row.decisionStatus) ? (
-                            <Badge
-                              variant="outline"
-                              className={cn(
-                                "whitespace-nowrap font-normal",
-                                row.decisionStatus === "approved" && "border-green-600 text-green-700",
-                                row.decisionStatus === "rejected" && "border-red-600 text-red-700",
-                                row.decisionStatus === "followup_sent" && "border-amber-600 text-amber-700",
-                              )}
-                            >
-                              {decisionStatusLabel(row.decisionStatus)}
-                            </Badge>
-                          ) : null}
-                          <QuitEarlyBadge session={row.session} />
-                          {neverReachedFirstQuestion(row.session) ? (
-                            <span className="text-[11px] text-muted-foreground">{NEVER_REACHED_FIRST_QUESTION}</span>
-                          ) : null}
-                          {row.type === "candidate" && isLinkExpired({ session: row.session, expiresAt: row.expiresAt }) ? (
-                            <ExpiredBadge />
-                          ) : null}
-                          {row.type === "candidate" ? (
-                            <LeftFollowupAction candidateId={row.id} candidate={row} session={row.session} variant="compact" />
-                          ) : null}
-                        </div>
-                      ),
+                      status: (() => {
+                        const r1 = round1For(row);
+                        const score = hasSession ? getSessionScore(row) : null;
+                        const dur = hasSession && session?.completedAt ? formatDuration(listDurationSeconds(session)) : null;
+                        return (
+                          <div className="flex min-w-[130px] flex-col items-start gap-1">
+                            <StatusPill status={r1} />
+                            {score !== null || dur ? (
+                              <span className="text-[11px] text-muted-foreground">
+                                {[score !== null ? `${score.toFixed(1)}/10` : null, dur].filter(Boolean).join(" · ")}
+                              </span>
+                            ) : null}
+                            {row.type === "candidate" ? (
+                              <LeftFollowupAction candidateId={row.id} candidate={row} session={row.session} variant="compact" />
+                            ) : null}
+                          </div>
+                        );
+                      })(),
+                      decision: (() => {
+                        const d = decisionFor(row);
+                        return d ? <StatusPill status={d} /> : <span className="text-muted-foreground">-</span>;
+                      })(),
+                      round2: (() => {
+                        if (row.type !== "candidate") return <span className="text-muted-foreground">-</span>;
+                        const r2 = round2For(row);
+                        if (!r2) return <span className="text-muted-foreground">-</span>;
+                        const report = round2ReportDisplay(row.round2);
+                        const attempt = rescheduledDisplay(row.round2);
+                        const when = row.round2?.status === "scheduled" && row.round2.scheduledAt ? formatDate(row.round2.scheduledAt) : null;
+                        return (
+                          <div className="flex min-w-[130px] flex-col items-start gap-1">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <StatusPill status={r2} />
+                              {attempt ? <StatusPill status={attempt} /> : null}
+                            </div>
+                            {report ? <StatusPill status={report} className="text-[11px]" /> : null}
+                            {when ? <span className="whitespace-nowrap text-[11px] text-muted-foreground">{when}</span> : null}
+                            {row.round2?.id ? (
+                              <Link
+                                href={`/round-two/${row.round2.id}`}
+                                onClick={(e) => e.stopPropagation()}
+                                className="text-[11px] text-primary underline-offset-2 hover:underline"
+                              >
+                                Open Round 2
+                              </Link>
+                            ) : null}
+                          </div>
+                        );
+                      })(),
                     };
 
                     return (
@@ -1605,6 +1693,7 @@ export function CandidateManager({
                   })}
                 </TableBody>
               </Table>
+              </TooltipProvider>
             </div>
 
             {/* Pagination */}
