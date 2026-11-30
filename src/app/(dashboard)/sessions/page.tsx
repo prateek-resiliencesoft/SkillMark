@@ -50,6 +50,7 @@ import { cleanInterviewTitle } from "@/lib/documents/candidate-name";
 import { resolveJobRole } from "@/lib/job-role";
 import { decisionStatusLabel } from "@/lib/candidate-decision";
 import { trpc } from "@/lib/trpc/client";
+import { cn } from "@/lib/utils";
 import {
     ArrowDown,
     ArrowUp,
@@ -1228,6 +1229,7 @@ export default function CandidatesPage() {
         );
       }
       case "decision": {
+        const review = getReviewOutcome(row);
         // Incomplete follow-up is tracked in Follow-up column / filters — not Decision.
         if (!review || review === "followup_sent") {
           return <span className="text-muted-foreground">-</span>;
