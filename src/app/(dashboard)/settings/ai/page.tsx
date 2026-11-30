@@ -1,5 +1,6 @@
 "use client";
 
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { useOrg } from "@/components/org-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -301,9 +302,10 @@ function SectionHeader({
 
 export default function AiSettingsPage() {
   const { currentOrg } = useOrg();
+  const { can: canPerm } = useOrgPermissions();
   const orgId = currentOrg?.id ?? "";
   const role = (currentOrg?.role ?? "").toUpperCase();
-  const canEdit = role === "OWNER" || role === "ADMIN";
+  const canEdit = canPerm("ai_keys.manage", role === "OWNER" || role === "ADMIN");
   const { toast } = useToast();
   const utils = trpc.useUtils();
   const query = trpc.aiSettings.get.useQuery({ organizationId: orgId }, { enabled: !!orgId });

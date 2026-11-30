@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { assertCan } from "../permissions";
 import { router, protectedProcedure } from "../trpc";
 import { TRPCError } from "@trpc/server";
 import { normalizeWhatsappPhone } from "@/lib/messaging/templates";
-import { getOrgMembership, assertMinRole, filterAccessibleProjectIds, hasProjectAccess } from "../trpc";
+import { getOrgMembership, filterAccessibleProjectIds, hasProjectAccess } from "../trpc";
 
 export const projectRouter = router({
   list: protectedProcedure
@@ -102,7 +103,7 @@ export const projectRouter = router({
       if (!membership) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
-      assertMinRole(membership.role, "ADMIN");
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "projects.manage", membership.role);
 
       const { assertQuota } = await import("../quotas");
       await assertQuota(ctx.supabase, input.organizationId, "projects", 1);
@@ -162,7 +163,7 @@ export const projectRouter = router({
       if (!membership) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
-      assertMinRole(membership.role, "ADMIN");
+      await assertCan(ctx.supabase, project.organizationId, ctx.user.id, "projects.manage", membership.role);
 
       const { id, supportPhone, ...rest } = input;
       const data = {
@@ -208,7 +209,7 @@ export const projectRouter = router({
       if (!membership) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
-      assertMinRole(membership.role, "ADMIN");
+      await assertCan(ctx.supabase, project.organizationId, ctx.user.id, "projects.manage", membership.role);
 
       // interviews.projectId is ON DELETE SET NULL: delete them first (cascading
       // questions, sessions, candidates, messages) so nothing is left orphaned.

@@ -2,7 +2,8 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { parseSkipIf, questionSkipIfSchema } from "@/lib/question-conditions";
 import { protectedProcedure, router } from "../trpc";
-import { getOrgMembership, assertMinRole, hasProjectAccess, filterAccessibleProjectIds, getEffectiveProjectRole, type MemberRole } from "../trpc";
+import { getPermissions, permissionDeniedMessage } from "../permissions";
+import { getOrgMembership, hasProjectAccess, filterAccessibleProjectIds, getEffectiveProjectRole, type MemberRole } from "../trpc";
 
 const questionInput = z.object({
   text: z.string().min(1),
@@ -37,7 +38,7 @@ async function verifyInterviewAccess(
   interviewId: string,
   userId: string,
   options: { write?: boolean } = {},
-): Promise<{ role: MemberRole; interviewUserId: string }> {
+): Promise<{ role: MemberRole; interviewUserId: string; organizationId: string }> {
   const { data: interview } = await supabase
     .from("interviews")
     .select("userId, projectId, project:projects!inner(organizationId)")
@@ -74,23 +75,36 @@ async function verifyInterviewAccess(
     membership.role,
   );
 
-  return { role: effectiveRole, interviewUserId: interview.userId };
+  return { role: effectiveRole, interviewUserId: interview.userId, organizationId: project.organizationId };
+}
+
+/** Editing questions follows the interview edit permissions (own interviews, or any with "edit any"). */
+async function assertCanEditQuestions(
+  supabase: Parameters<typeof getOrgMembership>[0],
+  access: { role: MemberRole; interviewUserId: string; organizationId: string },
+  userId: string,
+  ownOnlyMessage: string,
+) {
+  const perms = await getPermissions(supabase, access.organizationId, userId, access.role);
+  if (!perms.has("interviews.edit")) {
+    throw new TRPCError({ code: "FORBIDDEN", message: permissionDeniedMessage("interviews.edit") });
+  }
+  if (access.interviewUserId !== userId && !perms.has("interviews.edit_any")) {
+    throw new TRPCError({ code: "FORBIDDEN", message: ownOnlyMessage });
+  }
 }
 
 export const questionRouter = router({
   create: protectedProcedure
     .input(z.object({ interviewId: z.string(), order: z.number().optional(), ...questionInput.shape }))
     .mutation(async ({ ctx, input }) => {
-      const { role, interviewUserId } = await verifyInterviewAccess(
+      const { role, interviewUserId, organizationId } = await verifyInterviewAccess(
         ctx.supabase,
         input.interviewId,
         ctx.user.id,
         { write: true },
       );
-      if (role === "MEMBER" && interviewUserId !== ctx.user.id) {
-        throw new TRPCError({ code: "FORBIDDEN", message: "You can only modify questions on interviews you created" });
-      }
-      assertMinRole(role, "MEMBER");
+      await assertCanEditQuestions(ctx.supabase, { role, interviewUserId, organizationId }, ctx.user.id, "You can only modify questions on interviews you created");
 
       let resolvedOrder: number;
       if (input.order !== undefined) {
@@ -210,16 +224,13 @@ export const questionRouter = router({
         throw new TRPCError({ code: "NOT_FOUND" });
       }
 
-      const { role, interviewUserId } = await verifyInterviewAccess(
+      const { role, interviewUserId, organizationId } = await verifyInterviewAccess(
         ctx.supabase,
         question.interviewId,
         ctx.user.id,
         { write: true },
       );
-      if (role === "MEMBER" && interviewUserId !== ctx.user.id) {
-        throw new TRPCError({ code: "FORBIDDEN", message: "You can only modify questions on interviews you created" });
-      }
-      assertMinRole(role, "MEMBER");
+      await assertCanEditQuestions(ctx.supabase, { role, interviewUserId, organizationId }, ctx.user.id, "You can only modify questions on interviews you created");
 
       const updateData: Record<string, unknown> = { ...rest };
       if (starterCode !== undefined) {
@@ -252,16 +263,13 @@ export const questionRouter = router({
         throw new TRPCError({ code: "NOT_FOUND" });
       }
 
-      const { role, interviewUserId } = await verifyInterviewAccess(
+      const { role, interviewUserId, organizationId } = await verifyInterviewAccess(
         ctx.supabase,
         question.interviewId,
         ctx.user.id,
         { write: true },
       );
-      if (role === "MEMBER" && interviewUserId !== ctx.user.id) {
-        throw new TRPCError({ code: "FORBIDDEN", message: "You can only delete questions on interviews you created" });
-      }
-      assertMinRole(role, "MEMBER");
+      await assertCanEditQuestions(ctx.supabase, { role, interviewUserId, organizationId }, ctx.user.id, "You can only delete questions on interviews you created");
 
       await ctx.supabase.from("questions").delete().eq("id", input.id);
 
@@ -293,16 +301,13 @@ export const questionRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const { role, interviewUserId } = await verifyInterviewAccess(
+      const { role, interviewUserId, organizationId } = await verifyInterviewAccess(
         ctx.supabase,
         input.interviewId,
         ctx.user.id,
         { write: true },
       );
-      if (role === "MEMBER" && interviewUserId !== ctx.user.id) {
-        throw new TRPCError({ code: "FORBIDDEN", message: "You can only reorder questions on interviews you created" });
-      }
-      assertMinRole(role, "MEMBER");
+      await assertCanEditQuestions(ctx.supabase, { role, interviewUserId, organizationId }, ctx.user.id, "You can only reorder questions on interviews you created");
 
       await Promise.all(
         input.questionIds.map((id, index) =>

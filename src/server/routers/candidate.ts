@@ -1,4 +1,5 @@
 import { expireIfStale, expireNestedSession, expireSessionsIfStale, isRevokedInviteToken } from "@/lib/session-link-server";
+import { assertCan, hasPermission } from "../permissions";
 import { recordPreflightEvent } from "@/lib/preflight-server";
 import { issueNewInviteLink } from "../new-invite-link";
 import { nanoid } from "@/lib/id";
@@ -16,7 +17,7 @@ import { listPreflightEventsWithStatus } from "@/lib/preflight-server";
 import { countAnsweredQuestions, effectiveDurationSeconds, lastMessageAt, type ActivityMessage } from "@/lib/session-activity";
 import { resolveSessionSignedUrl } from "./analysis";
 import {
-    assertMinRole, filterAccessibleProjectIds,
+    filterAccessibleProjectIds,
     getEffectiveProjectRole, getOrgMembership, hasProjectAccess, protectedProcedure, publicProcedure, router, type MemberRole
 } from "../trpc";
 import { normalizeSkills, tailorCandidates } from "../candidate-tailoring";
@@ -115,7 +116,7 @@ export const candidateRouter = router({
         interviewId,
         ctx.user.id,
       );
-      assertMinRole(role, "MEMBER");
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.manage", role);
 
       const inviteToken = nanoid(12);
       if (fields.email === "") fields.email = undefined;
@@ -158,7 +159,8 @@ export const candidateRouter = router({
         .eq("id", input.id)
         .single();
       if (!c) throw new TRPCError({ code: "NOT_FOUND", message: "Session not found" });
-      const { organizationId } = await verifyInterviewAccess(ctx.supabase, c.interviewId, ctx.user.id);
+      const { organizationId, role: viewRole } = await verifyInterviewAccess(ctx.supabase, c.interviewId, ctx.user.id);
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "sessions.view", viewRole);
       const withSession = await expireNestedSession(c);
       const { events: preflightEvents, available: preflightAvailable } =
         await listPreflightEventsWithStatus(c.id);
@@ -304,7 +306,7 @@ export const candidateRouter = router({
         .single();
       if (!c) throw new TRPCError({ code: "NOT_FOUND", message: "Session not found" });
       const { role, organizationId } = await verifyInterviewAccess(ctx.supabase, c.interviewId, ctx.user.id);
-      assertMinRole(role, "MEMBER");
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.manage", role);
       return sendCandidateInvite(ctx.supabase, organizationId, c.id, input.channels);
     }),
 
@@ -322,7 +324,7 @@ export const candidateRouter = router({
         .single();
       if (!c) throw new TRPCError({ code: "NOT_FOUND", message: "Session not found" });
       const { role, organizationId } = await verifyInterviewAccess(ctx.supabase, c.interviewId, ctx.user.id);
-      assertMinRole(role, "MEMBER");
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.manage", role);
 
       return issueNewInviteLink(ctx.supabase, c, organizationId, input.channels);
     }),
@@ -341,8 +343,8 @@ export const candidateRouter = router({
         .eq("id", input.candidateId)
         .single();
       if (!c) throw new TRPCError({ code: "NOT_FOUND", message: "Candidate not found" });
-      const { role } = await verifyInterviewAccess(ctx.supabase, c.interviewId, ctx.user.id);
-      assertMinRole(role, "MEMBER");
+      const { role, organizationId } = await verifyInterviewAccess(ctx.supabase, c.interviewId, ctx.user.id);
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.manage", role);
       if (!c.sessionId) {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "This candidate has no interview session to follow up on." });
       }
@@ -370,8 +372,8 @@ export const candidateRouter = router({
         .eq("id", input.candidateId)
         .single();
       if (!c) throw new TRPCError({ code: "NOT_FOUND", message: "Candidate not found" });
-      const { role } = await verifyInterviewAccess(ctx.supabase, c.interviewId, ctx.user.id);
-      assertMinRole(role, "MEMBER");
+      const { role, organizationId } = await verifyInterviewAccess(ctx.supabase, c.interviewId, ctx.user.id);
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.manage", role);
       const expiresAt = next.toISOString();
       const { error } = await ctx.supabase
         .from("candidates")
@@ -397,7 +399,7 @@ export const candidateRouter = router({
         interviewId,
         ctx.user.id,
       );
-      assertMinRole(role, "MEMBER");
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.manage", role);
 
       const seen = new Set<string>();
       const deduped = candidates.filter((c) => {
@@ -458,7 +460,8 @@ export const candidateRouter = router({
   list: protectedProcedure
     .input(z.object({ interviewId: z.string() }))
     .query(async ({ ctx, input }) => {
-      await verifyInterviewAccess(ctx.supabase, input.interviewId, ctx.user.id);
+      const access = await verifyInterviewAccess(ctx.supabase, input.interviewId, ctx.user.id);
+      await assertCan(ctx.supabase, access.organizationId, ctx.user.id, "sessions.view", access.role);
 
       // Hint the sessionId FK — sessions.candidateId (migration 26) adds a second
       // relationship, and an unhinted session:sessions(*) embed fails with PGRST201.
@@ -548,7 +551,7 @@ export const candidateRouter = router({
         candidate.interviewId,
         ctx.user.id,
       );
-      assertMinRole(role, "MEMBER");
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.manage", role);
 
       const { data: updated, error } = await ctx.supabase
         .from("candidates")
@@ -587,12 +590,12 @@ export const candidateRouter = router({
         throw new TRPCError({ code: "NOT_FOUND" });
       }
 
-      const { role } = await verifyInterviewAccess(
+      const { role, organizationId } = await verifyInterviewAccess(
         ctx.supabase,
         candidate.interviewId,
         ctx.user.id,
       );
-      assertMinRole(role, "MEMBER");
+      await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.delete", role);
 
       // Deletion guard for MEMBER
       if (role === "MEMBER") {
@@ -630,12 +633,12 @@ export const candidateRouter = router({
 
       await Promise.all(
         interviewIds.map(async (iid) => {
-          const { role } = await verifyInterviewAccess(
+          const { role, organizationId } = await verifyInterviewAccess(
             ctx.supabase,
             iid,
             ctx.user.id,
           );
-          assertMinRole(role, "MEMBER");
+          await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.delete", role);
 
           if (role === "MEMBER") {
             const { count } = await ctx.supabase
@@ -684,6 +687,12 @@ export const candidateRouter = router({
         }
         orgIds = [input.organizationId];
       }
+
+      // Only orgs where the caller may monitor sessions.
+      const viewable = await Promise.all(
+        orgIds.map((id: string) => hasPermission(ctx.supabase, id, ctx.user.id, "sessions.view")),
+      );
+      orgIds = orgIds.filter((_: string, i: number) => viewable[i]);
 
       if (orgIds.length === 0)
         return { candidates: [], walkInSessions: [] };

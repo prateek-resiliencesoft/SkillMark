@@ -396,7 +396,7 @@ export default function BatchDetailPage() {
                 {selected.size ? `Send to ${selected.size} selected` : "Send to all"}
               </Button>
             )}
-            {b.canEdit && selected.size > 0 && (
+            {b.canRemoveCandidates && selected.size > 0 && (
               <Button
                 variant="outline"
                 className="text-destructive hover:text-destructive"
@@ -445,8 +445,8 @@ export default function BatchDetailPage() {
                   <DropdownMenuItem asChild>
                     <Link href="/interviews/new?tab=bulk">New batch</Link>
                   </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
+                  {b.canDelete && <DropdownMenuSeparator />}
+                  {b.canDelete && <DropdownMenuItem
                     className="text-destructive"
                     onClick={() => {
                       if (confirm(`Delete "${b.name}" and all ${b.counts.total} interviews, sessions and results in it? This cannot be undone.`)) {
@@ -456,7 +456,7 @@ export default function BatchDetailPage() {
                   >
                     <Trash2 className="mr-2 h-4 w-4" />
                     Delete batch
-                  </DropdownMenuItem>
+                  </DropdownMenuItem>}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
@@ -720,7 +720,7 @@ export default function BatchDetailPage() {
                                 <Pencil className="mr-2 h-4 w-4" />
                                 Edit contact
                               </DropdownMenuItem>
-                              {c.status === "NOT_STARTED" && (
+                              {c.status === "NOT_STARTED" && b.canRemoveCandidates && (
                                 <>
                                   <DropdownMenuSeparator />
                                   <DropdownMenuItem

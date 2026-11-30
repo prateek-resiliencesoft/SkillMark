@@ -1,4 +1,5 @@
 import { encryptSecret, maskSecret } from "@/lib/messaging/secrets";
+import { hasPermission, permissionDeniedMessage } from "../permissions";
 import { RESILIO_DEFAULT_BASE_URL } from "@/lib/messaging/providers";
 import {
   DEFAULT_TEMPLATES,
@@ -16,7 +17,7 @@ import {
   loadDeliveryConfig,
 } from "../invite-delivery";
 import { isPlatformAdmin } from "../tenant";
-import { assertMinRole, getOrgMembership, hasMinRole, protectedProcedure, router } from "../trpc";
+import { getOrgMembership, protectedProcedure, router } from "../trpc";
 import { assertSafeRemoteUrl } from "@/lib/network-security";
 
 /** Returns true when the caller may manage integration credentials (ADMIN+ or platform admin). */
@@ -31,8 +32,11 @@ async function requireOrgRole(
     write: min !== "VIEWER",
   });
   if (!membership) throw new TRPCError({ code: "FORBIDDEN", message: "You are not a member of this organization" });
-  assertMinRole(membership.role, min);
-  return hasMinRole(membership.role, "ADMIN");
+  const canManage = await hasPermission(supabase, organizationId, userId, "settings.manage", membership.role);
+  if (min === "ADMIN" && !canManage) {
+    throw new TRPCError({ code: "FORBIDDEN", message: permissionDeniedMessage("settings.manage") });
+  }
+  return canManage;
 }
 
 /** Org-configured outbound destinations must be public HTTPS hosts. */

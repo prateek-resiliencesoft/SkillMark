@@ -1,4 +1,5 @@
 import { nanoid } from "@/lib/id";
+import { assertCan } from "../permissions";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { loadPlatformSettings } from "../platform-settings";
@@ -103,7 +104,8 @@ export const organizationRouter = router({
   saveReportTemplate: protectedProcedure
     .input(z.object({ organizationId: z.string().uuid(), template: reportTemplateSchema }))
     .mutation(async ({ ctx, input }) => {
-      await requireOrgAccess(ctx.supabase, input.organizationId, ctx.user.id, { minRole: "MEMBER" });
+      const { membership: tplMembership } = await requireOrgAccess(ctx.supabase, input.organizationId, ctx.user.id, { minRole: "MEMBER" });
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "reports.customize", tplMembership.role);
       const { error } = await ctx.supabase
         .from("organizations")
         .update({ reportTemplate: input.template })
@@ -228,10 +230,11 @@ export const organizationRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      await requireOrgAccess(ctx.supabase, input.id, ctx.user.id, {
-        minRole: "ADMIN",
+      const { membership: updMembership } = await requireOrgAccess(ctx.supabase, input.id, ctx.user.id, {
+        minRole: "VIEWER",
         requireActive: true,
       });
+      await assertCan(ctx.supabase, input.id, ctx.user.id, "settings.manage", updMembership.role);
 
       const { id, ...data } = input;
       const { data: org, error } = await ctx.supabase
@@ -313,12 +316,13 @@ export const organizationRouter = router({
   exportData: protectedProcedure
     .input(z.object({ organizationId: z.string() }))
     .query(async ({ ctx, input }) => {
-      await requireOrgAccess(
+      const { membership: expMembership } = await requireOrgAccess(
         ctx.supabase,
         input.organizationId,
         ctx.user.id,
-        { minRole: "ADMIN" },
+        { minRole: "VIEWER" },
       );
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "data.export", expMembership.role);
 
       const { data: org } = await ctx.supabase
         .from("organizations")

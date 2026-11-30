@@ -1,8 +1,9 @@
 import { TRPCError } from "@trpc/server";
+import { assertCan } from "../permissions";
 import { z } from "zod";
 import { parseSkipIf, questionSkipIfSchema } from "@/lib/question-conditions";
 import type { PremadeBankQuestion } from "@/lib/premade-sections";
-import { assertMinRole, getOrgMembership, protectedProcedure, router } from "../trpc";
+import { getOrgMembership, protectedProcedure, router } from "../trpc";
 
 export type EnabledBankSection = {
   id: string;
@@ -209,7 +210,7 @@ export const questionBankRouter = router({
       if (!membership) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
-      assertMinRole(membership.role, "MEMBER");
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "questions.manage", membership.role);
 
       const { data: maxOrderRow } = await ctx.supabase
         .from("question_bank_sections")
@@ -268,7 +269,7 @@ export const questionBankRouter = router({
         { write: true },
       );
       if (!membership) throw new TRPCError({ code: "FORBIDDEN" });
-      assertMinRole(membership.role, "MEMBER");
+      await assertCan(ctx.supabase, sec.organizationId, ctx.user.id, "questions.manage", membership.role);
 
       const { id, ...updates } = input;
       const { data: updated, error } = await ctx.supabase
@@ -308,7 +309,7 @@ export const questionBankRouter = router({
         { write: true },
       );
       if (!membership) throw new TRPCError({ code: "FORBIDDEN" });
-      assertMinRole(membership.role, "MEMBER");
+      await assertCan(ctx.supabase, sec.organizationId, ctx.user.id, "questions.manage", membership.role);
 
       const { error } = await ctx.supabase
         .from("question_bank_sections")
@@ -359,7 +360,7 @@ export const questionBankRouter = router({
         { write: true },
       );
       if (!membership) throw new TRPCError({ code: "FORBIDDEN" });
-      assertMinRole(membership.role, "MEMBER");
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "questions.manage", membership.role);
       await assertSectionInOrg(ctx.supabase, input.sectionId, input.organizationId);
 
       const { data: maxOrderRow } = await ctx.supabase
@@ -431,7 +432,7 @@ export const questionBankRouter = router({
         { write: true },
       );
       if (!membership) throw new TRPCError({ code: "FORBIDDEN" });
-      assertMinRole(membership.role, "MEMBER");
+      await assertCan(ctx.supabase, itm.organizationId, ctx.user.id, "questions.manage", membership.role);
       if (input.sectionId !== undefined) {
         await assertSectionInOrg(ctx.supabase, input.sectionId, itm.organizationId);
       }
@@ -475,7 +476,7 @@ export const questionBankRouter = router({
         { write: true },
       );
       if (!membership) throw new TRPCError({ code: "FORBIDDEN" });
-      assertMinRole(membership.role, "MEMBER");
+      await assertCan(ctx.supabase, itm.organizationId, ctx.user.id, "questions.manage", membership.role);
 
       const { data: updated, error } = await ctx.supabase
         .from("question_bank_items")
@@ -514,7 +515,7 @@ export const questionBankRouter = router({
         { write: true },
       );
       if (!membership) throw new TRPCError({ code: "FORBIDDEN" });
-      assertMinRole(membership.role, "MEMBER");
+      await assertCan(ctx.supabase, itm.organizationId, ctx.user.id, "questions.manage", membership.role);
 
       const { error } = await ctx.supabase
         .from("question_bank_items")

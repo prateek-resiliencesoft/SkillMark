@@ -1,4 +1,5 @@
 import { nanoid } from "@/lib/id";
+import { assertCan, getPermissions, hasPermission, permissionDeniedMessage, projectOrgId } from "../permissions";
 import { INTERVIEW_TEMPLATES } from "@/lib/interview-templates";
 import {
   dashboardSessionStatusBucket,
@@ -12,7 +13,7 @@ import { normalizeInterviewerGender, resolveInterviewerName } from "@/lib/interv
 import { effectiveIntegrityConfig, type IntegrityConfigInput } from "@/lib/integrity/config";
 import { projectInterviewForCandidate } from "@/lib/session-redact";
 import {
-  assertMinRole,
+  
   filterAccessibleProjectIds,
   getEffectiveProjectRole,
   getOrgMembership,
@@ -130,19 +131,64 @@ async function projectInScope(
   return hasProjectAccess(supabase, projectId, userId);
 }
 
-/** MEMBERs may only change interviews they created (same rule as interview.update). */
-function assertCanEditInterview(
-  result: { role: MemberRole; interview: { userId?: string | null } },
+type InterviewAccess = { role: MemberRole; orgId: string; interview: { userId?: string | null } };
+
+/**
+ * Edit needs "interviews.edit"; someone else's interview also needs "interviews.edit_any"
+ * (by default ADMIN+, so MEMBERs still only change interviews they created).
+ */
+async function assertCanEditInterview(
+  supabase: Parameters<typeof getOrgMembership>[0],
+  result: InterviewAccess,
   userId: string,
 ) {
-  if (result.role === "MEMBER" && result.interview.userId !== userId) {
+  const perms = await getPermissions(supabase, result.orgId, userId, result.role);
+  if (!perms.has("interviews.edit")) {
+    throw new TRPCError({ code: "FORBIDDEN", message: permissionDeniedMessage("interviews.edit") });
+  }
+  if (result.interview.userId !== userId && !perms.has("interviews.edit_any")) {
     throw new TRPCError({
       code: "FORBIDDEN",
       message:
         "You can only edit interviews you created. Ask an admin for broader access.",
     });
   }
-  assertMinRole(result.role, "MEMBER");
+}
+
+/**
+ * Delete needs "interviews.delete". Without "interviews.edit_any" only own interviews with no
+ * active/completed sessions can be deleted (the old MEMBER rule).
+ */
+async function assertCanDeleteInterview(
+  supabase: Parameters<typeof getOrgMembership>[0],
+  result: InterviewAccess,
+  interviewId: string,
+  userId: string,
+) {
+  const perms = await getPermissions(supabase, result.orgId, userId, result.role);
+  if (!perms.has("interviews.delete")) {
+    throw new TRPCError({ code: "FORBIDDEN", message: permissionDeniedMessage("interviews.delete") });
+  }
+  if (perms.has("interviews.edit_any")) return;
+  if (result.interview.userId !== userId) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message:
+        "You can only delete interviews you created. Ask an admin for broader access.",
+    });
+  }
+  const { count } = await supabase
+    .from("sessions")
+    .select("*", { count: "exact", head: true })
+    .eq("interviewId", interviewId)
+    .in("status", ["IN_PROGRESS", "COMPLETED"]);
+  if ((count ?? 0) > 0) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message:
+        "Cannot delete an interview with active or completed sessions. Contact an admin.",
+    });
+  }
 }
 
 async function resolveDefaultProject(
@@ -197,6 +243,7 @@ export const interviewRouter = router({
             message: "You are not a member of this organization",
           });
         }
+        await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "interviews.view", membership.role);
       }
 
       let query = ctx.supabase
@@ -220,6 +267,10 @@ export const interviewRouter = router({
             message: "You do not have access to this project",
           });
         }
+        const listOrgId = await projectOrgId(ctx.supabase, input.projectId);
+        if (!listOrgId || !(await hasPermission(ctx.supabase, listOrgId, ctx.user.id, "interviews.view"))) {
+          return { interviews: [], nextCursor: undefined };
+        }
         query = query.eq("projectId", input.projectId);
       } else if (input?.organizationId) {
         const { data: orgProjects } = await ctx.supabase
@@ -241,9 +292,13 @@ export const interviewRouter = router({
           .select("organizationId")
           .eq("userId", ctx.user.id);
 
-        const orgIds = (memberships ?? []).map(
+        const memberOrgIds = (memberships ?? []).map(
           (m: { organizationId: string }) => m.organizationId,
         );
+        const viewable = await Promise.all(
+          memberOrgIds.map((id: string) => hasPermission(ctx.supabase, id, ctx.user.id, "interviews.view")),
+        );
+        const orgIds = memberOrgIds.filter((_: string, i: number) => viewable[i]);
         if (orgIds.length === 0)
           return { interviews: [], nextCursor: undefined };
 
@@ -328,7 +383,7 @@ export const interviewRouter = router({
         ctx.user.id,
       );
 
-      if (!result) {
+      if (!result || !(await hasPermission(ctx.supabase, result.orgId, ctx.user.id, "interviews.view", result.role))) {
         throw new TRPCError({
           code: "NOT_FOUND",
           message: "Interview not found",
@@ -511,7 +566,7 @@ export const interviewRouter = router({
         ctx.user.id,
         membership.role,
       );
-      assertMinRole(effectiveRole, "MEMBER");
+      await assertCan(ctx.supabase, project.organizationId, ctx.user.id, "interviews.create", effectiveRole);
 
       const { assertQuota } = await import("../quotas");
       await assertQuota(ctx.supabase, project.organizationId, "interviews", 1);
@@ -615,7 +670,7 @@ export const interviewRouter = router({
         ctx.user.id,
         membership.role,
       );
-      assertMinRole(effectiveRole, "MEMBER");
+      await assertCan(ctx.supabase, project.organizationId, ctx.user.id, "interviews.create", effectiveRole);
 
       const { assertQuota } = await import("../quotas");
       await assertQuota(ctx.supabase, project.organizationId, "interviews", 1);
@@ -738,14 +793,7 @@ export const interviewRouter = router({
         throw new TRPCError({ code: "NOT_FOUND" });
       }
 
-      if (result.role === "MEMBER" && result.interview.userId !== ctx.user.id) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message:
-            "You can only edit interviews you created. Ask an admin for broader access.",
-        });
-      }
-      assertMinRole(result.role, "MEMBER");
+      await assertCanEditInterview(ctx.supabase, result, ctx.user.id);
 
       const { id, ...data } = input;
       const nextGender = normalizeInterviewerGender(
@@ -813,30 +861,7 @@ export const interviewRouter = router({
         throw new TRPCError({ code: "NOT_FOUND" });
       }
 
-      if (result.role === "MEMBER") {
-        if (result.interview.userId !== ctx.user.id) {
-          throw new TRPCError({
-            code: "FORBIDDEN",
-            message:
-              "You can only delete interviews you created. Ask an admin for broader access.",
-          });
-        }
-        const { count } = await ctx.supabase
-          .from("sessions")
-          .select("*", { count: "exact", head: true })
-          .eq("interviewId", input.id)
-          .in("status", ["IN_PROGRESS", "COMPLETED"]);
-
-        if ((count ?? 0) > 0) {
-          throw new TRPCError({
-            code: "FORBIDDEN",
-            message:
-              "Cannot delete an interview with active or completed sessions. Contact an admin.",
-          });
-        }
-      } else {
-        assertMinRole(result.role, "MEMBER");
-      }
+      await assertCanDeleteInterview(ctx.supabase, result, input.id, ctx.user.id);
 
       await ctx.supabase.from("interviews").delete().eq("id", input.id);
       return { success: true };
@@ -856,31 +881,7 @@ export const interviewRouter = router({
           if (!result) {
             throw new TRPCError({ code: "NOT_FOUND" });
           }
-          if (
-            result.role === "MEMBER" &&
-            result.interview.userId !== ctx.user.id
-          ) {
-            throw new TRPCError({
-              code: "FORBIDDEN",
-              message:
-                "You can only delete interviews you created. Ask an admin for broader access.",
-            });
-          }
-          assertMinRole(result.role, "MEMBER");
-          if (result.role === "MEMBER") {
-            const { count } = await ctx.supabase
-              .from("sessions")
-              .select("*", { count: "exact", head: true })
-              .eq("interviewId", id)
-              .in("status", ["IN_PROGRESS", "COMPLETED"]);
-            if ((count ?? 0) > 0) {
-              throw new TRPCError({
-                code: "FORBIDDEN",
-                message:
-                  "Cannot delete an interview with active or completed sessions. Contact an admin.",
-              });
-            }
-          }
+          await assertCanDeleteInterview(ctx.supabase, result, id, ctx.user.id);
         }),
       );
 
@@ -900,7 +901,7 @@ export const interviewRouter = router({
       if (!result) {
         throw new TRPCError({ code: "NOT_FOUND" });
       }
-      assertCanEditInterview(result, ctx.user.id);
+      await assertCanEditInterview(ctx.supabase, result, ctx.user.id);
 
       const slug = result.interview.publicSlug ?? nanoid(10);
 
@@ -924,7 +925,7 @@ export const interviewRouter = router({
       if (!result) {
         throw new TRPCError({ code: "NOT_FOUND" });
       }
-      assertCanEditInterview(result, ctx.user.id);
+      await assertCanEditInterview(ctx.supabase, result, ctx.user.id);
 
       await ctx.supabase
         .from("interviews")
@@ -946,7 +947,7 @@ export const interviewRouter = router({
       if (!result) {
         throw new TRPCError({ code: "NOT_FOUND" });
       }
-      assertMinRole(result.role, "MEMBER");
+      await assertCan(ctx.supabase, result.orgId, ctx.user.id, "interviews.create", result.role);
 
       const source = result.interview;
       const sourceQuestions = ((

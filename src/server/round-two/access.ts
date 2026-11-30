@@ -1,9 +1,10 @@
 import "server-only";
+import { assertCan, hasPermission } from "../permissions";
 import { createHash, randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import type { PanelRole } from "@/lib/round-two/types";
 import type { Context } from "../context";
-import { assertMinRole, getEffectiveProjectRole, getOrgMembership, hasProjectAccess } from "../trpc";
+import { getEffectiveProjectRole, getOrgMembership, hasProjectAccess } from "../trpc";
 
 type Db = Context["supabase"];
 
@@ -79,12 +80,8 @@ export async function isProjectManager(db: Db, organizationId: string, projectId
   if (!membership) return false;
   if (!(await hasProjectAccess(db, projectId, userId))) return false;
   const role = await getEffectiveProjectRole(db, projectId, userId, membership.role);
-  try {
-    assertMinRole(role, "MEMBER");
-    return true;
-  } catch {
-    return false;
-  }
+  // Owner-controlled permission (MEMBER+ by default, as before).
+  return hasPermission(db, organizationId, userId, "round2.manage", role);
 }
 
 export async function requireProjectManager(db: Db, organizationId: string, projectId: string, userId: string): Promise<void> {
@@ -94,7 +91,7 @@ export async function requireProjectManager(db: Db, organizationId: string, proj
     throw new TRPCError({ code: "FORBIDDEN", message: "You do not have access to this project" });
   }
   const role = await getEffectiveProjectRole(db, projectId, userId, membership.role);
-  assertMinRole(role, "MEMBER");
+  await assertCan(db, organizationId, userId, "round2.manage", role);
 }
 
 /**

@@ -1,5 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import type { Context } from "@/server/context";
+import type { Permission } from "@/lib/org-permissions";
+import { hasPermission } from "@/server/permissions";
 import { requireOrgAccess, type MemberRole } from "@/server/tenant";
 
 export class AiOrgAccessError extends Error {
@@ -23,6 +25,8 @@ export async function authorizeAiOrg(
   userId: string,
   organizationId: unknown,
   minRole: MemberRole = "MEMBER",
+  /** Owner-controlled permission the caller also needs in that org. */
+  permission?: Permission,
 ): Promise<string | undefined> {
   if (organizationId === undefined || organizationId === null || organizationId === "") return undefined;
   if (typeof organizationId !== "string" || organizationId.length > 64) {
@@ -33,6 +37,9 @@ export async function authorizeAiOrg(
   } catch (err) {
     if (err instanceof TRPCError) throw new AiOrgAccessError("You don't have access to this organization", 403);
     throw err;
+  }
+  if (permission && !(await hasPermission(db, organizationId, userId, permission))) {
+    throw new AiOrgAccessError("You don't have permission to do this in this organization", 403);
   }
   return organizationId;
 }

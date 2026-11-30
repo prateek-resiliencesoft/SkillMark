@@ -1,9 +1,10 @@
 import { TRPCError } from "@trpc/server";
+import { hasPermission } from "./permissions";
 import { headers } from "next/headers";
 import {
   getEffectiveProjectRole,
   getOrgMembership,
-  hasMinRole,
+  
   hasProjectAccess,
   type MemberRole,
 } from "./trpc";
@@ -87,7 +88,9 @@ export async function authorizeCandidateCvUpload(
       userId,
       { write: true },
     );
-    if (!hasMinRole(role, "MEMBER")) return { ok: false, status: 403, error: "Forbidden" };
+    if (!(await hasPermission(supabase, organizationId, userId, "batches.manage", role))) {
+      return { ok: false, status: 403, error: "Forbidden" };
+    }
     return {
       ok: true,
       candidate: {

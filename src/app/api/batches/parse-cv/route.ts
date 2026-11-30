@@ -25,6 +25,8 @@ export async function POST(req: Request) {
       supabaseAdmin,
       user.id,
       (form.get("organizationId") as string | null)?.trim() || undefined,
+      "MEMBER",
+      "batches.manage",
     );
   } catch (err) {
     const denied = aiOrgAccessResponse(err);

@@ -2,6 +2,7 @@
  * Organization billing — plan status, Stripe Checkout, customer portal.
  * When Stripe env is unset, status still works; checkout returns a clear message.
  */
+import { assertCan } from "../permissions";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
@@ -105,8 +106,9 @@ export const billingRouter = router({
         ctx.supabase,
         input.organizationId,
         ctx.user.id,
-        { minRole: "OWNER", requireActive: true },
+        { minRole: "VIEWER", requireActive: true },
       );
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "billing.manage");
 
       const platform = await loadPlatformSettings(ctx.supabase);
       const planId = input.plan.trim().toUpperCase();
@@ -172,8 +174,9 @@ export const billingRouter = router({
         ctx.supabase,
         input.organizationId,
         ctx.user.id,
-        { minRole: "OWNER" },
+        { minRole: "VIEWER" },
       );
+      await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "billing.manage");
       const { data: org } = await ctx.supabase
         .from("organizations")
         .select("stripeCustomerId")

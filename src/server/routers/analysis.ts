@@ -1,4 +1,5 @@
 import { loadAllBankQuestionsForExclusion } from "@/lib/auto-include-premade";
+import { assertCan } from "../permissions";
 import { collectExcludedScoreTexts } from "@/lib/premade-sections";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { effectiveDurationSeconds, lastMessageAt } from "@/lib/session-activity";
@@ -100,6 +101,7 @@ export const analysisRouter = router({
       if (!projAccess) {
         throw new TRPCError({ code: "FORBIDDEN", message: "You do not have access to this project" });
       }
+      await assertCan(ctx.supabase, interview.project.organizationId, ctx.user.id, "sessions.view", membership.role);
 
       const organizationId = interview.project.organizationId;
       const mediaClearedAt = (session as { mediaClearedAt?: string | null }).mediaClearedAt ?? null;
@@ -261,6 +263,7 @@ export const analysisRouter = router({
       if (!projAccess) {
         throw new TRPCError({ code: "FORBIDDEN", message: "You do not have access to this project" });
       }
+      await assertCan(ctx.supabase, project.organizationId, ctx.user.id, "sessions.view", membership.role);
 
       const { data: sessions } = await ctx.supabase
         .from("sessions")

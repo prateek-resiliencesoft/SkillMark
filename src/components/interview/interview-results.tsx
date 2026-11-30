@@ -9,6 +9,7 @@ import { stripInternalCueText } from "@/lib/transcript/sanitize";
 import { getLanguage as getCodeLanguage } from "@/lib/code-languages";
 import { CodeBlock } from "@/components/code-editor/code-block";
 import { useOrg } from "@/components/org-provider";
+import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { SessionErrorLogButton } from "@/components/session/session-error-log";
 import { CvViewerPanel } from "@/components/session/cv-viewer-panel";
 import { SessionRow, SessionsTable } from "@/components/session/sessions-table";
@@ -1069,6 +1070,9 @@ function SessionDetailBody({
 }) {
   const { toast } = useToast();
   const { currentOrg } = useOrg();
+  const { can: canPerm } = useOrgPermissions();
+  // Approve / reject / doubtful need "Manage decisions" (server enforces the same).
+  const canDecide = canPerm("decisions.manage");
   const [autoWaitUntil, setAutoWaitUntil] = useState(0);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const summary = trpc.analysis.getSessionSummary.useQuery(
@@ -1501,8 +1505,8 @@ function SessionDetailBody({
         </Button>
         <div className="flex flex-wrap items-center gap-2">
           <SessionErrorLogButton sessionId={sessionId} />
-          <DoubtfulMark sessionId={sessionId} doubtful={summary.data?.doubtful} />
-          <MediaReviewActions
+          {canDecide && <DoubtfulMark sessionId={sessionId} doubtful={summary.data?.doubtful} />}
+          {canDecide && <MediaReviewActions
             sessionId={sessionId}
             candidateId={summary.data?.candidateId}
             status={(summary.data as { mediaReviewStatus?: string } | undefined)?.mediaReviewStatus}
@@ -1511,7 +1515,7 @@ function SessionDetailBody({
             rejectReason={(summary.data as { rejectReason?: string | null } | undefined)?.rejectReason}
             rejectTags={(summary.data as { rejectTags?: string[] | null } | undefined)?.rejectTags}
             candidateName={summary.data?.participantName}
-          />
+          />}
           {canRetranscribe && !captureFailure && (
             <Button
               variant="outline"
