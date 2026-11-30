@@ -1,4 +1,7 @@
 import { expireIfStale, expireNestedSession, expireSessionsIfStale, isRevokedInviteToken } from "@/lib/session-link-server";
+import { verifyBatchAccess, verifyProjectAccess } from "../batch-access";
+import { duplicateMessage, duplicatesWithinUpload } from "@/lib/candidate-duplicates";
+import { assertNotDuplicateCandidate, canOverrideDuplicates, findCandidateDuplicates } from "../candidate-duplicates";
 import { assertCan, hasPermission } from "../permissions";
 import { recordPreflightEvent } from "@/lib/preflight-server";
 import { issueNewInviteLink } from "../new-invite-link";
@@ -106,10 +109,12 @@ async function verifyInterviewAccess(
 export const candidateRouter = router({
   create: protectedProcedure
     .input(
-      z.object({ interviewId: z.string(), sendVia: sendViaSchema.optional() }).merge(candidateFields),
+      z
+        .object({ interviewId: z.string(), sendVia: sendViaSchema.optional(), allowDuplicate: z.boolean().optional() })
+        .merge(candidateFields),
     )
     .mutation(async ({ ctx, input }) => {
-      const { interviewId, sendVia, ...fields } = input;
+      const { interviewId, sendVia, allowDuplicate, ...fields } = input;
 
       const { role, organizationId } = await verifyInterviewAccess(
         ctx.supabase,
@@ -117,6 +122,10 @@ export const candidateRouter = router({
         ctx.user.id,
       );
       await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.manage", role);
+      // Same email/phone already in this org: refuse (Owner/Admin may add anyway).
+      if (!(allowDuplicate && canOverrideDuplicates(role))) {
+        await assertNotDuplicateCandidate(ctx.supabase, organizationId, fields, { interviewId });
+      }
 
       const inviteToken = nanoid(12);
       if (fields.email === "") fields.email = undefined;
@@ -389,10 +398,11 @@ export const candidateRouter = router({
         interviewId: z.string(),
         candidates: z.array(candidateFields).min(1).max(500),
         sendVia: sendViaSchema.optional(),
+        allowDuplicate: z.boolean().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const { interviewId, candidates, sendVia } = input;
+      const { interviewId, sendVia } = input;
 
       const { role, organizationId } = await verifyInterviewAccess(
         ctx.supabase,
@@ -400,6 +410,28 @@ export const candidateRouter = router({
         ctx.user.id,
       );
       await assertCan(ctx.supabase, organizationId, ctx.user.id, "candidates.manage", role);
+
+      // Skip people already in the org (or repeated in this file); Owner/Admin may add anyway.
+      const duplicates: { index: number; name: string; email: string | null; message: string }[] = [];
+      let candidates = input.candidates;
+      if (!(input.allowDuplicate && canOverrideDuplicates(role))) {
+        const within = duplicatesWithinUpload(input.candidates);
+        const matches = await findCandidateDuplicates(ctx.supabase, organizationId, input.candidates, { interviewId });
+        candidates = input.candidates.filter((c, index) => {
+          const prev = within.get(index);
+          const match = matches[index];
+          if (prev === undefined && !match) return true;
+          duplicates.push({
+            index,
+            name: c.name,
+            email: c.email || null,
+            message: match
+              ? duplicateMessage(match)
+              : `Duplicate: ${c.name} repeats row ${prev! + 1} (${input.candidates[prev!].name}) in this upload.`,
+          });
+          return false;
+        });
+      }
 
       const seen = new Set<string>();
       const deduped = candidates.filter((c) => {
@@ -420,7 +452,7 @@ export const candidateRouter = router({
       }));
 
       if (rows.length === 0) {
-        return { created: 0, total: deduped.length };
+        return { created: 0, total: deduped.length, duplicates };
       }
 
       const { data, error } = await ctx.supabase
@@ -454,7 +486,51 @@ export const candidateRouter = router({
         }
       }
 
-      return { created: data?.length ?? 0, total: deduped.length, delivery };
+      return { created: data?.length ?? 0, total: deduped.length, delivery, duplicates };
+    }),
+
+  /** Pre-save check for the add/import screens: which contacts already exist in the org. */
+  checkDuplicates: protectedProcedure
+    .input(
+      z.object({
+        interviewId: z.string().optional(),
+        batchId: z.string().optional(),
+        /** New batch not created yet: check against the project's org. */
+        projectId: z.string().optional(),
+        contacts: z.array(z.object({ email: z.string().nullish(), phone: z.string().nullish() })).max(500),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      let organizationId: string;
+      if (input.batchId) {
+        const access = await verifyBatchAccess(ctx.supabase, input.batchId, ctx.user.id);
+        await assertCan(ctx.supabase, access.organizationId, ctx.user.id, "batches.manage", access.role);
+        organizationId = access.organizationId;
+      } else if (input.interviewId) {
+        const access = await verifyInterviewAccess(ctx.supabase, input.interviewId, ctx.user.id);
+        await assertCan(ctx.supabase, access.organizationId, ctx.user.id, "candidates.manage", access.role);
+        organizationId = access.organizationId;
+      } else if (input.projectId) {
+        const access = await verifyProjectAccess(ctx.supabase, input.projectId, ctx.user.id);
+        await assertCan(ctx.supabase, access.organizationId, ctx.user.id, "batches.manage", access.role);
+        organizationId = access.organizationId;
+      } else {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "interviewId, batchId or projectId is required" });
+      }
+      const matches = await findCandidateDuplicates(ctx.supabase, organizationId, input.contacts, {
+        interviewId: input.interviewId,
+        batchId: input.batchId,
+      });
+      const within = duplicatesWithinUpload(input.contacts);
+      return input.contacts.map((_, index) => {
+        const m = matches[index];
+        const prev = within.get(index);
+        if (m) return { index, duplicate: true as const, sameList: m.sameList, message: duplicateMessage(m), match: m };
+        if (prev !== undefined) {
+          return { index, duplicate: true as const, sameList: true, message: `Duplicate of row ${prev + 1} in this upload.`, match: null };
+        }
+        return { index, duplicate: false as const, sameList: false, message: null, match: null };
+      });
     }),
 
   list: protectedProcedure

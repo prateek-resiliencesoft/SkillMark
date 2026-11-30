@@ -1,5 +1,6 @@
 "use client";
 
+import { DuplicateCandidatesList, duplicateToast } from "@/components/interview/duplicate-candidates-list";
 import { Button } from "@/components/ui/button";
 import {
     Dialog,
@@ -98,10 +99,14 @@ export function CandidateImportDialog({
   const [candidates, setCandidates] = useState<ParsedCandidate[]>([]);
   const [fileName, setFileName] = useState("");
   const [importedCount, setImportedCount] = useState(0);
+  const [duplicates, setDuplicates] = useState<{ index: number; message: string }[]>([]);
 
   const bulkCreate = trpc.candidate.bulkCreate.useMutation({
     onSuccess: (data) => {
       setImportedCount(data.created);
+      setDuplicates(data.duplicates ?? []);
+      const dup = duplicateToast(data.duplicates);
+      if (dup) toast(dup);
       setStep("complete");
       onImported();
     },
@@ -354,6 +359,7 @@ export function CandidateImportDialog({
                 Successfully imported {importedCount} session
                 {importedCount !== 1 ? "s" : ""}.
               </p>
+              <DuplicateCandidatesList duplicates={duplicates} />
               <Button className="mt-6" onClick={handleClose}>
                 Done
               </Button>
