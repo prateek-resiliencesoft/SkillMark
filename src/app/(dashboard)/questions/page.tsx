@@ -45,6 +45,7 @@ import {
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { exportToXlsx } from "@/lib/export-xlsx";
+import { dedupeQuestionsForBankList } from "@/lib/question-bank-list-dedupe";
 import { trpc } from "@/lib/trpc/client";
 import {
     ArrowDown,
@@ -150,6 +151,10 @@ interface QuestionRow {
   starterCode: unknown;
   createdAt: string | Date;
   interview?: { id: string; title: string };
+  /** Present after bank-list dedupe; all interview-scoped copies of this text+type. */
+  ids?: string[];
+  interviewTitles?: string[];
+  occurrenceCount?: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -206,7 +211,11 @@ function getSortValue(q: QuestionRow, key: SortKey): string | number {
     case "type":
       return q.type;
     case "interview":
-      return (q.interview?.title ?? "").toLowerCase();
+      return (
+        q.interviewTitles?.[0] ??
+        q.interview?.title ??
+        ""
+      ).toLowerCase();
     case "date":
       return new Date(q.createdAt).getTime();
   }
@@ -359,14 +368,21 @@ export default function QuestionsPage() {
     setPage(0);
   };
 
-  const toggleSelect = useCallback((id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+  const rowIds = useCallback((q: QuestionRow) => q.ids ?? [q.id], []);
+
+  const toggleSelect = useCallback(
+    (q: QuestionRow) => {
+      const ids = rowIds(q);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        const allSelected = ids.every((id) => next.has(id));
+        if (allSelected) for (const id of ids) next.delete(id);
+        else for (const id of ids) next.add(id);
+        return next;
+      });
+    },
+    [rowIds],
+  );
 
   const isFiltering =
     searchQuery.trim() || typeFilter !== "ALL" || timeRange !== "ALL";
@@ -395,6 +411,9 @@ export default function QuestionsPage() {
       );
     }
 
+    // Same wording on many interviews = many DB rows; show once in the bank list.
+    result = dedupeQuestionsForBankList(result);
+
     if (sortKey) {
       result = [...result].sort((a, b) => {
         const aVal = getSortValue(a, sortKey);
@@ -421,7 +440,7 @@ export default function QuestionsPage() {
     (page + 1) * pageSize,
   );
 
-  const pageIds = paginatedQuestions.map((q) => q.id);
+  const pageIds = paginatedQuestions.flatMap((q) => rowIds(q));
   const allPageSelected =
     pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
   const somePageSelected = pageIds.some((id) => selectedIds.has(id));
@@ -440,12 +459,16 @@ export default function QuestionsPage() {
 
   const handleExport = useCallback(() => {
     const rows = processedQuestions.map((q) => ({
-      [isZh ? "面试" : "Interview"]: q.interview?.title ?? "",
+      [isZh ? "面试" : "Interview"]:
+        (q.interviewTitles?.length
+          ? q.interviewTitles.join("; ")
+          : q.interview?.title) ?? "",
       [isZh ? "题目" : "Question"]: q.text,
       [isZh ? "描述" : "Description"]: q.description ?? "",
       [isZh ? "类型" : "Type"]:
         questionTypeMeta[q.type as keyof typeof questionTypeMeta]?.label ??
         q.type,
+      [isZh ? "出现次数" : "Occurrences"]: q.occurrenceCount ?? 1,
       [isZh ? "创建时间" : "Created"]: new Date(q.createdAt).toLocaleString(
         undefined,
         {
@@ -692,20 +715,33 @@ export default function QuestionsPage() {
                     questionTypeMeta[q.type as keyof typeof questionTypeMeta] ??
                     questionTypeMeta.OPEN_ENDED;
                   const TypeIcon = meta.icon;
+                  const ids = rowIds(q);
+                  const selected =
+                    ids.length > 0 && ids.every((id) => selectedIds.has(id));
+                  const titles =
+                    q.interviewTitles?.length
+                      ? q.interviewTitles
+                      : q.interview?.title
+                        ? [q.interview.title]
+                        : [];
+                  const interviewLabel =
+                    titles.length === 0
+                      ? "-"
+                      : titles.length === 1
+                        ? titles[0]
+                        : `${titles[0]} (+${titles.length - 1})`;
                   return (
                     <TableRow
-                      key={q.id}
-                      data-state={
-                        selectedIds.has(q.id) ? "selected" : undefined
-                      }
+                      key={ids.join("-") || q.id}
+                      data-state={selected ? "selected" : undefined}
                     >
                       <TableCell
                         onClick={(e) => e.stopPropagation()}
                         className="w-10"
                       >
                         <Checkbox
-                          checked={selectedIds.has(q.id)}
-                          onCheckedChange={() => toggleSelect(q.id)}
+                          checked={selected}
+                          onCheckedChange={() => toggleSelect(q)}
                         />
                       </TableCell>
                       <TableCell className="max-w-md">
@@ -722,8 +758,11 @@ export default function QuestionsPage() {
                           {meta.label}
                         </Badge>
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {q.interview?.title ?? "-"}
+                      <TableCell
+                        className="text-muted-foreground"
+                        title={titles.join(", ") || undefined}
+                      >
+                        {interviewLabel}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-muted-foreground">
                         {new Date(q.createdAt).toLocaleDateString(undefined, {
