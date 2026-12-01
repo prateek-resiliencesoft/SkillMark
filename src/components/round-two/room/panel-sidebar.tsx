@@ -547,9 +547,12 @@ function TranscriptTab({ live }: { live: LiveData | undefined }) {
   }, [n]);
   if (!n) {
     return (
-      <p className="rounded-xl border border-dashed p-5 text-center text-sm text-muted-foreground">
-        Live transcript appears once people start talking.
-      </p>
+      <div className="space-y-2 rounded-xl border border-dashed p-5 text-center text-sm text-muted-foreground">
+        <p>Live transcript appears once people start talking.</p>
+        {live?.transcriptEmptyHint ? (
+          <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400">{live.transcriptEmptyHint}</p>
+        ) : null}
+      </div>
     );
   }
   return (

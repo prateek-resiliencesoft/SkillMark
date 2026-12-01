@@ -687,6 +687,11 @@ export const roundTwoRouter = router({
       liveSummary: r.liveSummary,
       coveredQuestionIds: r.coveredQuestionIds ?? [],
       transcript,
+      /** Temporary debug for empty live transcript (agent / STT). */
+      transcriptEmptyHint:
+        r.status === "live" && transcript.length === 0
+          ? "No lines yet. Live text needs the round2-agent service + STT keys (Settings → AI → Round 2 transcript). Check app logs: api/round-two/agent/rooms and api/round-two/agent/transcript; agent logs: poll / joined / audio / segment saved."
+          : null,
       copilot,
       flags: copilot.flatMap((c) => c.flags ?? []),
       liveScores: latestScores ? { ...(latestScores.payload as LiveScoring), at: latestScores.createdAt as string } : null,
