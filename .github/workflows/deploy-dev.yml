@@ -121,10 +121,38 @@ jobs:
             /opt/skillmark-dev/keep-caddy-dev.sh || true
 
             echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
-            docker pull "${APP_REF}"
-            docker tag "${APP_REF}" skillmark-app:dev
-            docker pull "${VOICE_REF}"
-            docker tag "${VOICE_REF}" skillmark-voice:dev
+
+            # Free space before pull. containerd "failed commit … rename … ingest" often =
+            # full disk or a corrupted ingest dir from a previous interrupted pull.
+            echo "disk before prune:"
+            df -h / /var/lib/docker /var/lib/containerd 2>/dev/null || df -h /
+            docker image prune -af >/dev/null || true
+            docker builder prune -af >/dev/null || true
+            # Stale containerd ingest leftovers (safe if empty).
+            sudo find /var/lib/containerd/io.containerd.content.v1.content/ingest -mindepth 1 -maxdepth 1 -type d -mmin +30 -exec rm -rf {} + 2>/dev/null || true
+            echo "disk after prune:"
+            df -h / /var/lib/docker /var/lib/containerd 2>/dev/null || df -h /
+
+            pull_tag() {
+              local ref="$1" tag="$2"
+              local attempt=1
+              while [ "$attempt" -le 3 ]; do
+                if docker pull "$ref"; then
+                  docker tag "$ref" "$tag"
+                  return 0
+                fi
+                echo "docker pull failed for ${ref} (attempt ${attempt}/3)" >&2
+                df -h / /var/lib/docker /var/lib/containerd 2>/dev/null || true
+                docker image prune -af >/dev/null || true
+                sudo systemctl restart containerd 2>/dev/null || true
+                sleep 15
+                attempt=$((attempt + 1))
+              done
+              echo "docker pull failed after 3 attempts: ${ref}" >&2
+              return 1
+            }
+            pull_tag "${APP_REF}" skillmark-app:dev
+            pull_tag "${VOICE_REF}" skillmark-voice:dev
 
             DC=(docker compose -f /opt/skillmark-dev/docker-compose.dev.yml --env-file /opt/skillmark-dev/.env.dev -p skillmark-dev)
             app_up=0
