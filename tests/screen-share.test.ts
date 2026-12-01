@@ -154,4 +154,24 @@ describe("client and server wiring (source checks)", async () => {
     assert.match(slug, /<ScreenShareGate/);
     assert.match(slug, /optional=\{isPreview\}/);
   });
+
+  it("re-records screen_share/started after a prior stopped event and syncs active streams before start", () => {
+    const preflightServer = readFileSync("src/lib/preflight-server.ts", "utf8");
+    const tracker = readFileSync("src/hooks/use-preflight-tracker.tsx", "utf8");
+    const gate = readFileSync("src/components/session/screen-share-gate.tsx", "utf8");
+
+    const latestFn = preflightServer.slice(
+      preflightServer.indexOf("async function findLatestForType"),
+      preflightServer.indexOf("async function touchSession"),
+    );
+    assert.ok(latestFn.includes(".eq(\"type\", type)"));
+    assert.equal(latestFn.includes(".eq(\"status\""), false);
+    assert.match(latestFn, /if \(ids\.sessionId\) q = q\.eq\("sessionId", ids\.sessionId\)/);
+
+    assert.match(tracker, /if \(res\.ok\) return true/);
+    assert.match(gate, /if \(getStoredScreenStream\(\) !== stream\) return/);
+    assert.match(onboarding, /bindScreenStreamStop\(/);
+    assert.match(onboarding, /await report\("screen_share", "started"\)/);
+    assert.match(onboarding, /if \(!oneTimeLink\)/);
+  });
 });

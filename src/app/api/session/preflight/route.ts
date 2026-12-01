@@ -21,7 +21,7 @@ export async function POST(req: Request) {
     const sessionId = typeof body?.sessionId === "string" ? body.sessionId.slice(0, 64) : undefined;
     const limited = checkRateLimit(
       `session:preflight:${token || sessionId || clientIp(req)}`,
-      40,
+      80,
     );
     if (limited) return limited;
 
