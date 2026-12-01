@@ -3,6 +3,8 @@
 import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { listDurationSeconds } from "@/lib/session-activity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useColumnResize } from "@/hooks/use-column-resize";
+import { RotateCcw } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -149,6 +151,8 @@ export interface SessionsTableProps {
   searchPlaceholder?: string;
   emptyFilterMessage?: string;
   emptyMessage?: string;
+  /** localStorage key suffix for resized column widths. */
+  columnStorageKey?: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -242,12 +246,14 @@ function getSortValue(session: SessionRow, key: SortKey): string | number {
 /* ------------------------------------------------------------------ */
 
 function SortableHead({
+  colKey,
   label,
   sortKey,
   activeKey,
   direction,
   onSort,
 }: {
+  colKey?: string;
   label: string;
   sortKey: SortKey;
   activeKey: SortKey | null;
@@ -257,6 +263,7 @@ function SortableHead({
   const isActive = activeKey === sortKey;
   return (
     <TableHead
+      data-col={colKey}
       aria-sort={isActive ? (direction === "asc" ? "ascending" : "descending") : "none"}
       className="p-0 whitespace-nowrap"
     >
@@ -311,7 +318,10 @@ export function SessionsTable({
   emptyFilterMessage = "No sessions match your search.",
   emptyMessage = "No sessions found.",
   server,
+  columnStorageKey,
 }: SessionsTableProps) {
+  const colTableRef = useRef<HTMLTableElement>(null);
+  const colResize = useColumnResize(colTableRef, columnStorageKey ?? (showInterviewColumn ? "sessions-table" : "interview-results"));
   const { toast } = useToast();
   const utils = trpc.useUtils();
   const { can: canPerm } = useOrgPermissions();
@@ -851,11 +861,11 @@ export function SessionsTable({
         ) : (
           <>
             <div className="overflow-x-auto code-scrollbar">
-              <Table className="border-collapse">
+              <Table ref={colTableRef} className="border-collapse">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
                     {/* Frozen left: checkbox + first column */}
-                    <TableHead className="sticky left-0 z-20 min-w-[180px] bg-background shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">
+                    <TableHead data-col="__name" className="sticky left-0 z-20 min-w-[180px] bg-background shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">
                       <div className="flex items-center gap-3">
                         <Checkbox
                           checked={
@@ -894,6 +904,7 @@ export function SessionsTable({
                     {dynamicColumns.map((col) => (
                       <SortableHead
                         key={col.key}
+                        colKey={col.key}
                         label={col.label}
                         sortKey={col.sortKey}
                         activeKey={sortKey}
@@ -903,7 +914,7 @@ export function SessionsTable({
                     ))}
 
                     {/* Frozen right: gear icon */}
-                    <TableHead className="sticky right-0 z-20 w-20 bg-background shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.1)]">
+                    <TableHead data-col="__settings" data-col-fixed className="sticky right-0 z-20 w-20 bg-background shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.1)]">
                       <Popover>
                         <PopoverTrigger asChild>
                           <Button
@@ -947,6 +958,18 @@ export function SessionsTable({
                                   )}
                                 </div>
                               ))}
+                          </div>
+                          <div className="mt-1 border-t pt-1">
+                            <button
+                              type="button"
+                              className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+                              disabled={!colResize.isCustom}
+                              onClick={colResize.reset}
+                              title="Drag a column edge in the header to resize it"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" aria-hidden />
+                              Reset column widths
+                            </button>
                           </div>
                         </PopoverContent>
                       </Popover>

@@ -106,8 +106,10 @@ import {
     UserPlus,
     Users,
     X,
+    RotateCcw,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useColumnResize } from "@/hooks/use-column-resize";
 import { CandidateDetailSheet } from "@/components/candidates/candidate-detail-sheet";
 import { CandidateCreateDialog } from "./candidate-create-dialog";
 import { CandidateImportDialog } from "./candidate-import-dialog";
@@ -240,12 +242,14 @@ const DECISION_FILTERS = [
 /* ------------------------------------------------------------------ */
 
 function SortableHead({
+  colKey,
   label,
   sortKey,
   activeKey,
   direction,
   onSort,
 }: {
+  colKey?: string;
   label: string;
   sortKey: SortKey;
   activeKey: SortKey | null;
@@ -255,6 +259,7 @@ function SortableHead({
   const isActive = activeKey === sortKey;
   return (
     <TableHead
+      data-col={colKey}
       aria-sort={isActive ? (direction === "asc" ? "ascending" : "descending") : "none"}
       className="p-0 whitespace-nowrap"
     >
@@ -286,6 +291,8 @@ export function CandidateManager({
   interviewId,
   onViewSession,
 }: CandidateManagerProps) {
+  const colTableRef = useRef<HTMLTableElement>(null);
+  const colResize = useColumnResize(colTableRef, "interview-sessions");
   const { toast } = useToast();
   const utils = trpc.useUtils();
   const { can: canPerm } = useOrgPermissions();
@@ -933,11 +940,11 @@ export function CandidateManager({
           <>
             <div className="overflow-x-auto code-scrollbar">
               <TooltipProvider delayDuration={150}>
-              <Table className="border-collapse">
+              <Table ref={colTableRef} className="border-collapse">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
                     {/* Frozen left: checkbox + name (single cell to avoid gap) */}
-                    <TableHead className="sticky left-0 z-20 min-w-[180px] bg-background shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">
+                    <TableHead data-col="__name" className="sticky left-0 z-20 min-w-[180px] bg-background shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">
                       <div className="flex items-center gap-3">
                         <Checkbox
                           checked={
@@ -980,6 +987,7 @@ export function CandidateManager({
                         col.sortKey ? (
                           <SortableHead
                             key={col.key}
+                            colKey={col.key}
                             label={col.label}
                             sortKey={col.sortKey}
                             activeKey={sortKey}
@@ -996,7 +1004,7 @@ export function CandidateManager({
                         ),
                       )}
                     {/* Frozen right: gear icon */}
-                    <TableHead className="sticky right-0 z-20 w-10 bg-background shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.1)]">
+                    <TableHead data-col="__settings" data-col-fixed className="sticky right-0 z-20 w-10 bg-background shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.1)]">
                       <Popover>
                         <PopoverTrigger asChild>
                           <Button
@@ -1043,6 +1051,18 @@ export function CandidateManager({
                                   )}
                                 </div>
                               ))}
+                          </div>
+                          <div className="mt-1 border-t pt-1">
+                            <button
+                              type="button"
+                              className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+                              disabled={!colResize.isCustom}
+                              onClick={colResize.reset}
+                              title="Drag a column edge in the header to resize it"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" aria-hidden />
+                              Reset column widths
+                            </button>
                           </div>
                         </PopoverContent>
                       </Popover>
