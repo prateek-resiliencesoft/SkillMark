@@ -4,6 +4,7 @@ import { createLogger } from "@/lib/logger";
 import { agentIdentity } from "@/lib/round-two/types";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { isAgentRequest } from "@/server/round-two/agent-auth";
+import { markAgentPoll } from "@/server/round-two/agent-seen";
 import { roundTwoSttLanguages } from "@/server/round-two/media";
 import { resolveRoundTwoStt } from "@/server/round-two/stt";
 
@@ -24,6 +25,7 @@ export async function GET(req: Request) {
     log.warn("liveKitConfig missing — returning empty rooms");
     return NextResponse.json({ rooms: [] });
   }
+  markAgentPoll();
   const { data } = await supabaseAdmin
     .from("round_two_interviews")
     .select('id, "livekitRoom", "organizationId", "sourceSessionId"')
