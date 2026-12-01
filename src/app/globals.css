@@ -2,15 +2,18 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Theme circle wipe: blur outgoing theme; sharp where new theme covers. */
+/*
+ * MagicUI theme wipe + soft blur:
+ * - old theme (uncovered) stays lightly blurred
+ * - new theme is sharp and expands via clip-path (deblur as it covers)
+ */
 html[data-theme-vt="active"]::view-transition-old(root),
 html[data-theme-vt="active"]::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
 }
 html[data-theme-vt="active"]::view-transition-old(root) {
-  /* Soft blur — old theme stays frosted until the wipe covers it. */
-  filter: blur(6px);
+  filter: blur(4px);
   z-index: 1;
 }
 html[data-theme-vt="active"]::view-transition-new(root) {
@@ -20,7 +23,7 @@ html[data-theme-vt="active"]::view-transition-new(root) {
 }
 @supports (view-transition-name: none) {
   ::view-transition-group(root) {
-    animation-duration: var(--theme-vt-duration, 700ms);
+    animation-duration: var(--theme-vt-duration, 500ms);
   }
 }
 
