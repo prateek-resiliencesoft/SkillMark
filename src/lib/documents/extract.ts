@@ -14,6 +14,7 @@ import { loadOrgAiCredentials } from "@/lib/ai/credentials";
 import { stripPageDecorations } from "@/lib/documents/candidate-name";
 import { sanitizeCvMarkdown } from "@/lib/documents/cv-sanitize";
 import { assertZipWithinLimits, htmlToMarkdown, normalise } from "@/lib/documents/docx-safety";
+import { joinPdfTextLine } from "@/lib/documents/pdf-text-layout";
 import { budgetSignal, isAbortError, VISION_CALL_TIMEOUT_MS } from "@/lib/ai/fail-fast";
 import { classifyAiFailure, isAuthError, isQuotaError, keyChainExhaustedError } from "@/lib/ai/key-chain";
 import { createLogger } from "@/lib/logger";
@@ -37,6 +38,7 @@ const mammoth = require("mammoth") as {
 interface PdfTextItem {
   str: string;
   transform: number[];
+  width?: number;
   hasEOL?: boolean;
 }
 interface PdfPage {
@@ -128,29 +130,19 @@ async function extractDocx(buffer: Buffer): Promise<ExtractedDocument> {
  */
 async function renderPdfPage(page: PdfPage): Promise<string> {
   const { items } = await page.getTextContent({ normalizeWhitespace: true, disableCombineTextItems: false });
-  const lines = new Map<number, { x: number; str: string }[]>();
+  const lines = new Map<number, { x: number; str: string; w: number; fontSize: number }[]>();
   for (const item of items) {
     if (!item.str.trim()) continue;
+    const fontSize = Math.abs(item.transform[0]) || Math.abs(item.transform[3]) || 12;
     const y = Math.round(item.transform[5] / 3) * 3; // bucket ~3pt baselines
     const x = item.transform[4];
+    const w = typeof item.width === "number" && item.width > 0 ? item.width : item.str.length * fontSize * 0.5;
     if (!lines.has(y)) lines.set(y, []);
-    lines.get(y)!.push({ x, str: item.str });
+    lines.get(y)!.push({ x, str: item.str, w, fontSize });
   }
   const text = Array.from(lines.entries())
     .sort((a, b) => b[0] - a[0])
-    .map(([, parts]) => {
-      parts.sort((a, b) => a.x - b.x);
-      // Wide horizontal gaps become column separators.
-      let line = "";
-      let lastX = -Infinity;
-      for (const p of parts) {
-        if (line && p.x - lastX > 40) line += "  |  ";
-        else if (line && !line.endsWith(" ")) line += " ";
-        line += p.str;
-        lastX = p.x + p.str.length * 4;
-      }
-      return line;
-    })
+    .map(([, parts]) => joinPdfTextLine(parts))
     .join("\n");
   return `${text}\n\f`;
 }
