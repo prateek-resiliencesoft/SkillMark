@@ -190,7 +190,7 @@ export const batchRouter = router({
       .from("candidates")
       .select(
         // Slim columns: no full profile (CV text) or AI report; question count only.
-        `${CANDIDATE_LIST_COLUMNS}, ${CANDIDATE_BATCH_PROFILE_PATHS}, session:sessions!candidates_sessionId_fkey(id, status, reportStatus, startedAt, completedAt, createdAt, interviewBeganAt, lastHeartbeatAt, lastActivityAt, totalDurationSeconds, endReason), interview:interviews(id, title, questions(count))`,
+        `${CANDIDATE_LIST_COLUMNS}, ${CANDIDATE_BATCH_PROFILE_PATHS}, session:sessions!candidates_sessionId_fkey(id, status, reportStatus, startedAt, completedAt, createdAt, interviewBeganAt, lastHeartbeatAt, lastActivityAt, totalDurationSeconds, endReason, preflightStep), interview:interviews(id, title, questions(count))`,
       )
       .eq("batchId", input.id)
       .order("createdAt", { ascending: true });
@@ -224,12 +224,17 @@ export const batchRouter = router({
       sessionId: (c.session?.id as string | undefined) ?? null,
       session: c.session
         ? {
+            id: (c.session.id as string | undefined) ?? null,
             status: (c.session.status as string | undefined) ?? "NOT_STARTED",
+            reportStatus: (c.session.reportStatus as string | undefined) ?? null,
             startedAt: (c.session.startedAt as string | undefined) ?? null,
             createdAt: (c.session.createdAt as string | undefined) ?? null,
+            completedAt: (c.session.completedAt as string | undefined) ?? null,
             interviewBeganAt: (c.session.interviewBeganAt as string | undefined) ?? null,
             lastHeartbeatAt: (c.session.lastHeartbeatAt as string | undefined) ?? null,
             lastActivityAt: (c.session.lastActivityAt as string | undefined) ?? null,
+            endReason: (c.session.endReason as string | undefined) ?? null,
+            preflightStep: (c.session.preflightStep as string | undefined) ?? null,
           }
         : null,
       startedAt: (c.session?.startedAt as string | undefined) ?? null,

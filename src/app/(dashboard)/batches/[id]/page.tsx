@@ -6,9 +6,12 @@ import { useColumnResize } from "@/hooks/use-column-resize";
 import { BulkCvGenerator, FlagsPopover } from "@/components/batch/bulk-cv-generator";
 import { EditBatchDialog } from "@/components/batch/edit-batch-dialog";
 import { SendInvitesDialog } from "@/components/batch/send-invites-dialog";
-import { ExpiredBadge, ExtendExpiryDialog } from "@/components/candidates/extend-expiry-dialog";
+import { ExtendExpiryDialog } from "@/components/candidates/extend-expiry-dialog";
 import { LeftFollowupAction } from "@/components/candidates/left-followup-action";
 import { PhoneInput, cleanPhone } from "@/components/interview/candidate-form";
+import { SessionStatusCell } from "@/components/sessions/session-table-cells";
+import { formatSessionStatusLabel } from "@/lib/preflight";
+import { decisionDisplay } from "@/lib/session-status-display";
 import {
   CompletionNotifyPicker,
   readyCompletionNotifyMembers,
@@ -42,7 +45,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ToastAction } from "@/components/ui/toast";
 import { useToast } from "@/hooks/use-toast";
 import { exportToXlsx } from "@/lib/export-xlsx";
-import { decisionStatusLabel } from "@/lib/candidate-decision";
 import { leftFollowupState, needsLeftFollowup } from "@/lib/left-followup";
 import { isLinkExpired, needsFreshInviteLink } from "@/lib/session-link";
 import { trpc } from "@/lib/trpc/client";
@@ -75,19 +77,53 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 type Status = "NOT_STARTED" | "IN_PROGRESS" | "COMPLETED" | "ABANDONED" | "DISQUALIFIED";
-const STATUS_META: Record<Status, { label: string; className: string }> = {
-  NOT_STARTED: { label: "Not started", className: "bg-muted text-muted-foreground" },
-  IN_PROGRESS: { label: "In progress", className: "bg-blue-100 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300" },
-  COMPLETED: { label: "Completed", className: "bg-green-100 text-green-800 dark:bg-green-950/40 dark:text-green-300" },
-  ABANDONED: { label: "Left early", className: "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300" },
-  DISQUALIFIED: { label: "Disqualified", className: "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300" },
-};
 
 type Filter = "all" | "pending" | "expired" | Status;
 
-function isInviteExpired(c: { expiresAt?: string | null; status: Status; completedAt?: string | null }): boolean {
+type BatchSession = {
+  id?: string | null;
+  status?: string | null;
+  reportStatus?: string | null;
+  startedAt?: string | null;
+  createdAt?: string | null;
+  completedAt?: string | null;
+  interviewBeganAt?: string | null;
+  lastHeartbeatAt?: string | null;
+  lastActivityAt?: string | null;
+  endReason?: string | null;
+  preflightStep?: string | null;
+} | null;
+
+/** Same recruiter-facing Round 1 label as /sessions. */
+function batchStatusLabel(session: BatchSession): string {
+  return formatSessionStatusLabel(session);
+}
+
+function isInviteExpired(c: {
+  expiresAt?: string | null;
+  status: Status;
+  completedAt?: string | null;
+  session?: BatchSession;
+}): boolean {
   if (c.completedAt) return false;
-  return isLinkExpired({ session: { status: c.status }, expiresAt: c.expiresAt });
+  return isLinkExpired({
+    session: c.session ?? { status: c.status },
+    expiresAt: c.expiresAt,
+  });
+}
+
+function batchNeedsLivePoll(c: {
+  status?: string | null;
+  session?: BatchSession;
+}): boolean {
+  const st = c.session?.status ?? c.status ?? "NOT_STARTED";
+  const report = c.session?.reportStatus;
+  return (
+    st === "NOT_STARTED" ||
+    st === "IN_PROGRESS" ||
+    report === "PENDING" ||
+    report === "GENERATING"
+  );
 }
 
 export default function BatchDetailPage() {
@@ -101,19 +137,14 @@ export default function BatchDetailPage() {
   const batch = trpc.batch.getById.useQuery(
     { id },
     {
-      staleTime: 15_000,
+      staleTime: 10_000,
+      refetchOnWindowFocus: true,
       refetchInterval: (data) => {
-        const rows = (data as { candidates?: { session?: { status?: string; reportStatus?: string } | null }[] } | undefined)
+        const rows = (data as { candidates?: { status?: string; session?: BatchSession }[] } | undefined)
           ?.candidates;
         if (!rows?.length) return false;
-        return rows.some(
-          (c) =>
-            c.session?.status === "IN_PROGRESS" ||
-            c.session?.reportStatus === "PENDING" ||
-            c.session?.reportStatus === "GENERATING",
-        )
-          ? 30_000
-          : false;
+        // Keep polling while anyone is pending / live / report generating so badges match /sessions.
+        return rows.some((c) => batchNeedsLivePoll(c)) ? 20_000 : false;
       },
     },
   );
@@ -298,7 +329,7 @@ export default function BatchDetailPage() {
         Name: c.name,
         Email: c.email ?? "",
         Phone: c.phone ?? "",
-        Status: STATUS_META[c.status].label,
+        Status: batchStatusLabel(c.session),
         "Tech stack": c.profile?.techStack.join(", ") ?? "",
         "Experience (yrs)": c.profile?.totalExperienceYears ?? "",
         "Email invite": c.emailStatus ?? "",
@@ -645,35 +676,45 @@ export default function BatchDetailPage() {
                       </p>
                     </TableCell>
                     <TableCell className="min-w-[160px]">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span className={cn("inline-block rounded-full px-2 py-0.5 text-xs font-medium", STATUS_META[c.status].className)}>
-                          {STATUS_META[c.status].label}
-                        </span>
-                        {decisionStatusLabel(c.decisionStatus) ? (
-                          <Badge
-                            variant="outline"
-                            className={cn(
-                              "font-normal",
-                              c.decisionStatus === "approved" && "border-green-600 text-green-700",
-                              c.decisionStatus === "rejected" && "border-red-600 text-red-700",
-                              c.decisionStatus === "followup_sent" && "border-amber-600 text-amber-700",
+                      {(() => {
+                        const r1Finished =
+                          c.status === "COMPLETED" || c.status === "DISQUALIFIED";
+                        const decision = decisionDisplay(c.decisionStatus, r1Finished);
+                        const linkExpired = isInviteExpired(c);
+                        return (
+                          <>
+                            <SessionStatusCell
+                              r1Label={batchStatusLabel(c.session)}
+                              session={c.session}
+                              linkExpired={linkExpired}
+                            >
+                              {decision ? (
+                                <Badge
+                                  variant="outline"
+                                  className={cn(
+                                    "font-normal",
+                                    c.decisionStatus === "approved" && "border-green-600 text-green-700",
+                                    c.decisionStatus === "rejected" && "border-red-600 text-red-700",
+                                    c.decisionStatus === "followup_sent" && "border-amber-600 text-amber-700",
+                                  )}
+                                >
+                                  {decision.label}
+                                </Badge>
+                              ) : null}
+                            </SessionStatusCell>
+                            {b.canEdit && linkExpired && (
+                              <button
+                                type="button"
+                                onClick={() => setExtendFor({ id: c.id, name: c.name, expiresAt: c.expiresAt })}
+                                className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                              >
+                                <CalendarClock className="h-3 w-3" />
+                                Extend expiry
+                              </button>
                             )}
-                          >
-                            {decisionStatusLabel(c.decisionStatus)}
-                          </Badge>
-                        ) : null}
-                        {isInviteExpired(c) && <ExpiredBadge />}
-                      </div>
-                      {b.canEdit && isInviteExpired(c) && (
-                        <button
-                          type="button"
-                          onClick={() => setExtendFor({ id: c.id, name: c.name, expiresAt: c.expiresAt })}
-                          className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
-                        >
-                          <CalendarClock className="h-3 w-3" />
-                          Extend expiry
-                        </button>
-                      )}
+                          </>
+                        );
+                      })()}
 
                       <p className="mt-1 text-xs text-muted-foreground">
                         {c.questionCount} questions
