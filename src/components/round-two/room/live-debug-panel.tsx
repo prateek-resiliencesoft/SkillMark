@@ -6,7 +6,7 @@ import { CANDIDATE_IDENTITY_PREFIX, USER_IDENTITY_PREFIX } from "@/lib/round-two
 import { cn } from "@/lib/utils";
 import { useRoomContext } from "@livekit/components-react";
 import { RoomEvent, Track } from "livekit-client";
-import { ChevronDown, ChevronUp, ScrollText } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Copy, ScrollText } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 type LiveSlice = {
@@ -82,13 +82,16 @@ export function RoomLiveDebugPanel({
   const room = useRoomContext();
   const [open, setOpen] = useState(true);
   const [logs, setLogs] = useState<LogLine[]>([]);
-  const bottom = useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = useState(false);
+  const logPane = useRef<HTMLDivElement>(null);
+  const stickBottom = useRef(true);
   const seenTranscript = useRef<Set<string>>(new Set());
   const lastHint = useRef<string | null>(null);
   const lastBoardSig = useRef("");
   const lastCodeSig = useRef("");
   const lastDiagSig = useRef("");
   const lastRemotes = useRef("");
+  const lastSpeakers = useRef("");
 
   const coding = useMemo(() => codeFromSnapshot(remoteCoding?.data), [remoteCoding?.data]);
   const transcript = live?.transcript ?? [];
@@ -98,14 +101,17 @@ export function RoomLiveDebugPanel({
     setLogs((p) => pushCap(p, { t: Date.now(), kind, msg }));
   };
 
+  // Scroll only inside the log pane — never scrollIntoView (that jumps the whole room UI).
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: "end" });
-  }, [logs.length, transcript.length, coding?.code, open]);
+    const el = logPane.current;
+    if (!el || !stickBottom.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [logs.length, open]);
 
   // LiveKit room lifecycle — who joins, tracks, speaking.
   useEffect(() => {
     if (!room) return;
-    add("room", `connected as ${room.localParticipant.identity} · state=${room.state}`);
+    add("room", `connected as ${room.localParticipant.identity || "(no id yet)"} · state=${room.state}`);
 
     const onJoin = (p: { identity: string; name?: string }) => {
       add("join", `${whoLabel(p.identity, p.name)} joined`);
@@ -118,6 +124,8 @@ export function RoomLiveDebugPanel({
     };
     const onSpeak = () => {
       const speakers = room.activeSpeakers.map((p) => whoLabel(p.identity, p.name)).join(", ") || "(silence)";
+      if (speakers === lastSpeakers.current) return;
+      lastSpeakers.current = speakers;
       add("speak", speakers);
     };
     const onData = (payload: Uint8Array, participant?: { identity?: string } | undefined, _?: unknown, topic?: string) => {
@@ -163,20 +171,24 @@ export function RoomLiveDebugPanel({
   useEffect(() => {
     if (!dbg) return;
     const audio = dbg.agentAudio;
+    // Ignore poll-age churn — only log when STT/secret/audio peaks/error change.
     const sig = JSON.stringify({
-      age: dbg.agentAgeMs,
+      secret: dbg.secretOk,
       stt: dbg.sttProviders,
       peaks: audio?.peaks,
       err: audio?.lastError,
-      at: audio?.at,
+      at: audio?.at ?? null,
     });
     if (sig === lastDiagSig.current) return;
+    const first = !lastDiagSig.current;
     lastDiagSig.current = sig;
-    const age = dbg.agentAgeMs == null ? "never" : `${Math.round(dbg.agentAgeMs / 1000)}s ago`;
-    add(
-      "agent",
-      `poll=${age} secret=${dbg.secretOk ? "ok" : "MISSING"} stt=[${dbg.sttProviders.join(", ") || "none"}]`,
-    );
+    if (first) {
+      const age = dbg.agentAgeMs == null ? "never" : `${Math.round(dbg.agentAgeMs / 1000)}s ago`;
+      add(
+        "agent",
+        `poll=${age} secret=${dbg.secretOk ? "ok" : "MISSING"} stt=[${dbg.sttProviders.join(", ") || "none"}]`,
+      );
+    }
     if (audio?.peaks?.length) {
       for (const p of audio.peaks) {
         add(
@@ -184,6 +196,8 @@ export function RoomLiveDebugPanel({
           `${whoLabel(p.identity)} peakRms=${p.peakRms} frames=${p.frames} utterances=${p.utterances}${p.tip ? ` ${p.tip}` : ""}`,
         );
       }
+    } else if (!first && !audio) {
+      add("agent", "still no hear posts — transcriber not attaching room audio");
     }
     if (audio?.lastError) add("stt", `agent error: ${audio.lastError}`);
   }, [dbg]);
@@ -228,6 +242,28 @@ export function RoomLiveDebugPanel({
     add("draw", `whiteboard snapshot ${remoteWhiteboard.data.length} chars (task ${remoteWhiteboard.taskId})`);
   }, [remoteWhiteboard?.taskId, remoteWhiteboard?.data?.length]);
 
+  const copyLogs = async () => {
+    const header = [
+      `round debug · ${candidateName ?? "candidate"} · status=${live?.status ?? "?"}`,
+      `agentAgeMs=${dbg?.agentAgeMs ?? "null"} secretOk=${dbg?.secretOk} stt=${dbg?.sttProviders?.join(",") ?? ""}`,
+      `transcriptLines=${transcript.length} hint=${live?.transcriptEmptyHint ?? ""}`,
+      `agentAudio=${JSON.stringify(dbg?.agentAudio ?? null)}`,
+      "--- process log ---",
+    ].join("\n");
+    const body = logs.map((l) => `${hhmmss(l.t)}\t${l.kind}\t${l.msg}`).join("\n");
+    const tx = transcript
+      .map((s) => `${s.speakerRole}\t${s.startMs}-${s.endMs}\t${s.text}`)
+      .join("\n");
+    const text = `${header}\n${body}\n--- transcript ---\n${tx || "(empty)"}\n`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* ignore */
+    }
+  };
+
   return (
     <div className="shrink-0 border-t bg-zinc-950 text-zinc-100">
       <div className="flex flex-wrap items-center gap-2 px-3 py-1.5">
@@ -238,7 +274,18 @@ export function RoomLiveDebugPanel({
           {live?.status ? ` · ${live.status}` : ""}
           {dbg?.agentAgeMs != null ? ` · agent ${Math.round(dbg.agentAgeMs / 1000)}s` : " · agent ?"}
           {dbg?.sttProviders?.length ? ` · ${dbg.sttProviders.join("→")}` : ""}
+          {dbg?.agentAudio ? " · hear=yes" : " · hear=no"}
         </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="h-7 gap-1 px-2 text-zinc-300 hover:bg-zinc-800 hover:text-white"
+          onClick={() => void copyLogs()}
+        >
+          {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+          {copied ? "Copied" : "Copy logs"}
+        </Button>
         <Button
           type="button"
           size="sm"
@@ -251,12 +298,19 @@ export function RoomLiveDebugPanel({
         </Button>
       </div>
       {open && (
-        <div className="grid max-h-[48vh] grid-cols-1 gap-0 border-t border-zinc-800 lg:grid-cols-3">
-          <section className="min-h-0 overflow-auto border-b border-zinc-800 p-2 lg:border-b-0 lg:border-r">
-            <h3 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+        <div className="grid h-[36vh] max-h-[36vh] grid-cols-1 gap-0 border-t border-zinc-800 lg:grid-cols-3">
+          <section className="flex min-h-0 flex-col border-b border-zinc-800 p-2 lg:border-b-0 lg:border-r">
+            <h3 className="mb-1 shrink-0 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
               Process log (join / speak / hear / say / type)
             </h3>
-            <div className="space-y-0.5 font-mono text-[11px] leading-snug">
+            <div
+              ref={logPane}
+              className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain font-mono text-[11px] leading-snug"
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                stickBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+              }}
+            >
               {logs.length === 0 && <p className="text-zinc-500">Waiting for room events…</p>}
               {logs.map((l, i) => (
                 <div key={`${l.t}-${i}`} className="flex gap-2">
@@ -285,7 +339,6 @@ export function RoomLiveDebugPanel({
                   <span className="min-w-0 break-words text-zinc-200">{l.msg}</span>
                 </div>
               ))}
-              <div ref={bottom} />
             </div>
           </section>
 
