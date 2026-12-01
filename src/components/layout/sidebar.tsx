@@ -66,7 +66,7 @@ import { Header } from "./header";
 import { SupportDrawer } from "./support-drawer";
 
 function ThemeToggle() {
-  const { theme, setTheme } = useTheme();
+  const { theme } = useTheme();
   const { setThemeWithTransition } = useThemeTransition();
   const { t } = useAppLocale();
 
@@ -95,11 +95,7 @@ function ThemeToggle() {
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                if (opt.value === "system") {
-                  setTheme("system");
-                } else {
-                  setThemeWithTransition(opt.value, { x: e.clientX, y: e.clientY });
-                }
+                setThemeWithTransition(opt.value, { x: e.clientX, y: e.clientY });
               }}
               className={cn(
                 "relative rounded-md p-1.5 transition-colors text-muted-foreground hover:text-foreground",
@@ -278,7 +274,7 @@ export function Sidebar({
   return (
     <aside
       className={cn(
-        "flex flex-col border-r bg-background dark:bg-surface-sidebar transition-all duration-200",
+        "flex flex-col border-r bg-background dark:bg-surface-sidebar transition-[width] duration-200",
         collapsed ? "w-16" : "w-52",
       )}
     >

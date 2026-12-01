@@ -9,9 +9,11 @@ import {
 } from "@/components/ui/animated-theme-toggler";
 import { cn } from "@/lib/utils";
 
+type ThemeMode = "light" | "dark" | "system";
+
 interface ThemeTransitionContextType {
   toggleTheme: (origin?: { x: number; y: number }) => void;
-  setThemeWithTransition: (target: "light" | "dark", origin?: { x: number; y: number }) => void;
+  setThemeWithTransition: (target: ThemeMode, origin?: { x: number; y: number }) => void;
   isTransitioning: boolean;
 }
 
@@ -25,17 +27,31 @@ export function useThemeTransition() {
   return useContext(ThemeTransitionContext);
 }
 
-/** Long enough for the circle fill from the button to read clearly. */
-const TRANSITION_MS = 650;
+/** Matches MagicUI AnimatedThemeToggler default duration. */
+const TRANSITION_MS = 400;
+
+function resolveEffectiveTheme(target: ThemeMode): "light" | "dark" {
+  if (target !== "system") return target;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
 
 export function ThemeTransitionProvider({ children }: { children: React.ReactNode }) {
   const { theme, resolvedTheme, setTheme } = useTheme();
   const [isTransitioning, setIsTransitioning] = useState(false);
 
   const setThemeWithTransition = useCallback(
-    (target: "light" | "dark", origin?: { x: number; y: number }) => {
-      const current = (resolvedTheme || theme || "light") as "light" | "dark";
-      if (current === target || isTransitioning) {
+    (target: ThemeMode, origin?: { x: number; y: number }) => {
+      const effectiveCurrent = (resolvedTheme === "dark" ? "dark" : "light") as "light" | "dark";
+      const effectiveTarget = resolveEffectiveTheme(target);
+
+      if (effectiveCurrent === effectiveTarget) {
+        if (theme !== target) {
+          setTheme(target);
+        }
+        return;
+      }
+
+      if (isTransitioning) {
         return;
       }
 
@@ -47,12 +63,13 @@ export function ThemeTransitionProvider({ children }: { children: React.ReactNod
         x,
         y,
         durationMs: TRANSITION_MS,
+        nextIsDark: effectiveTarget === "dark",
         applyTheme: () => {
-          applyDocumentTheme(target);
+          applyDocumentTheme(effectiveTarget);
           setTheme(target);
         },
+        onFinish: () => setIsTransitioning(false),
       });
-      window.setTimeout(() => setIsTransitioning(false), TRANSITION_MS + 80);
     },
     [resolvedTheme, theme, isTransitioning, setTheme],
   );

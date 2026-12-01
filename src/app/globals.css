@@ -3,39 +3,37 @@
 @tailwind utilities;
 
 /*
- * MagicUI theme circle wipe:
+ * MagicUI Animated Theme Toggler View Transition:
  * https://magicui.design/docs/components/animated-theme-toggler
- * Default VT crossfade MUST be off or it fights the clip-path fill.
- * Soft blur on old theme; new theme stays sharp as the circle covers.
+ *
+ * Critical: group animation-duration keeps the VT alive for the circle fill.
+ * Without it, finished fires immediately and the clip wipe never shows.
  */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
 }
+
 html[data-theme-vt="active"]::view-transition-group(root) {
-  animation-duration: var(--theme-vt-duration, 650ms);
+  animation-duration: var(--theme-vt-duration, 400ms);
 }
+
 html[data-theme-vt="active"]::view-transition-old(root) {
-  /* Light frost on the outgoing theme until the circle covers it. */
-  filter: blur(3px);
   z-index: 1;
 }
+
 html[data-theme-vt="active"]::view-transition-new(root) {
-  filter: none;
-  z-index: 9999;
-  /* Collapsed until JS animates clip-path open from the button. */
+  z-index: 2147483646;
+  /* Collapsed until JS expands clip-path from the button. */
   clip-path: var(--theme-vt-clip-from, circle(0% at 50% 50%));
 }
-/* Global 0.6s color fades fight the wipe — freeze them for the VT window. */
+
+/* Freeze per-element color fades during VT (they fight the wipe). */
 html[data-theme-vt="active"],
-html[data-theme-vt="active"] body,
-html[data-theme-vt="active"] header,
-html[data-theme-vt="active"] aside,
-html[data-theme-vt="active"] main,
-html[data-theme-vt="active"] .bg-card,
-html[data-theme-vt="active"] .bg-background,
-html[data-theme-vt="active"] * {
+html[data-theme-vt="active"] *,
+html[data-theme-vt="active"] *::before,
+html[data-theme-vt="active"] *::after {
   transition: none !important;
 }
 
@@ -123,10 +121,6 @@ html[data-theme-vt="active"] * {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     line-height: 1.5;
-    transition: background-color 0.6s ease-in-out, color 0.6s ease-in-out;
-  }
-  header, aside, main, .bg-card, .bg-background {
-    transition: background-color 0.6s ease-in-out, border-color 0.6s ease-in-out, color 0.6s ease-in-out;
   }
   body:has(.dashboard-shell) {
     overflow: hidden;
