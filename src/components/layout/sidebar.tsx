@@ -98,7 +98,7 @@ function ThemeToggle() {
                 if (opt.value === "system") {
                   setTheme("system");
                 } else {
-                  setThemeWithTransition(opt.value);
+                  setThemeWithTransition(opt.value, { x: e.clientX, y: e.clientY });
                 }
               }}
               className={cn(
