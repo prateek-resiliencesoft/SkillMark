@@ -1,20 +1,45 @@
 "use client";
 
-import { EditBatchDialog } from "@/components/batch/edit-batch-dialog";
+import { EditBatchDialog, type EditableBatchSettings } from "@/components/batch/edit-batch-dialog";
 import { useProject } from "@/components/project-provider";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useToast } from "@/hooks/use-toast";
+import { formatInstantDdMm } from "@/lib/date-time-picker";
 import { trpc } from "@/lib/trpc/client";
-import { CalendarDays, Files, Pencil, Plus } from "lucide-react";
+import { CalendarDays, ExternalLink, Files, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
+type EditTarget = {
+  id: string;
+  name: string;
+  settings: EditableBatchSettings;
+};
+
 export default function BatchesPage() {
   const { currentProject } = useProject();
+  const { toast } = useToast();
+  const utils = trpc.useUtils();
   const batches = trpc.batch.list.useQuery({ projectId: currentProject?.id }, { enabled: !!currentProject?.id });
-  const [edit, setEdit] = useState<{ id: string; name: string } | null>(null);
+  const [edit, setEdit] = useState<EditTarget | null>(null);
+
+  const deleteBatch = trpc.batch.delete.useMutation({
+    onSuccess: async () => {
+      toast({ title: "Batch deleted" });
+      await utils.batch.list.invalidate({ projectId: currentProject?.id });
+    },
+    onError: (err) => toast({ title: "Could not delete", description: err.message, variant: "destructive" }),
+  });
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -51,8 +76,11 @@ export default function BatchesPage() {
           </CardContent>
         </Card>
       ) : (
-        <div className="space-y-3">
-          {batches.data.map((b) => {
+        <div className="space-y-3 pb-12">
+          {/* Newest first by the real timestamp (not the formatted text). */}
+          {[...batches.data]
+            .sort((a, z) => (Date.parse(z.createdAt) || 0) - (Date.parse(a.createdAt) || 0))
+            .map((b) => {
             const pct = b.counts.total ? Math.round((b.counts.completed / b.counts.total) * 100) : 0;
             return (
               <Card key={b.id} className="transition-colors hover:border-primary/40">
@@ -60,9 +88,11 @@ export default function BatchesPage() {
                   <Link href={`/batches/${b.id}`} className="min-w-[200px] flex-1 outline-none">
                     <p className="font-semibold hover:underline">{b.name}</p>
                     <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <CalendarDays className="h-3.5 w-3.5" />
-                      {new Date(b.createdAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}
-                      {b.roleDescription && <span className="truncate">· {b.roleDescription.slice(0, 80)}</span>}
+                      <CalendarDays className="h-3.5 w-3.5 shrink-0" />
+                      <time dateTime={b.createdAt} title={formatInstantDdMm(b.createdAt)} className="shrink-0 whitespace-nowrap tabular-nums">
+                        {formatInstantDdMm(b.createdAt).split(",")[0]}
+                      </time>
+                      {b.roleDescription && <span className="min-w-0 truncate">· {b.roleDescription.slice(0, 80)}</span>}
                     </p>
                   </Link>
                   <Link href={`/batches/${b.id}`} className="contents">
@@ -75,21 +105,68 @@ export default function BatchesPage() {
                       <p className="mt-1 text-right text-xs text-muted-foreground">{pct}% done</p>
                     </div>
                   </Link>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="shrink-0"
-                    title="Rename batch"
-                    aria-label="Rename batch"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setEdit({ id: b.id, name: b.name });
-                    }}
-                  >
-                    <Pencil className="h-4 w-4" />
-                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="shrink-0"
+                        title="Batch actions"
+                        aria-label="Batch actions"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+                      <DropdownMenuItem asChild>
+                        <Link href={`/batches/${b.id}`}>
+                          <ExternalLink className="mr-2 h-4 w-4" />
+                          Open
+                        </Link>
+                      </DropdownMenuItem>
+                      {b.canEdit && (
+                        <DropdownMenuItem
+                          onClick={() =>
+                            setEdit({
+                              id: b.id,
+                              name: b.name,
+                              settings: b.settings,
+                            })
+                          }
+                        >
+                          <Pencil className="mr-2 h-4 w-4" />
+                          Edit batch
+                        </DropdownMenuItem>
+                      )}
+                      {b.canDelete && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            className="text-destructive focus:text-destructive"
+                            disabled={deleteBatch.isLoading}
+                            onClick={() => {
+                              if (
+                                !confirm(
+                                  `Delete "${b.name}" and all ${b.counts.total} interviews, sessions and results in it? This cannot be undone.`,
+                                )
+                              ) {
+                                return;
+                              }
+                              deleteBatch.mutate({ id: b.id });
+                            }}
+                          >
+                            <Trash2 className="mr-2 h-4 w-4" />
+                            Delete batch
+                          </DropdownMenuItem>
+                        </>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </CardContent>
               </Card>
             );
@@ -105,7 +182,12 @@ export default function BatchesPage() {
           }}
           batchId={edit.id}
           name={edit.name}
-          mode="name"
+          settings={edit.settings}
+          mode="full"
+          onSaved={() => {
+            void utils.batch.list.invalidate({ projectId: currentProject?.id });
+            setEdit(null);
+          }}
         />
       )}
     </div>

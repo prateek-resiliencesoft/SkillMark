@@ -1,5 +1,6 @@
 "use client";
 
+import { formatInstantDdMm } from "@/lib/date-time-picker";
 import { BulkCvGenerator, FlagsPopover } from "@/components/batch/bulk-cv-generator";
 import { EditBatchDialog } from "@/components/batch/edit-batch-dialog";
 import { SendInvitesDialog } from "@/components/batch/send-invites-dialog";
@@ -321,16 +322,17 @@ export default function BatchDetailPage() {
   ];
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      <div>
+    // pb-12: keep the candidate list off the bottom edge of the page.
+    <div className="mx-auto max-w-6xl space-y-6 pb-12">
+      <div className="space-y-4">
         <Link href="/batches" className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
           <ArrowLeft className="h-4 w-4" />
           Batches
         </Link>
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
+        <div className="flex flex-col gap-4">
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-3xl font-bold">{b.name}</h1>
+              <h1 className="break-words text-3xl font-bold">{b.name}</h1>
               {b.canEdit && (
                 <Button
                   type="button"
@@ -347,25 +349,8 @@ export default function BatchDetailPage() {
             </div>
             <p className="mt-1 flex items-center gap-1.5 text-sm text-muted-foreground">
               <CalendarDays className="h-4 w-4" />
-              Created {new Date(b.createdAt).toLocaleString()} · {invited} of {b.counts.total} invited
+              Created {formatInstantDdMm(b.createdAt)} · {invited} of {b.counts.total} invited
             </p>
-            {b.settings.roleDescription && <p className="mt-2 max-w-2xl text-sm text-muted-foreground">{b.settings.roleDescription}</p>}
-            {b.canEdit && (
-              <div className="mt-3 flex max-w-xl items-center justify-between gap-3 rounded-lg border p-3">
-                <div>
-                  <Label className="text-sm">Auto follow-up on abandon</Label>
-                  <p className="text-xs text-muted-foreground">
-                    On by default. Left-early candidates get interview_incomplete_reminder with the resume
-                    link; failures show on the candidate row for manual send.
-                  </p>
-                </div>
-                <Switch
-                  checked={!!b.autoLeftFollowup}
-                  disabled={setAutoLeftFollowup.isLoading}
-                  onCheckedChange={(enabled) => setAutoLeftFollowup.mutate({ batchId: id, enabled })}
-                />
-              </div>
-            )}
           </div>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={exportRows}>
@@ -447,7 +432,7 @@ export default function BatchDetailPage() {
             {b.canEdit && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="outline" size="icon">
+                  <Button variant="outline" size="icon" aria-label="More batch actions">
                     <MoreHorizontal className="h-4 w-4" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -476,6 +461,38 @@ export default function BatchDetailPage() {
             )}
           </div>
         </div>
+
+        {/* Description and settings use the full page width (no empty right column). */}
+        {(b.settings.roleDescription || b.canEdit) && (
+          <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(280px,360px)]">
+            {b.settings.roleDescription ? (
+              <div className="min-w-0 rounded-lg border bg-muted/30 p-4">
+                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Role description</p>
+                <p className="mt-1.5 whitespace-pre-line break-words text-sm leading-relaxed text-foreground/80">
+                  {b.settings.roleDescription}
+                </p>
+              </div>
+            ) : (
+              <div className="hidden lg:block" />
+            )}
+            {b.canEdit && (
+              <div className="flex items-start justify-between gap-3 rounded-lg border p-4">
+                <div>
+                  <Label className="text-sm">Auto follow-up on abandon</Label>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    On by default. Left-early candidates get interview_incomplete_reminder with the resume
+                    link; failures show on the candidate row for manual send.
+                  </p>
+                </div>
+                <Switch
+                  checked={!!b.autoLeftFollowup}
+                  disabled={setAutoLeftFollowup.isLoading}
+                  onCheckedChange={(enabled) => setAutoLeftFollowup.mutate({ batchId: id, enabled })}
+                />
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
@@ -590,14 +607,14 @@ export default function BatchDetailPage() {
                       {c.scheduledAt && (
                         <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-primary">
                           <Calendar className="h-3 w-3" />
-                          {new Date(c.scheduledAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                          {formatInstantDdMm(c.scheduledAt)}
                         </p>
                       )}
                       {c.expiresAt && !c.completedAt && (
                         <p className={cn("flex items-center gap-1 text-[11px]", isInviteExpired(c) ? "font-medium text-destructive" : "text-muted-foreground")}>
                           <Clock className="h-3 w-3" />
                           {isInviteExpired(c) ? "Expired" : "Expires"}{" "}
-                          {new Date(c.expiresAt).toLocaleDateString([], { month: "short", day: "numeric" })}
+                          {formatInstantDdMm(c.expiresAt).split(",")[0]}
                         </p>
                       )}
                     </TableCell>
@@ -652,7 +669,7 @@ export default function BatchDetailPage() {
 
                       <p className="mt-1 text-xs text-muted-foreground">
                         {c.questionCount} questions
-                        {c.completedAt && ` · ${new Date(c.completedAt).toLocaleDateString()}`}
+                        {c.completedAt && ` · ${formatInstantDdMm(c.completedAt).split(",")[0]}`}
                         {c.durationSeconds ? ` · ${Math.round(c.durationSeconds / 60)} min` : ""}
                       </p>
                     </TableCell>
@@ -931,7 +948,7 @@ export default function BatchDetailPage() {
 
 function InviteState({ icon: Icon, status, at }: { icon: React.ElementType; status: string | null; at: string | null }) {
   return (
-    <p className="flex items-center gap-1.5 text-xs text-muted-foreground" title={at ? new Date(at).toLocaleString() : undefined}>
+    <p className="flex items-center gap-1.5 text-xs text-muted-foreground" title={at ? formatInstantDdMm(at) : undefined}>
       <Icon className="h-3.5 w-3.5" />
       {status === "sent" ? (
         <Check className="h-3.5 w-3.5 text-green-600" />

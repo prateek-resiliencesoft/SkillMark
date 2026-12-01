@@ -8,6 +8,8 @@
 export function stripPageDecorations(text: string): string {
   return text
     .replace(/<!--[\s\S]*?-->/g, "")
+    // Bangless twin some UIs/logs show: `<--page1-->` / `<-- page 1 -->`
+    .replace(/<\s*--\s*page\s*\d+\s*--\s*>/gi, "")
     .replace(/^\s*page\s+\d+(?:\s*(?:of|\/)\s*\d+)?\s*$/gim, "")
     .replace(/^\s*-{1,3}\s*\d+\s*(?:of|\/)\s*\d+\s*-{1,3}\s*$/gim, "")
     .replace(/^\s*\d+\s*(?:of|\/)\s*\d+\s*$/gim, "")
@@ -77,7 +79,7 @@ const NAME_WORD = /^[\p{L}][\p{L}.''’\u0900-\u097F-]*\.?$/u;
 
 export function isPlausiblePersonName(raw: string | null | undefined): boolean {
   if (!raw) return false;
-  if (/<!--/.test(raw) || /-->/.test(raw)) return false;
+  if (/<!--/.test(raw) || /-->/.test(raw) || /<\s*--/.test(raw)) return false;
   const s = raw.replace(/\s+/g, " ").trim();
   if (s.length < 2 || s.length > 80) return false;
   if (/@/.test(s) || /https?:\/\//i.test(s)) return false;
@@ -167,6 +169,9 @@ export function nameFromEmailLocalPart(email: string | null | undefined): string
 const FILE_JUNK =
   /^(resume|cv|curriculum|vitae|biodata|bio-data|updated|update|final|copy|draft|new|old|latest|scan|scanned|doc|document|untitled|microsoft|word|v\d+|ver\d+|\(\d+\))$/i;
 
+/** Hex/uuid fragment in storage upload names: `{Name}-{uuid}.pdf`. */
+const UUID_FRAGMENT = /^[0-9a-f]{4,}$/i;
+
 export function nameFromFileName(fileName: string | null | undefined): string | null {
   if (!fileName) return null;
   const base = fileName.split(/[/\\]/).pop() ?? fileName;
@@ -176,9 +181,13 @@ export function nameFromFileName(fileName: string | null | undefined): string | 
     .replace(/[_-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const parts = cleaned
-    .split(" ")
-    .filter((p) => p && !FILE_JUNK.test(p) && !/^\d+$/.test(p));
+  const parts: string[] = [];
+  for (const p of cleaned.split(" ")) {
+    if (!p || FILE_JUNK.test(p) || /^\d+$/.test(p)) continue;
+    // Stop before uuid / object-id tails: `Priya_Nair-a1b2c3d4-….pdf` → "Priya Nair".
+    if (UUID_FRAGMENT.test(p) && /\d/.test(p)) break;
+    parts.push(p);
+  }
   if (!parts.length) return null;
   const name = prettifyName(parts.join(" "));
   return isPlausiblePersonName(name) ? name : null;
@@ -209,7 +218,7 @@ export function isJunkStoredName(name: string | null | undefined): boolean {
   if (!name || !name.trim()) return true;
   const t = name.trim();
   // Raw HTML comment / page marker even if other checks somehow pass.
-  if (/<!--/.test(t) || /-->/.test(t)) return true;
+  if (/<!--/.test(t) || /-->/.test(t) || /<\s*--/.test(t)) return true;
   if (/^page\s*\d+(?:\s*(?:of|\/|-)\s*\d+)?$/i.test(t)) return true;
   return !isPlausiblePersonName(prettifyName(t)) && !isPlausiblePersonName(t);
 }

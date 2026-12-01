@@ -138,6 +138,7 @@ export const batchRouter = router({
       const projectId = input.projectId ?? (await resolveDefaultProjectId(ctx.supabase, ctx.user.id));
       const access = await verifyProjectAccess(ctx.supabase, projectId, ctx.user.id);
       await assertCan(ctx.supabase, access.organizationId, ctx.user.id, "batches.view", access.role);
+      const perms = await getPermissions(ctx.supabase, access.organizationId, ctx.user.id, access.role);
 
       const { data: batches, error } = await ctx.supabase
         .from("interview_batches")
@@ -147,15 +148,35 @@ export const batchRouter = router({
       if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return (batches ?? []).map((b: any) => ({
-        id: b.id as string,
-        name: b.name as string,
-        createdAt: b.createdAt as string,
-        roleDescription: (b.settings?.roleDescription as string | undefined) ?? "",
-        counts: summarize(b.candidates ?? []),
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        invited: (b.candidates ?? []).filter((c: any) => c.emailStatus === "sent" || c.whatsappStatus === "sent").length,
-      }));
+      return (batches ?? []).map((b: any) => {
+        const settings = (b.settings ?? {}) as BatchSettings;
+        return {
+          id: b.id as string,
+          name: b.name as string,
+          createdAt: b.createdAt as string,
+          roleDescription: settings.roleDescription ?? "",
+          settings: {
+            roleDescription: settings.roleDescription,
+            jobDescription: settings.jobDescription,
+            durationMinutes: settings.durationMinutes,
+            language: settings.language,
+            interviewType: settings.interviewType,
+            chatEnabled: settings.chatEnabled,
+            voiceEnabled: settings.voiceEnabled,
+            videoEnabled: settings.videoEnabled,
+            aiTone: settings.aiTone,
+            aiGender: settings.aiGender,
+            followUpDepth: settings.followUpDepth,
+            antiCheatingEnabled: settings.antiCheatingEnabled,
+            headMovementDetectionEnabled: settings.headMovementDetectionEnabled,
+          },
+          canEdit: perms.has("batches.manage"),
+          canDelete: perms.has("batches.delete"),
+          counts: summarize(b.candidates ?? []),
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          invited: (b.candidates ?? []).filter((c: any) => c.emailStatus === "sent" || c.whatsappStatus === "sent").length,
+        };
+      });
     }),
 
   getById: protectedProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
