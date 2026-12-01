@@ -1,6 +1,8 @@
 "use client";
 
 import { formatInstantDdMm } from "@/lib/date-time-picker";
+import { ResizableDescription } from "@/components/batch/resizable-description";
+import { useColumnResize } from "@/hooks/use-column-resize";
 import { BulkCvGenerator, FlagsPopover } from "@/components/batch/bulk-cv-generator";
 import { EditBatchDialog } from "@/components/batch/edit-batch-dialog";
 import { SendInvitesDialog } from "@/components/batch/send-invites-dialog";
@@ -64,12 +66,13 @@ import {
   Search,
   Send,
   Trash2,
+  RotateCcw,
   UserPlus,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type Status = "NOT_STARTED" | "IN_PROGRESS" | "COMPLETED" | "ABANDONED" | "DISQUALIFIED";
 const STATUS_META: Record<Status, { label: string; className: string }> = {
@@ -89,6 +92,8 @@ function isInviteExpired(c: { expiresAt?: string | null; status: Status; complet
 
 export default function BatchDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const colTableRef = useRef<HTMLTableElement>(null);
+  const colResize = useColumnResize(colTableRef, "batch-candidates");
   const router = useRouter();
   const { toast } = useToast();
   const { currentOrg } = useOrg();
@@ -464,14 +469,9 @@ export default function BatchDetailPage() {
 
         {/* Description and settings use the full page width (no empty right column). */}
         {(b.settings.roleDescription || b.canEdit) && (
-          <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(280px,360px)]">
+          <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(280px,360px)] lg:items-start">
             {b.settings.roleDescription ? (
-              <div className="min-w-0 rounded-lg border bg-muted/30 p-4">
-                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Role description</p>
-                <p className="mt-1.5 whitespace-pre-line break-words text-sm leading-relaxed text-foreground/80">
-                  {b.settings.roleDescription}
-                </p>
-              </div>
+              <ResizableDescription text={b.settings.roleDescription} storageId={`batch:${id}`} label="Role description" />
             ) : (
               <div className="hidden lg:block" />
             )}
@@ -551,15 +551,23 @@ export default function BatchDetailPage() {
 
       <Card>
         <CardContent className="space-y-4 p-4">
-          <div className="relative max-w-sm">
-            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input className="pl-8" placeholder="Search name, email, skill…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative w-full max-w-sm">
+              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input className="pl-8" placeholder="Search name, email, skill…" value={search} onChange={(e) => setSearch(e.target.value)} />
+            </div>
+            {colResize.isCustom && (
+              <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={colResize.reset}>
+                <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                Reset column widths
+              </Button>
+            )}
           </div>
           <div className="overflow-x-auto">
-            <Table>
+            <Table ref={colTableRef}>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-8">
+                  <TableHead data-col="__select" data-col-fixed className="w-8">
                     <Checkbox
                       checked={allVisibleSelected}
                       onCheckedChange={(v) =>
@@ -574,11 +582,11 @@ export default function BatchDetailPage() {
                       }
                     />
                   </TableHead>
-                  <TableHead>Candidate</TableHead>
-                  <TableHead>Profile</TableHead>
-                  <TableHead>Interview</TableHead>
-                  <TableHead>Messages</TableHead>
-                  <TableHead className="w-10" />
+                  <TableHead data-col="candidate">Candidate</TableHead>
+                  <TableHead data-col="profile">Profile</TableHead>
+                  <TableHead data-col="interview">Interview</TableHead>
+                  <TableHead data-col="messages">Messages</TableHead>
+                  <TableHead data-col="__actions" data-col-fixed className="w-10" />
                 </TableRow>
               </TableHeader>
               <TableBody>
