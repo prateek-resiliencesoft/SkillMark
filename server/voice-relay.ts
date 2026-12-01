@@ -35,11 +35,18 @@ import {
   responseInvitesUserReply,
 } from "./voice-relay-helpers";
 import { bt } from "../src/lib/i18n";
-import { isChineseInterviewLanguage } from "../src/lib/interview-language";
+import { isChineseInterviewLanguage, resolveInterviewLanguage } from "../src/lib/interview-language";
 import { interviewerPromptIdentity } from "../src/lib/interviewer-persona";
 import { createLogger } from "../src/lib/logger";
 import { buildIntegrityProbingSection } from "../src/lib/ai/prompts/integrity-probing";
 import { nextAskableQuestionIndex } from "../src/lib/question-conditions";
+import {
+  candidateFactsPromptBlock,
+  extractCandidateFacts,
+  relocationConfirmationLine,
+  relocationGuidanceForQuestion,
+  type RelocationGuidance,
+} from "../src/lib/voice/answered-ledger";
 import { SPOKEN, PROMPTS } from "./voice-relay-prompts";
 import {
   RELAY_MAX_PAYLOAD_BYTES,
@@ -400,16 +407,28 @@ function buildGreeting(ctx: InterviewContext): string {
 function buildTransitionSayHello(
   questionIndex: number,
   nextQuestion: { text: string; type: string; options?: { options: string[]; allowMultiple?: boolean } | null },
-  isZh: boolean
+  isZh: boolean,
+  opts?: { relocationGuidance?: RelocationGuidance | null; isHindi?: boolean },
 ): string {
   const isCodingOrWb = nextQuestion.type === "CODING" || nextQuestion.type === "WHITEBOARD";
-  const opts = nextQuestion.options as { options: string[]; allowMultiple?: boolean } | null | undefined;
+  const optsCfg = nextQuestion.options as { options: string[]; allowMultiple?: boolean } | null | undefined;
   const qNum = questionIndex + 1;
 
   if (isCodingOrWb) {
     return bt(isZh, SPOKEN.transition.codingWb(qNum, bt(isZh, SPOKEN.codingWbIntro(nextQuestion.type))));
   }
-  return bt(isZh, SPOKEN.transition.normal(qNum, nextQuestion.text, buildChoiceSuffix(nextQuestion.type, opts, isZh)));
+  const guidance = opts?.relocationGuidance;
+  if (guidance?.kind === "same_city") {
+    const confirm = relocationConfirmationLine(guidance.candidateCity, isZh, !!opts?.isHindi);
+    return isZh ? `接下来第${qNum}个问题。${confirm}` : `Next, question ${qNum}. ${confirm}`;
+  }
+  if (guidance?.kind === "different_city" || guidance?.kind === "unknown_city") {
+    const prefix = isZh
+      ? `既然你之前提到你住在${guidance.candidateCity}，`
+      : `Since you mentioned you live in ${guidance.candidateCity} — `;
+    return bt(isZh, SPOKEN.transition.normal(qNum, `${prefix}${nextQuestion.text}`, buildChoiceSuffix(nextQuestion.type, optsCfg, isZh)));
+  }
+  return bt(isZh, SPOKEN.transition.normal(qNum, nextQuestion.text, buildChoiceSuffix(nextQuestion.type, optsCfg, isZh)));
 }
 
 /**
@@ -857,9 +876,15 @@ async function handleBrowserConnection(browserWs: WebSocket, ctx: InterviewConte
   const PREV_TOKEN = "[PREV]";
 
   async function buildAgentContext(): Promise<AgentContext> {
-    const previousContext = questionSummaries
+    const previousSummaryContext = questionSummaries
       .map((s, i) => `Q${i + 1} (${sortedQuestions[i]?.text.slice(0, 50)}): ${s}`)
       .join("\n");
+    const allUserTurns = [
+      ...priorUserAnswers,
+      ...questionTranscript.filter((t) => t.role === "user").map((t) => t.text),
+    ];
+    const factsBlock = candidateFactsPromptBlock(extractCandidateFacts(allUserTurns), isZh);
+    const previousContext = [factsBlock, previousSummaryContext].filter(Boolean).join("\n");
 
     const currentQ = sortedQuestions[currentQuestionIndex];
     const agentCtx: AgentContext = { memory: previousContext };
@@ -1220,10 +1245,19 @@ async function handleBrowserConnection(browserWs: WebSocket, ctx: InterviewConte
         awaitingSayHelloTts = true;
 
         // SayHello with transition + next question (spoken aloud)
+        const relocationGuidance = relocationGuidanceForQuestion(
+          nextQ,
+          priorUserAnswers,
+          { title: ctx.title, objective: ctx.objective },
+        );
         const transition = buildTransitionSayHello(
           currentQuestionIndex,
           nextQ,
-          isZh
+          isZh,
+          {
+            relocationGuidance,
+            isHindi: resolveInterviewLanguage(ctx.language) === "hi",
+          },
         );
         volcWs!.send(buildSayHello(volcSessionId, transition));
 

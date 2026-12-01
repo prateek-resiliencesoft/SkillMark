@@ -195,7 +195,7 @@ export const aiSettingsRouter = router({
       const routing = input.routing as AiRoutingStored;
       for (const pid of routing.round2_transcript ?? []) {
         if (!isSttProvider(pid)) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "Round 2 transcript needs a speech-to-text provider (Groq, OpenAI or Custom)." });
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Round 2 transcript needs a speech-to-text provider (Gemini, OpenAI, Groq or Custom)." });
         }
       }
       // Voice interviews only run on voice-capable providers.
@@ -253,7 +253,7 @@ export const aiSettingsRouter = router({
         if (!isSttProvider(hop.provider)) {
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "Transcript hops need Groq, OpenAI, or Custom.",
+            message: "Transcript hops need Gemini, OpenAI, Groq, or Custom.",
           });
         }
       }

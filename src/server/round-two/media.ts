@@ -8,6 +8,7 @@ import { buildRecording } from "@/lib/recording-parts-server";
 import {
   R2_MAX_SNAPSHOTS,
   buildR2TranscriptRows,
+  finalPartsWaitStep,
   groupR2Parts,
   isRecordingRow,
   parseR2SnapshotKey,
@@ -107,9 +108,12 @@ async function waitForFinalParts(r: RoundMediaRow, dir: string): Promise<void> {
   let stable = 0;
   while (Date.now() < endedAt + FINAL_PARTS_WINDOW_MS) {
     const n = (await listObjectKeys(`${dir}/`).catch(() => [] as string[])).length;
-    stable = n === last ? stable + 1 : 0;
-    if (stable >= 2) return;
-    last = n;
+    // Bug was: n===0 counted as stable after 2 polls (~6s), so the report transcribed
+    // before the candidate's last cand/panel parts arrived → empty transcript.
+    const step = finalPartsWaitStep(n, last, stable);
+    last = step.last;
+    stable = step.stable;
+    if (step.done) return;
     await new Promise((res) => setTimeout(res, FINAL_PARTS_POLL_MS));
   }
 }
@@ -210,8 +214,9 @@ export async function refineRoundTwoTranscript(r: RoundMediaRow, keys: string[],
   const decision = shouldUseRecordingTranscript({
     liveCandidateTexts: liveCandidate,
     recordingCandidateTexts: candClips.map((c) => c.text),
-    clipsTotal: candTrack.segments,
-    clipsMissed: candTrack.missed,
+    recordingPanelTexts: panelClips.map((c) => c.text),
+    clipsTotal: candTrack.segments + panelTrack.segments,
+    clipsMissed: candTrack.missed + panelTrack.missed,
   });
   const usage = { ...candTrack.usage };
   for (const [k, n] of Object.entries(panelTrack.usage)) usage[k] = (usage[k] ?? 0) + n;
@@ -267,12 +272,14 @@ export async function prepareRoundTwoMedia(roundTwoId: string): Promise<string[]
   } catch (err) {
     return [`media skipped: ${err instanceof Error ? err.message : String(err)}`];
   }
-  const keys = await listObjectKeys(`${dirs.recordings}/`).catch(() => [] as string[]);
+  let keys = await listObjectKeys(`${dirs.recordings}/`).catch(() => [] as string[]);
   try {
     notes.push(await finalizeRoundTwoRecording(r, keys, dirs.recordings));
   } catch (err) {
     notes.push(`recording not saved: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`);
   }
+  // Re-list: cand/panel parts may have landed while the mix file was being joined.
+  keys = await listObjectKeys(`${dirs.recordings}/`).catch(() => [] as string[]);
   try {
     notes.push(await refineRoundTwoTranscript(r, keys, dirs.recordings));
   } catch (err) {

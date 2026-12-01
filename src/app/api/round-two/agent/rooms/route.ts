@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { liveKitConfig, mintRoomToken } from "@/lib/livekit";
+import { createLogger } from "@/lib/logger";
 import { agentIdentity } from "@/lib/round-two/types";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { isAgentRequest } from "@/server/round-two/agent-auth";
@@ -8,13 +9,21 @@ import { resolveRoundTwoStt } from "@/server/round-two/stt";
 
 export const dynamic = "force-dynamic";
 
+const log = createLogger("api/round-two/agent/rooms");
+
 /**
  * Live rooms the transcription agent should be in, each with a hidden subscribe-only token
  * and the org's ordered speech-to-text endpoints (Settings → AI → Round 2 transcript).
  */
 export async function GET(req: Request) {
-  if (!isAgentRequest(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  if (!liveKitConfig()) return NextResponse.json({ rooms: [] });
+  if (!isAgentRequest(req)) {
+    log.warn("rejected: bad or missing ROUND2_AGENT_SECRET bearer");
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!liveKitConfig()) {
+    log.warn("liveKitConfig missing — returning empty rooms");
+    return NextResponse.json({ rooms: [] });
+  }
   const { data } = await supabaseAdmin
     .from("round_two_interviews")
     .select('id, "livekitRoom", "organizationId", "sourceSessionId"')
@@ -45,5 +54,17 @@ export async function GET(req: Request) {
       }),
     })),
   );
+  log.info(
+    "agent rooms",
+    `count=${rooms.length}`,
+    rooms
+      .map((r) => `${r.roundTwoId.slice(0, 8)}… stt=${r.stt.map((t) => t.provider).join(",") || "NONE"}`)
+      .join(" | ") || "(none live)",
+  );
+  for (const r of rooms) {
+    if (!r.stt.length) {
+      log.warn("room has zero STT targets — live transcript will stay empty", r.roundTwoId);
+    }
+  }
   return NextResponse.json({ rooms });
 }

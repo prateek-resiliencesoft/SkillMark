@@ -26,12 +26,13 @@ const STT_MODEL = STT.model;
 const POLL_MS = 5_000;
 
 const SAMPLE_RATE = 16_000;
-const SPEECH_RMS = Number(process.env.ROUND2_VAD_RMS || 300);
+/** WebRTC → 16 kHz PCM is quieter than raw mic; 300 dropped soft speech on prod. */
+const SPEECH_RMS = Number(process.env.ROUND2_VAD_RMS || 120);
 const END_SILENCE_MS = 700;
 const MAX_UTTERANCE_MS = 15_000;
 const MIN_SPEECH_MS = 350;
 const PREROLL_MS = 200;
-const LEVEL_LOG_MS = 30_000;
+const LEVEL_LOG_MS = 15_000;
 
 type LiveRoom = { roundTwoId: string; room: string; token: string; stt?: SttTarget[] };
 
@@ -200,7 +201,18 @@ async function consumeTrack(
       frames++;
       if (level > peakRms) peakRms = level;
       if (Date.now() - lastLevelLog >= LEVEL_LOG_MS) {
-        log("audio", participant.identity, `frames=${frames} peakRms=${Math.round(peakRms)} threshold=${SPEECH_RMS} utterances=${utterances}`);
+        const tip =
+          utterances === 0 && peakRms > 0 && peakRms < SPEECH_RMS
+            ? ` (peak below VAD — raise volume or set ROUND2_VAD_RMS lower than ${SPEECH_RMS})`
+            : utterances === 0 && peakRms === 0
+              ? " (no audio samples — subscribe/track issue?)"
+              : "";
+        log(
+          "audio",
+          roundTwoId.slice(0, 8),
+          participant.identity,
+          `frames=${frames} peakRms=${Math.round(peakRms)} threshold=${SPEECH_RMS} utterances=${utterances}${tip}`,
+        );
         lastLevelLog = Date.now();
         frames = 0;
         peakRms = 0;
@@ -251,14 +263,57 @@ class RoomWorker {
     this.live = { ...this.live, stt: live.stt };
   }
 
+  private attachAudio(track: RemoteTrack, publication: { sid?: string }, participant: RemoteParticipant) {
+    if (track.kind !== TrackKind.KIND_AUDIO || participant.identity.startsWith("agent:")) return;
+    const sid = publication.sid ?? `${participant.identity}:${Date.now()}`;
+    if (this.tracks.has(sid)) return;
+    const ctrl = new AbortController();
+    this.tracks.set(sid, ctrl);
+    log("transcribing", this.live.room, participant.identity, `sid=${sid}`, `tracksActive=${this.tracks.size}`);
+    void consumeTrack(this.live.roundTwoId, track, participant, ctrl.signal, () => this.live.stt ?? []).finally(() => {
+      this.tracks.delete(sid);
+      log("track done", this.live.room, participant.identity, `sid=${sid}`);
+    });
+  }
+
+  /** Already-published mics when the agent joins late — TrackSubscribed alone can miss them. */
+  private attachExisting() {
+    const remotes = [...this.room.remoteParticipants.values()];
+    log(
+      "attachExisting",
+      this.live.room,
+      `remotes=${remotes.length}`,
+      remotes.map((p) => `${p.identity}(pubs=${p.trackPublications.size})`).join(",") || "(none)",
+    );
+    for (const p of remotes) {
+      if (p.identity.startsWith("agent:")) continue;
+      for (const pub of p.trackPublications.values()) {
+        if (pub.kind !== TrackKind.KIND_AUDIO) continue;
+        if (!pub.subscribed) {
+          try {
+            pub.setSubscribed(true);
+            log("subscribe", this.live.room, p.identity, pub.sid);
+          } catch (e) {
+            log("subscribe failed", this.live.room, p.identity, e instanceof Error ? e.message : e);
+          }
+        }
+        if (pub.track) this.attachAudio(pub.track, pub, p);
+      }
+    }
+  }
+
   async start() {
     this.room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
-      if (track.kind !== TrackKind.KIND_AUDIO || participant.identity.startsWith("agent:")) return;
-      const sid = publication.sid ?? `${participant.identity}:${Date.now()}`;
-      const ctrl = new AbortController();
-      this.tracks.set(sid, ctrl);
-      log("transcribing", this.live.room, participant.identity);
-      void consumeTrack(this.live.roundTwoId, track, participant, ctrl.signal, () => this.live.stt ?? []).finally(() => this.tracks.delete(sid));
+      this.attachAudio(track, publication, participant);
+    });
+    this.room.on(RoomEvent.TrackPublished, (publication, participant) => {
+      if (publication.kind !== TrackKind.KIND_AUDIO || participant.identity.startsWith("agent:")) return;
+      log("trackPublished", this.live.room, participant.identity, publication.sid);
+      try {
+        publication.setSubscribed(true);
+      } catch (e) {
+        log("subscribe-on-publish failed", participant.identity, e instanceof Error ? e.message : e);
+      }
     });
     this.room.on(RoomEvent.TrackUnsubscribed, (_track, publication) => {
       const sid = publication.sid;
@@ -271,7 +326,22 @@ class RoomWorker {
     });
     await this.room.connect(LIVEKIT_URL, this.live.token, { autoSubscribe: true, dynacast: false });
     const stt = this.live.stt?.length ? this.live.stt : ENV_STT;
-    log("joined", this.live.room, "stt:", stt.map((t) => `${t.provider}/${t.model}`).join(" → ") || "none");
+    if (!stt.length) {
+      log(
+        "ERROR no STT configured for",
+        this.live.roundTwoId,
+        "— set Settings → AI → Round 2 transcript keys, or ROUND2_STT_API_KEY / OPENAI_API_KEY / GROQ_API_KEY",
+      );
+    }
+    log(
+      "joined",
+      this.live.room,
+      `round=${this.live.roundTwoId}`,
+      "stt:",
+      stt.map((t) => `${t.provider}/${t.model}`).join(" → ") || "none",
+      `vadRms=${SPEECH_RMS}`,
+    );
+    this.attachExisting();
   }
 
   private abortAll() {
@@ -293,7 +363,7 @@ async function poll() {
   try {
     const res = await fetch(`${APP_URL}/api/round-two/agent/rooms`, { headers: authHeaders, signal: AbortSignal.timeout(10_000) });
     if (!res.ok) {
-      log("rooms poll failed", res.status);
+      log("rooms poll failed", res.status, await res.text().catch(() => ""));
       return;
     }
     rooms = ((await res.json()) as { rooms: LiveRoom[] }).rooms ?? [];
@@ -301,6 +371,13 @@ async function poll() {
     log("rooms poll error", e instanceof Error ? e.message : e);
     return;
   }
+
+  log(
+    "poll",
+    `liveRooms=${rooms.length}`,
+    `workers=${workers.size}`,
+    rooms.map((r) => `${r.roundTwoId.slice(0, 8)}… stt=${r.stt?.length ?? 0}`).join(" | ") || "(none)",
+  );
 
   const liveIds = new Set(rooms.map((r) => r.roundTwoId));
   for (const [id, w] of workers) {

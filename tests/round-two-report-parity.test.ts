@@ -253,7 +253,7 @@ describe("round 2 report: ordering and wiring", () => {
     assert.match(src, /addEdge\("draft", "insights"\)/);
     assert.match(src, /addConditionalEdges\(\s*"insights"/);
     assert.match(src, /addEdge\("insufficient", "save"\)/);
-    assert.match(src, /"extract_evidence", "style", "insufficient"/);
+    assert.match(src, /"extract_evidence", "style_signals", "insufficient"/);
   });
   it("the model call uses the org's routing and the interview language", () => {
     assert.match(src, /task: "round2_report"/);

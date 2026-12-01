@@ -130,7 +130,7 @@ export async function generateSummaryForSession(
   const { data, error } = await supabaseAdmin
     .from("sessions")
     .select(
-      `id, interview:interviews!inner(title, objective, language, assessmentCriteria, questions(text, order, type, description, validationRules))`,
+      `id, interview:interviews!inner(title, objective, language, assessmentCriteria, questions(text, order, type, description, validationRules, skipIf))`,
     )
     .eq("id", sessionId)
     .order("order", { referencedTable: "interviews.questions", ascending: true })
@@ -152,6 +152,7 @@ export async function generateSummaryForSession(
           type?: string;
           description?: string | null;
           validationRules?: unknown;
+          skipIf?: unknown;
         }[] | null;
       }
     | undefined;
@@ -194,6 +195,7 @@ const SummaryState = Annotation.Root({
       type?: string;
       description?: string | null;
       validationRules?: unknown;
+      skipIf?: unknown;
     }[] | null
   >(),
   assessmentCriteria: Annotation<{ name: string; description: string }[] | null>(),
@@ -480,6 +482,7 @@ export async function generateSessionSummary(
     type?: string;
     description?: string | null;
     validationRules?: unknown;
+    skipIf?: unknown;
   }[] | null,
   assessmentCriteria?: { name: string; description: string }[] | null,
   opts: SummaryRunOptions = {},

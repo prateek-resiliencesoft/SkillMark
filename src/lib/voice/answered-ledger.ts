@@ -202,7 +202,13 @@ export function looksLikeReask(
 
     // Answer facts echoed back as a confirm question
     const aTok = tokens(e.answerSnippet);
+    const introRelocConfirm =
+      e.index === 0 &&
+      /\b(about yourself|introduce yourself|walk (me|us) through)\b/i.test(e.questionText) &&
+      /\brelocat/i.test(text) &&
+      !reopen;
     if (
+      !introRelocConfirm &&
       e.answerSnippet !== "(answered)" &&
       e.answerSnippet !== "(answered earlier)" &&
       aTok.size >= 2 &&
@@ -410,6 +416,8 @@ export function metaReplyCue(index: number, questionText: string, isZh = false):
 export function noReaskBehaviorRules(isZh = false): string {
   if (isZh) {
     return `- 禁止复述或"再确认"任何已经问过并锁定的题目（每一题，不只是筛选题）。不要说"再确认一下"、"回到上一题/第一题"、"请再说一遍"，除非受访者明确要求回到上一题。
+- 若后续题目（包括没有 SKIP IF 标注的手动题目）考察的信息受访者在前面已经明确回答过（如现居城市、当前/期望薪资、到岗时间等），不要再把同一问题原封不动重问一遍：直接跳过到下一道未回答的题目（调用 signal_question_change）。
+- 若题目询问是否愿意搬迁/调动到某个城市，而受访者前面已经明确说过自己就住在那个城市，绝对不要当作需要搬迁来问；应改用确认语气说明，例如："我注意到你之前提到过你住在[城市]，既然你已经在当地了，搬迁应该不是问题——对吗？"
 - 受访者已经答过当前题后：不要再朗读题干原文；可以追问细节，或调用 signal_question_change 进入下一题。
 - 收到 [SILENCE_PROMPT] 且受访者只回复"在/能听到"时：不要重复题干，简短确认后等待他们继续回答当前题。
 - 若某题答案已锁定：最多简短致谢一次，绝不再次征求同一事实或同一题干。
@@ -418,6 +426,8 @@ export function noReaskBehaviorRules(isZh = false): string {
 - 受访者指出你跳过了某题或他们还没回答：道歉一次，回到那一题并只问那一题；等他们回答后，按顺序继续下一道尚未问过的题，绝不漏题。`
   }
   return `- NEVER re-ask or "just confirm" ANY question that is already LOCKED (every scripted question, not only screening). Forbidden unless the participant asked to go back: "just to confirm", "heading back", "reiterate", "going back to question 1 / the first question", "that covers all our key questions" then restarting earlier topics.
+- If an upcoming scripted or manual question (even without a SKIP IF note) asks for a fact the participant ALREADY clearly answered earlier (such as where they live / current city, current CTC, expected CTC, or notice period), do NOT ask it again as if they never said it — skip to the next unanswered question with signal_question_change.
+- If a relocation question asks about moving to a city where the participant ALREADY told you they live (for example, they live in Bilaspur and the question asks to relocate to Bilaspur), NEVER ask whether they are willing to relocate there as if they live elsewhere. Instead, acknowledge what they told you and confirm briefly, such as: "I see you mentioned earlier that you live in <City>, so relocation won't be an issue since you're already there — is that correct?"
 - After the participant has answered the CURRENT question: do NOT read its scripted text again — ask a short follow-up OR call signal_question_change to move on.
 - After a [SILENCE_PROMPT], if the participant only says they are present ("yes", "I can hear you"): do NOT repeat the scripted question — briefly acknowledge and wait for them to continue the CURRENT question.
 - Once an answer is LOCKED: acknowledge at most once; never re-solicit that same fact or re-read that question.
@@ -430,16 +440,24 @@ export function noReaskBehaviorRules(isZh = false): string {
 
 // ── Answers given early for a later screening question ────────────────
 
-export type ScreeningTopic = "expected_ctc" | "current_ctc" | "notice_period" | "relocation";
+export type ScreeningTopic =
+  | "expected_ctc"
+  | "current_ctc"
+  | "notice_period"
+  | "relocation"
+  | "location";
 
+// NOTE: `relocation` MUST precede `location` so "willing to relocate to Bilaspur"
+// classifies as `relocation` rather than `location`.
 const TOPIC_Q: Record<ScreeningTopic, RegExp> = {
-  expected_ctc: /\b(expect\w*\s+(ctc|salary|compensation|package|pay)|(ctc|salary|compensation|package)\s+expectations?|compensation\s+expectations?)\b/i,
-  current_ctc: /\b(current|present|existing)\s+(ctc|salary|compensation|package|pay)\b/i,
-  notice_period: /\b(notice\s+period|how\s+soon\s+(can|could)\s+you\s+(join|start)|when\s+can\s+you\s+(join|start)|joining\s+(date|timeline))\b/i,
-  relocation: /\b(relocat\w*|willing\s+to\s+(move|shift)|location\s+preference|preferred\s+location|work\s+from\s+(the\s+)?office)\b/i,
+  expected_ctc: /\b(expect\w*\s+(ctc|salary|compensation|package|pay|remuneration)|(ctc|salary|compensation|package|pay|remuneration)\s+expectations?|compensation\s+expectations?)\b/i,
+  current_ctc: /\b(current|present|existing)\s+(ctc|salary|compensation|package|pay|remuneration)\b/i,
+  notice_period: /\b(notice\s+period|how\s+soon\s+(can|could)\s+you\s+(join|start)|when\s+can\s+you\s+(join|start)|joining\s+(date|timeline)|available\s+to\s+join)\b/i,
+  relocation: /\b(relocat\w*|(?:willing|open|ready|comfortable|okay|ok|able)\s+(?:(?:to|with)\s+)?(?:relocat\w*|mov\w+|shift\w+)|want\s+(?:you|candidates?)\s+to\s+(?:relocate|move|shift)|(?:can|could|will|would)\s+you\s+(?:relocat\w*|move|shift|work\s+from)\s+(?!home\b|remotely\b|anywhere\b)(?:to\s+)?[a-z]{2,}|(?:move|moving|shift|shifting)\s+to\s+(?:another|a\s+different|our|\w+\s+(?:city|office|location))|requires?\s+relocation|location\s+preference|preferred\s+location|(?:job|work|office)\s+location|work\s+from\s+(?:the\s+|our\s+)?(?:\w+\s+)?office)\b/i,
+  location: /\b(where\s+(?:do|are)\s+you\s+(?:currently\s+)?(?:live|living|based|located|staying|residing|from)|which\s+city\s+(?:do|are)\s+you|current(?:ly)?\s+(?:city|location|residence|address)|what\s+is\s+your\s+(?:current\s+)?(?:city|location|residence|address|hometown)|where\s+you\s+(?:live|stay|reside)|aap\s+(?:kahan|kis\s+(?:city|shehar))\s+(?:rehte|rehti|se\s+hain))\b/i,
 };
 
-const AMOUNT = String.raw`\d[\d.,]*\s*(lpa|lakhs?|lacs?|l\b|k\b|ctc|per\s+annum)?`;
+const AMOUNT = String.raw`\d[\d.,]*\s*(lpa|lakhs?|lacs?|l\b|k\b|ctc|per\s+annum|per\s+month)?`;
 const TOPIC_A: Record<ScreeningTopic, RegExp[]> = {
   expected_ctc: [
     new RegExp(String.raw`\b(expect\w*|expectation)\b[^.?!]{0,40}${AMOUNT}`, "i"),
@@ -457,21 +475,487 @@ const TOPIC_A: Record<ScreeningTopic, RegExp[]> = {
     /\b(relocat\w*|shift\s+(ho|kar)\w*|move\s+to\s+\w+)\b/i,
     /\b(location|city)\b[^.?!]{0,30}\b(prefer\w*|anywhere|kahin\s+bhi|pune|bangalore|bengaluru|mumbai|delhi|noida|gurgaon|gurugram|hyderabad|chennai|kolkata|ahmedabad|indore|jaipur|lucknow)\b/i,
   ],
+  // Handled via extractCandidateLocation (first-person residence/origin detection)
+  location: [],
 };
 
-/** The screening topic a question asks about (expected / current CTC, notice period, relocation), if any. */
+// ── Candidate Location & Fact Extraction ──────────────────────────────
+
+export interface CandidateLocation {
+  city: string;
+  full: string;
+  snippet: string;
+  isCurrent: boolean;
+}
+
+export interface CandidateFacts {
+  location: CandidateLocation | null;
+  currentCtc: string | null;
+  expectedCtc: string | null;
+  noticePeriod: string | null;
+  relocation: string | null;
+  jobCity: string | null;
+}
+
+export type RelocationGuidance =
+  | {
+      kind: "same_city";
+      candidateCity: string;
+      candidateFull: string;
+      candidateSnippet: string;
+      targetCity: string;
+    }
+  | {
+      kind: "different_city";
+      candidateCity: string;
+      candidateFull: string;
+      candidateSnippet: string;
+      targetCity: string;
+    }
+  | {
+      kind: "unknown_city";
+      candidateCity: string;
+      candidateFull: string;
+      candidateSnippet: string;
+    };
+
+const NON_PLACE_FIRST_WORDS = new Set([
+  "a", "an", "the", "my", "our", "your", "his", "her", "their", "this", "that", "these", "those",
+  "some", "any", "one", "two", "three", "good", "small", "big", "tier", "same", "here", "there",
+  "now", "currently", "presently", "right", "only", "another", "different", "other", "anywhere",
+]);
+
+const NON_PLACE_PHRASES = new Set([
+  "india", "background", "family", "marketing", "digital marketing", "hr", "sales", "engineering",
+  "software", "it", "computer", "computer science", "science", "commerce", "arts", "finance",
+  "business", "management", "design", "entertainment", "education", "media", "content",
+  "copywriting", "advertising", "product", "data", "college", "university", "school", "home",
+  "office", "company", "organization", "organisation", "agency", "startup", "team", "project",
+  "field", "industry", "role", "job", "work", "experience", "january", "february", "march",
+  "april", "may", "june", "july", "august", "september", "october", "november", "december",
+  "final year", "last year", "my hometown", "hometown", "home town", "my city",
+]);
+
+const CLAUSE_STOP_RE =
+  /\b(?:and|but|so|where|which|who|that|when|while|because|since|having|with|for|only|currently|presently|right\s+now|at\s+present|working|completed|graduated|doing|as|near|around|till|until|then|actually|basically|looking)\b/i;
+
+const REGION_STOP_WORDS = new Set([
+  "i", "we", "you", "he", "she", "they", "it", "my", "our", "so", "and", "but", "or", "which",
+  "where", "that", "this", "is", "am", "was", "are", "were", "have", "has", "had", "can", "will",
+  "would", "could", "should", "started", "joined", "working", "work", "completed", "graduated",
+  "only", "currently", "presently", "now", "here", "there", "based", "located", "living",
+]);
+
+function splitSentences(text: string): string[] {
+  return text
+    .split(/(?<=[.!?।])\s+|\n+|;+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function cleanPlaceCandidate(raw: string): { city: string; full: string } | null {
+  const beforeClause = raw.split(CLAUSE_STOP_RE)[0] ?? "";
+  const commaParts = beforeClause
+    .split(",")
+    .map((p) => p.replace(/^[\s\-:]+|[\s\-:.,!?]+$/g, "").trim())
+    .filter(Boolean);
+  if (!commaParts.length) return null;
+
+  const firstWords = commaParts[0].split(/\s+/).filter(Boolean).slice(0, 3);
+  if (!firstWords.length) return null;
+
+  const firstLower = firstWords[0].toLowerCase();
+  if (NON_PLACE_FIRST_WORDS.has(firstLower)) return null;
+  if (/^\d+$/.test(firstLower)) return null;
+
+  const city = firstWords.join(" ");
+  const cityLower = city.toLowerCase();
+  if (city.length < 2 || NON_PLACE_PHRASES.has(cityLower)) return null;
+
+  let full = city;
+  if (commaParts.length > 1) {
+    const regionWords = commaParts[1].split(/\s+/).filter(Boolean).slice(0, 2);
+    const region = regionWords.join(" ");
+    const regionLower = region.toLowerCase();
+    if (
+      region &&
+      region.length >= 2 &&
+      !regionWords.some((w) => REGION_STOP_WORDS.has(w.toLowerCase())) &&
+      !NON_PLACE_PHRASES.has(regionLower) &&
+      regionLower !== "india" &&
+      !/^\d+$/.test(regionLower)
+    ) {
+      full = `${city}, ${region}`;
+    }
+  }
+  return { city, full };
+}
+
+function matchPlacePatterns(
+  sentence: string,
+  patterns: RegExp[],
+  isCurrent: boolean,
+): CandidateLocation | null {
+  for (const re of patterns) {
+    const m = re.exec(sentence);
+    if (!m?.[1]) continue;
+    const place = cleanPlaceCandidate(m[1]);
+    if (place) {
+      return {
+        city: place.city,
+        full: place.full,
+        snippet: sentence.length > MAX_ANSWER_CHARS ? `${sentence.slice(0, MAX_ANSWER_CHARS)}…` : sentence,
+        isCurrent,
+      };
+    }
+  }
+  return null;
+}
+
+const CURRENT_LOCATION_PATTERNS: RegExp[] = [
+  /\b(?:i\s+am|i'?m|i\s+have\s+been|we\s+are)\s+(?:currently\s+)?(?:based\s+(?:in|at|out\s+of)|located\s+(?:in|at)|living\s+(?:in|at)|staying\s+(?:in|at)|residing\s+(?:in|at)|put\s+up\s+(?:in|at)|settled\s+(?:in|at))\s+([^.!?\n;]+)/i,
+  /(?:^|[.!?;]\s*)(?:currently|presently)?\s*based\s+(?:in|at|out\s+of)\s+([^.!?\n;]+)/i,
+  /\b(?:i|we)\s+(?:currently\s+)?(?:live|stay|reside)\s+(?:in|at)\s+([^.!?\n;]+)/i,
+  /(?:^|,\s*)(?:currently|presently|right\s+now|at\s+present)\s+(?:i\s+(?:am|'m)\s+)?(?:in|at|based\s+(?:in|out\s+of)|living\s+in|staying\s+in|located\s+in|residing\s+in)\s+([^.!?\n;]+)/i,
+  /\b(?:i\s+am|i'?m)\s+(?:currently|presently|right\s+now)\s+in\s+([^.!?\n;]+)/i,
+  /\b(?:my\s+(?:current|present)\s+(?:city|location|residence|address)|current\s+(?:city|location|residence|address))\s*(?:is|:)\s*([^.!?\n;]+?)(?=\s*$|\s*[.,;!?])/i,
+  /\b(?:i\s+am|i'?m)\s+(?:in|at)\s+([a-zA-Z.\-]+(?:\s+[a-zA-Z.\-]+)?)\s+only\b/i,
+  /\b(?:main|mai|abhi\s+main|filhaal\s+main)\s+([a-zA-Z.\-]+(?:\s+[a-zA-Z.\-]+)?)\s+(?:mein|me)\s+(?:rehta|rehti|rahta|rahti|reh\s+raha|reh\s+rahi)\b/i,
+  /\b(?:abhi|filhaal)\s+(?:main|mai)\s+([a-zA-Z.\-]+(?:\s+[a-zA-Z.\-]+)?)\s+(?:mein|me)\s+(?:hoon|hun|hu)\b/i,
+];
+
+const ORIGIN_LOCATION_PATTERNS: RegExp[] = [
+  /\b(?:i\s+am|i'?m|we\s+are)\s+(?:originally\s+)?(?:from|hail\s+from|belong\s+to)\s+([^.!?\n;]+)/i,
+  /\b(?:my\s+name\s+is|i\s+am|i'?m)\s+[a-zA-Z.\-]+(?:\s+[a-zA-Z.\-]+){0,2}[,\s]+(?:originally\s+)?from\s+([^.!?\n;]+)/i,
+  /\bi\s+(?:hail\s+from|belong\s+to|come\s+from)\s+([^.!?\n;]+)/i,
+  /\b(?:my\s+(?:hometown|home\s+town|home\s+city|native\s+place|native\s+city))\s*(?:is|:)\s*([^.!?\n;]+)/i,
+  /\b([a-zA-Z.\-]+(?:\s+[a-zA-Z.\-]+)?)\s+is\s+my\s+(?:hometown|home\s+town|home\s+city|native\s+place)\b/i,
+  /\b([a-zA-Z.\-]+)\s+based\s+(?:job|role|position|opportunity|opening)\b[^.!?\n]{0,40}\bmy\s+(?:hometown|home\s+town|home\s+city)\b/i,
+  /\b(?:main|mai)\s+([a-zA-Z.\-]+(?:\s+[a-zA-Z.\-]+)?)\s+se\s+(?:hoon|hun|hu)\b/i,
+  /\b(?:mera|meri)\s+(?:hometown|shehar|city)\s+([a-zA-Z.\-]+(?:\s+[a-zA-Z.\-]+)?)\s+(?:hai|h)\b/i,
+];
+
+/** Extract a candidate's stated city/location from a single utterance, if any. */
+export function extractCandidateLocation(text: string | null | undefined): CandidateLocation | null {
+  const a = devanagariToRoman(text ?? "").replace(/\s+/g, " ").trim();
+  if (!a) return null;
+  let origin: CandidateLocation | null = null;
+  let current: CandidateLocation | null = null;
+  for (const s of splitSentences(a)) {
+    const curHit = matchPlacePatterns(s, CURRENT_LOCATION_PATTERNS, true);
+    if (curHit) current = curHit;
+    const origHit = matchPlacePatterns(s, ORIGIN_LOCATION_PATTERNS, false);
+    if (origHit) origin = origHit;
+  }
+  return current ?? origin;
+}
+
+/** Extract the candidate's active location across all prior turns (current residence beats earlier origin). */
+export function extractCandidateLocationFromHistory(
+  answers: ReadonlyArray<string | null | undefined>,
+): CandidateLocation | null {
+  let latestCurrent: CandidateLocation | null = null;
+  let latestOrigin: CandidateLocation | null = null;
+  for (const ans of answers) {
+    const a = devanagariToRoman(ans ?? "").replace(/\s+/g, " ").trim();
+    if (!a) continue;
+    for (const s of splitSentences(a)) {
+      const curHit = matchPlacePatterns(s, CURRENT_LOCATION_PATTERNS, true);
+      if (curHit) latestCurrent = curHit;
+      const origHit = matchPlacePatterns(s, ORIGIN_LOCATION_PATTERNS, false);
+      if (origHit) latestOrigin = origHit;
+    }
+  }
+  return latestCurrent ?? latestOrigin;
+}
+
+function extractMatchingSentence(answer: string, patterns: RegExp[]): string | null {
+  const a = devanagariToRoman(answer ?? "").replace(/\s+/g, " ").trim();
+  if (!a) return null;
+  for (const s of splitSentences(a)) {
+    if (patterns.some((re) => re.test(s))) {
+      return s.length > MAX_ANSWER_CHARS ? `${s.slice(0, MAX_ANSWER_CHARS)}…` : s;
+    }
+  }
+  return patterns.some((re) => re.test(a)) ? clipAnswerSnippet(a) : null;
+}
+
+function extractJobCityFromText(text: string): string | null {
+  const clean = devanagariToRoman(text ?? "");
+  const patterns = [
+    /\b([a-zA-Z.\-]+)\s+based\s+(?:job|role|position|opening|company|office)\b/i,
+    /\b(?:job|role|position|opening|office|workplace)\s+(?:is\s+)?(?:in|at|based\s+in)\s+([a-zA-Z.\-]+(?:\s+[a-zA-Z.\-]+)?)/i,
+    /\bgiven\s+(?:that\s+)?this\s+(?:is|role\s+is|job\s+is)\s+in\s+([a-zA-Z.\-]+(?:\s+[a-zA-Z.\-]+)?)/i,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(clean);
+    if (!m?.[1]) continue;
+    const place = cleanPlaceCandidate(m[1]);
+    if (place) return place.city;
+  }
+  return null;
+}
+
+/** Structured facts shared earlier by the candidate across conversation turns. */
+export function extractCandidateFacts(
+  answers: ReadonlyArray<string | null | undefined>,
+  assistantLines: ReadonlyArray<string | null | undefined> = [],
+): CandidateFacts {
+  const validAnswers = answers.filter((x): x is string => typeof x === "string" && !!x.trim());
+  const location = extractCandidateLocationFromHistory(validAnswers);
+  let currentCtc: string | null = null;
+  let expectedCtc: string | null = null;
+  let noticePeriod: string | null = null;
+  let relocation: string | null = null;
+  let jobCity: string | null = null;
+
+  for (const a of validAnswers) {
+    currentCtc = extractMatchingSentence(a, TOPIC_A.current_ctc) ?? currentCtc;
+    expectedCtc = extractMatchingSentence(a, TOPIC_A.expected_ctc) ?? expectedCtc;
+    noticePeriod = extractMatchingSentence(a, TOPIC_A.notice_period) ?? noticePeriod;
+    relocation = extractMatchingSentence(a, TOPIC_A.relocation) ?? relocation;
+    jobCity = extractJobCityFromText(a) ?? jobCity;
+  }
+  for (const m of assistantLines) {
+    if (typeof m === "string" && m.trim()) jobCity = extractJobCityFromText(m) ?? jobCity;
+  }
+
+  return { location, currentCtc, expectedCtc, noticePeriod, relocation, jobCity };
+}
+
+/** Prompt block summarizing facts already shared by the candidate so the AI never asks as if unaware. */
+export function candidateFactsPromptBlock(facts: CandidateFacts, isZh = false): string {
+  const lines: string[] = [];
+  if (facts.location) {
+    lines.push(
+      isZh
+        ? `  - 现居城市/所在地：${facts.location.full}（原话："${facts.location.snippet}"）`
+        : `  - Current city / location: ${facts.location.full} (from: "${facts.location.snippet}")`,
+    );
+  }
+  if (facts.currentCtc) {
+    lines.push(isZh ? `  - 当前薪资：${facts.currentCtc}` : `  - Current CTC: ${facts.currentCtc}`);
+  }
+  if (facts.expectedCtc) {
+    lines.push(isZh ? `  - 期望薪资：${facts.expectedCtc}` : `  - Expected CTC: ${facts.expectedCtc}`);
+  }
+  if (facts.noticePeriod) {
+    lines.push(isZh ? `  - 离职/到岗时间：${facts.noticePeriod}` : `  - Notice period / joining: ${facts.noticePeriod}`);
+  }
+  if (facts.relocation) {
+    lines.push(isZh ? `  - 搬迁/异地意愿：${facts.relocation}` : `  - Relocation stated: ${facts.relocation}`);
+  }
+  if (!lines.length) return "";
+  return isZh
+    ? `## 受访者已提供的关键信息（直接利用，禁止假装不知道或重复提问）\n${lines.join("\n")}\n`
+    : `## CANDIDATE FACTS ALREADY SHARED (use directly — never ask as if you didn't hear them)\n${lines.join("\n")}\n`;
+}
+
+/** Silent context cue injected mid-interview when candidate facts are learned. */
+export function candidateFactsCue(facts: CandidateFacts, isZh = false): string {
+  const block = candidateFactsPromptBlock(facts, isZh).trim();
+  if (!block) return "";
+  return isZh
+    ? `[SYSTEM] 受访者信息已更新（后续问题请直接参考，不要重复索要已提供的信息；若搬迁题的目标城市与现居城市一致，请直接确认无需搬迁）：\n${block}`
+    : `[SYSTEM] Updated candidate facts (reference these in later questions — never ask for facts already shared; for relocation questions matching their current city, confirm they already live there instead of asking them to relocate):\n${block}`;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function textMentionsCity(text: string, city: string): boolean {
+  const c = normalize(city);
+  const t = normalize(text);
+  if (!c || !t) return false;
+  return new RegExp(`\\b${escapeRegExp(c)}\\b`, "i").test(t);
+}
+
+function extractTargetCityFromQuestionText(text: string): string | null {
+  const clean = devanagariToRoman(text ?? "");
+  const patterns = [
+    /\b(?:relocat\w*|move|moving|shift|shifting)\s+(?:to|into)\s+([^.!?,;?\n]+)/i,
+    /\b(?:work|working)\s+from\s+(?!home\b|remotely\b|anywhere\b)([^.!?,;?\n]+)/i,
+    /\b(?:our|the)\s+([a-zA-Z.\-]+(?:\s+[a-zA-Z.\-]+)?)\s+(?:office|branch|location)\b/i,
+    /\bgiven\s+(?:that\s+)?(?:this|the\s+role|the\s+job|it)\s+is\s+(?:in|based\s+in)\s+([^.!?,;?\n]+)/i,
+    /\b(?:job|role|position|opening|work)\s+(?:is\s+)?(?:in|at|based\s+in)\s+([^.!?,;?\n]+)/i,
+  ];
+  const ignore = new Set([
+    "there", "here", "this", "that", "our", "the", "a", "an", "another", "different", "other",
+    "office", "city", "location", "site", "onsite", "anywhere", "work",
+  ]);
+  for (const re of patterns) {
+    const m = re.exec(clean);
+    if (!m?.[1]) continue;
+    const place = cleanPlaceCandidate(m[1]);
+    if (place && !ignore.has(place.city.toLowerCase())) return place.city;
+  }
+  return null;
+}
+
+/**
+ * If `question` asks about relocation and the candidate already told where they live,
+ * determine whether the target city matches their current city, differs, or is unspecified.
+ */
+export function relocationGuidanceForQuestion(
+  question: { text?: string | null; description?: string | null } | null | undefined,
+  priorUserAnswers: ReadonlyArray<string | null | undefined>,
+  interviewMeta?: { title?: string | null; objective?: string | null; description?: string | null } | null,
+  priorAssistantLines: ReadonlyArray<string | null | undefined> = [],
+): RelocationGuidance | null {
+  const qText = question?.text ?? "";
+  if (screeningTopic(qText) !== "relocation") return null;
+
+  const facts = extractCandidateFacts(priorUserAnswers, priorAssistantLines);
+  const loc = facts.location;
+  if (!loc) return null;
+
+  // If the candidate already explicitly answered relocation willingness, skip-logic handles it.
+  if (facts.relocation) return null;
+
+  const qCombined = [qText, question?.description].filter(Boolean).join(" ");
+  if (textMentionsCity(qCombined, loc.city)) {
+    return {
+      kind: "same_city",
+      candidateCity: loc.city,
+      candidateFull: loc.full,
+      candidateSnippet: loc.snippet,
+      targetCity: loc.city,
+    };
+  }
+
+  const explicitTarget = extractTargetCityFromQuestionText(qCombined);
+  if (explicitTarget) {
+    return textMentionsCity(loc.full, explicitTarget)
+      ? {
+          kind: "same_city",
+          candidateCity: loc.city,
+          candidateFull: loc.full,
+          candidateSnippet: loc.snippet,
+          targetCity: loc.city,
+        }
+      : {
+          kind: "different_city",
+          candidateCity: loc.city,
+          candidateFull: loc.full,
+          candidateSnippet: loc.snippet,
+          targetCity: explicitTarget,
+        };
+  }
+
+  // Question didn't name a city — check interview title / objective or earlier job-city mentions.
+  const metaCombined = [interviewMeta?.title, interviewMeta?.objective, interviewMeta?.description]
+    .filter(Boolean)
+    .join(" ");
+  if (textMentionsCity(metaCombined, loc.city) || (facts.jobCity && textMentionsCity(loc.full, facts.jobCity))) {
+    return {
+      kind: "same_city",
+      candidateCity: loc.city,
+      candidateFull: loc.full,
+      candidateSnippet: loc.snippet,
+      targetCity: loc.city,
+    };
+  }
+
+  const metaTarget = extractJobCityFromText(metaCombined) ?? facts.jobCity;
+  if (metaTarget) {
+    return {
+      kind: "different_city",
+      candidateCity: loc.city,
+      candidateFull: loc.full,
+      candidateSnippet: loc.snippet,
+      targetCity: metaTarget,
+    };
+  }
+
+  return {
+    kind: "unknown_city",
+    candidateCity: loc.city,
+    candidateFull: loc.full,
+    candidateSnippet: loc.snippet,
+  };
+}
+
+/** Natural confirmation line when the candidate already lives in the relocation target city. */
+export function relocationConfirmationLine(city: string, isZh = false, isHindi = false): string {
+  if (isZh) {
+    return `我注意到你之前提到过你住在${city}，既然你已经在当地了，搬迁应该不是问题——对吗？`;
+  }
+  if (isHindi) {
+    return `Maine dekha aapne pehle bataya tha ki aap ${city} mein rehte hain, toh relocation ki koi problem nahi hogi kyunki aap already yahin hain — kya yeh sahi hai?`;
+  }
+  return `I see you mentioned earlier that you live in ${city}, so relocation won't be an issue since you're already here — is that correct?`;
+}
+
+/** Transition instruction passed to Gemini/OpenAI/Chat when landing on a relocation question with known city. */
+export function relocationTransitionInstruction(
+  guidance: RelocationGuidance,
+  qNum: number,
+  total: number,
+  questionText: string,
+  opts: { isZh?: boolean; isHindi?: boolean } = {},
+): string {
+  const { isZh = false, isHindi = false } = opts;
+  if (guidance.kind === "same_city") {
+    const sample = relocationConfirmationLine(guidance.candidateCity, isZh, isHindi);
+    if (isZh) {
+      return `已切换到第${qNum}/${total}题（"${questionText}"）。【重要：不要逐字照读原题】受访者前面已经说过住在${guidance.candidateCity}（"${guidance.candidateSnippet}"）。请直接用自然确认的方式说，例如："${sample}"，然后等待受访者确认。`;
+    }
+    return `Moved to question ${qNum} of ${total} ("${questionText}"). IMPORTANT — DO NOT ask this question verbatim: the participant already told you earlier that they live in ${guidance.candidateCity} ("${guidance.candidateSnippet}"). Instead of asking if they are willing to relocate there, acknowledge this and confirm briefly — for example: "${sample}" Wait for their confirmation.`;
+  }
+  if (guidance.kind === "different_city") {
+    if (isZh) {
+      return `已切换到第${qNum}/${total}题："${questionText}"。注意：受访者之前提到自己住在${guidance.candidateCity}，提问是否愿意搬迁到${guidance.targetCity}时请自然衔接这一点。`;
+    }
+    return `Moved to question ${qNum} of ${total}: "${questionText}". Note: the participant already shared they live in ${guidance.candidateCity} — acknowledge that naturally when asking whether they can relocate to ${guidance.targetCity}.`;
+  }
+  if (isZh) {
+    return `已切换到第${qNum}/${total}题："${questionText}"。注意：受访者之前提到自己住在${guidance.candidateCity}，请结合这一点礼貌询问如果岗位需要搬迁他们是否愿意。`;
+  }
+  return `Moved to question ${qNum} of ${total}: "${questionText}". Note: the participant already shared they live in ${guidance.candidateCity} — acknowledge that they are currently in ${guidance.candidateCity} and ask if they would be open to relocating if required.`;
+}
+
+/** The screening topic a question asks about (expected / current CTC, notice period, relocation, location), if any. */
 export function screeningTopic(questionText: string | null | undefined): ScreeningTopic | null {
   const q = devanagariToRoman(questionText ?? "");
   for (const t of Object.keys(TOPIC_Q) as ScreeningTopic[]) if (TOPIC_Q[t].test(q)) return t;
   return null;
 }
 
-/** Screening topics a candidate answer already covers ("expected 15-16 LPA, relocate kar sakta hoon"). */
+/** Screening topics a candidate answer already covers ("expected 15-16 LPA, relocate kar sakta hoon", "I am from Bilaspur"). */
 export function answeredScreeningTopics(answer: string | null | undefined): Set<ScreeningTopic> {
   const a = devanagariToRoman(answer ?? "");
   const out = new Set<ScreeningTopic>();
-  for (const t of Object.keys(TOPIC_A) as ScreeningTopic[]) if (TOPIC_A[t].some((re) => re.test(a))) out.add(t);
+  for (const t of Object.keys(TOPIC_A) as ScreeningTopic[]) {
+    if (TOPIC_A[t].some((re) => re.test(a))) out.add(t);
+  }
+  if (extractCandidateLocation(a)) out.add("location");
   return out;
+}
+
+/**
+ * Find the matching early candidate answer snippet for a screening/direct question
+ * (without skipping relocation merely because the candidate stated their city —
+ * relocation is only directly answered if they explicitly addressed moving/relocating).
+ */
+export function findDirectEarlyTopicAnswer(
+  questionText: string | null | undefined,
+  priorUserAnswers: ReadonlyArray<string | null | undefined>,
+): { topic: ScreeningTopic; snippet: string } | null {
+  const topic = screeningTopic(questionText);
+  if (!topic) return null;
+  if (topic === "location") {
+    const loc = extractCandidateLocationFromHistory(priorUserAnswers);
+    return loc ? { topic, snippet: loc.snippet } : null;
+  }
+  const patterns = TOPIC_A[topic];
+  for (let i = priorUserAnswers.length - 1; i >= 0; i--) {
+    const ans = priorUserAnswers[i];
+    if (!ans) continue;
+    const hit = extractMatchingSentence(ans, patterns);
+    if (hit) return { topic, snippet: hit };
+  }
+  return null;
 }
 
 /**

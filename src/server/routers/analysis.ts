@@ -181,6 +181,18 @@ export const analysisRouter = router({
       const rawSignals = (session as Record<string, unknown>).integritySignals;
       const integritySignals = (Array.isArray(rawSignals) ? rawSignals : []) as IntegritySignal[];
 
+      // Invite link expiry lives on the candidate row (not the session).
+      const candidateId = ((session as { candidateId?: string | null }).candidateId ?? null) as string | null;
+      let linkExpiresAt: string | null = null;
+      if (candidateId) {
+        const { data: cand } = await ctx.supabase
+          .from("candidates")
+          .select("expiresAt")
+          .eq("id", candidateId)
+          .maybeSingle();
+        linkExpiresAt = (cand?.expiresAt as string | null | undefined) ?? null;
+      }
+
       // Saved questions + preset/bank texts so the report lists every question asked (HR / general ones unscored).
       let bankQuestions: Array<{ text: string; sectionName: string }> = [];
       try {
@@ -202,7 +214,8 @@ export const analysisRouter = router({
         interviewLanguage: interview.language ?? null,
         participantName: session.participantName,
         participantEmail: session.participantEmail,
-        candidateId: ((session as { candidateId?: string | null }).candidateId ?? null) as string | null,
+        candidateId,
+        linkExpiresAt,
         status: session.status,
         createdAt: session.createdAt,
         summary: session.summary,

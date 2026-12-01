@@ -687,6 +687,11 @@ export const roundTwoRouter = router({
       liveSummary: r.liveSummary,
       coveredQuestionIds: r.coveredQuestionIds ?? [],
       transcript,
+      /** Temporary debug for empty live transcript (agent / STT). */
+      transcriptEmptyHint:
+        r.status === "live" && transcript.length === 0
+          ? "No lines yet. Live text needs the round2-agent service + STT keys (Settings → AI → Round 2 transcript). Check app logs: api/round-two/agent/rooms and api/round-two/agent/transcript; agent logs: poll / joined / audio / segment saved."
+          : null,
       copilot,
       flags: copilot.flatMap((c) => c.flags ?? []),
       liveScores: latestScores ? { ...(latestScores.payload as LiveScoring), at: latestScores.createdAt as string } : null,
@@ -1260,7 +1265,9 @@ export const roundTwoRouter = router({
         })
         .eq("id", r.id);
       if (liveKitConfig()) await closeRoom(r.livekitRoom);
-      if (wasLive) void runRoundTwoReport(r.id);
+      // Brief delay so the candidate tab can flush its last cand/panel parts before
+      // prepareRoundTwoMedia starts waiting / listing keys (avoids empty transcript).
+      if (wasLive) setTimeout(() => void runRoundTwoReport(r.id), 3_000);
       return { ok: true };
     }),
 

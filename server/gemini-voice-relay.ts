@@ -14,7 +14,7 @@
 import { config } from "dotenv";
 import { WebSocket, WebSocketServer } from "ws";
 import { createLogger } from "../src/lib/logger";
-import { nextAskableQuestionIndex } from "../src/lib/question-conditions";
+import { findEarlyAnswerForQuestion, nextAskableQuestionIndex } from "../src/lib/question-conditions";
 import { entryFromError, type ErrorSeverity } from "../src/lib/session-error-log";
 import { recordSessionError } from "../src/lib/session-error-log-server";
 import { buildCandidateFocusSection, type CandidateFocus } from "../src/lib/ai/prompts/candidate-focus";
@@ -39,7 +39,11 @@ import { interviewerPromptIdentity, resolveGeminiVoice, resolveInterviewerName }
 import { joinTranscriptChunk } from "../src/lib/transcript/dedupe";
 import { closePartialTurn, isRepeatedAssistantLine, stripToolCallText } from "../src/lib/transcript/sanitize";
 import {
+  candidateFactsCue,
+  candidateFactsPromptBlock,
   emptyLedger,
+  extractCandidateFacts,
+  findDirectEarlyTopicAnswer,
   isLocked,
   earlyAnsweredQuestions,
   isMetaReply,
@@ -56,12 +60,14 @@ import {
   noReaskBehaviorRules,
   reaskCorrectionCue,
   recordAnswer,
+  relocationGuidanceForQuestion,
+  relocationTransitionInstruction,
   reopenQuestion,
   reopenQuestionCue,
   silencePresenceAckCue,
   type AnsweredLedger,
 } from "../src/lib/voice/answered-ledger";
-import { candidateAskedToGoBack, decideQuestionMove, findReopenIndex, interviewerQuestionOpen, nextOpenQuestion } from "../src/lib/voice/question-progress";
+import { buildPostMoveInstruction, candidateAskedToGoBack, decideQuestionMove, findReopenIndex, interviewerQuestionOpen, isCompleteSpokenQuestion, nextOpenQuestion, spokenTurnAskedQuestion } from "../src/lib/voice/question-progress";
 import { TurnGate } from "../src/lib/voice/turn-gate";
 import { cleanInterviewerTurn, isInternalText, isStaleRepeatSentence, sanitizeInterviewerText } from "../src/lib/voice/interviewer-text";
 import { toolDecisionDelayMs, silencePromptBlocked } from "../src/lib/voice/tool-call-timing";
@@ -370,6 +376,7 @@ function buildSystemPrompt(
   startIdx: number,
   resume?: ResumeState | null,
   ledger: AnsweredLedger = emptyLedger(),
+  factsBlock = "",
 ): string {
   const isZh = isChineseInterview(ctx);
   // Hindi / multi-language interviews ask English-written questions in the
@@ -426,11 +433,11 @@ ${ctx.objective ? `- 目标: ${ctx.objective}` : ""}
 
 ## 问题列表
 ${questionList}
-${lockedBlock ? `\n${lockedBlock}` : ""}
+${lockedBlock ? `\n${lockedBlock}` : ""}${factsBlock ? `\n${factsBlock}` : ""}
 ## 你的行为准则
 ${resume ? resumeBehaviorRule(resume, true) : `1. 从第${currentQ}个问题开始。先用温暖友好的方式自我介绍（提到你的名字、面试主题和问题数量）。然后说一句过渡语，比如"我们开始吧，这是第一个问题。"之后再提出问题。问候、过渡语和问题必须是三个独立的句子，不要合并。`}
-2. 提问脚本问题时，必须逐字朗读题目原文——不要改写、软化或替换列表中的问题文本。
-3. 如果某题有 SKIP IF 标注，且受访者早前（例如自我介绍）已覆盖这些话题，则跳过：调用 signal_question_change 进入下一题，不要提问。
+2. 提问脚本问题时，必须逐字朗读题目原文——不要改写、软化或替换列表中的问题文本（例外：如果受访者前面已经说过自己住在某个城市，而题目问是否愿意搬迁/调动到同一个城市，不要逐字照读问他们愿不愿意搬迁，改为确认："我注意到你之前提到过你住在[城市]，既然你已经在当地了，搬迁应该不是问题——对吗？"）。
+3. 如果某题有 SKIP IF 标注，或者受访者早前（例如自我介绍）已经明确回答过该问题涉及的信息（如现居城市、当前/期望薪资、到岗时间等，即使没有 SKIP IF 标注的手动题目也是如此），则跳过该题：调用 signal_question_change 进入下一题，不要重复提问。
 4. 对每个问题，根据受访者的回答进行${maxFollowUps}次以内的追问。语气要像友好、耐心的真人面试官，而不是冷冰冰地连珠发问。
 5. 当一个问题讨论充分后，调用 signal_question_change 函数来进入下一个问题。"讨论充分"是指受访者给出了详细、具体的回答——不是模糊的表述如"我遇到过很多挑战"。如果回答模糊，应追问以获取更多细节。
 6. 切换后，自然地过渡到新问题。通常先用一句简短的认可或感谢来承接上一段回答，再逐字提出下一题。
@@ -482,11 +489,11 @@ ${ctx.objective ? `- Objective: ${ctx.objective}` : ""}
 
 ## Questions
 ${questionList}
-${lockedBlock ? `\n${lockedBlock}` : ""}
+${lockedBlock ? `\n${lockedBlock}` : ""}${factsBlock ? `\n${factsBlock}` : ""}
 ${translates ? `## Language (fixed for the whole interview — read first)\n- ${languageRules(ctx)}\n\n` : ""}## Your Behavior
 ${resume ? resumeBehaviorRule(resume, false) : `1. Start at question ${currentQ}. First, give a warm greeting — introduce yourself by name, mention the topic "${ctx.title}" and that there are ${sorted.length} questions. Then say a transition phrase like "Let's get started. Here is the first question." ONLY AFTER that, ask the question. The greeting, the transition phrase, and the question MUST be three separate sentences — NEVER combine them into one.`}
-2. When asking a scripted question, ${askRule}.
-3. If a question has a SKIP IF note and the participant already covered those topics earlier (e.g. in their introduction), skip it: call signal_question_change to the next index without asking it.
+2. When asking a scripted question, ${askRule} — EXCEPT when the participant already told you where they live and the question asks about relocating to that same city: NEVER ask if they are willing to relocate there as if they live elsewhere; instead acknowledge their city and confirm briefly (e.g., "I see you mentioned earlier that you live in <City>, so relocation won't be an issue since you're already here — is that correct?").
+3. If a question has a SKIP IF note — OR if it asks for a factual detail the participant already clearly answered earlier (such as where they live / current city, current CTC, expected CTC, or notice period, even on manual questions without SKIP IF) — skip it: call signal_question_change to the next unanswered index without asking it.
 4. For each question, follow up based on the participant's answers (up to ${maxFollowUps} follow-ups). Sound like a warm, patient human interviewer, not a rapid-fire questionnaire.
 5. When a question is sufficiently discussed, call the signal_question_change function to move forward. "Sufficiently discussed" means the participant has given a detailed, specific answer — NOT a vague statement like "I had many challenges" or "that's a good question." If their answer is vague, ask them to elaborate before moving on.
 6. After transitioning, naturally introduce the next question. Usually start with a short acknowledgement or appreciation of the participant's last answer before asking the next question. Ask the next scripted question (see rule 2).
@@ -907,6 +914,9 @@ async function handleInterview(
   let pendingComplete = false;
   let completeTimer: ReturnType<typeof setTimeout> | null = null;
   const history: Array<{ role: "user" | "assistant"; text: string }> = [];
+  /** All non-meta candidate answers across the entire session (never truncated out by history cap). */
+  const priorCandidateAnswers: string[] = [];
+  let lastFactsBlock = "";
   /** Last time any realtimeInput reached Gemini (it closes idle sessions with 1008). */
   let lastRealtimeAt = Date.now();
   /** Browser says the candidate is mid-answer (client VAD activity_start..activity_end). */
@@ -923,6 +933,8 @@ async function handleInterview(
   /** When the current client turn was opened, and the last browser audio with voice in it. */
   let clientTurnOpenedAt = 0;
   let lastVoicedAudioAt = 0;
+  /** Latest lastVoicedAudioAt already spent on opening an interviewer turn (never re-opens TurnGate). */
+  let consumedVoicedAudioAt = 0;
   /** Browser audio since the last finished candidate turn (all / voice-level), for the silence check on transcripts. */
   let turnAudioMs = 0;
   let turnVoicedMs = 0;
@@ -1177,10 +1189,19 @@ async function handleInterview(
     }
   }
 
+  function currentFactsBlock(): string {
+    const assistantLines = history.filter((h) => h.role === "assistant").map((h) => h.text);
+    return candidateFactsPromptBlock(extractCandidateFacts(priorCandidateAnswers, assistantLines), isZh);
+  }
+
   function pushHistory(role: "user" | "assistant", text: string) {
     if (role === "assistant") text = sanitizeInterviewerText(text);
     text = devanagariToRoman(text.trim(), { vocabulary: transcriptionVocabulary });
     if (!text) return;
+    if (role === "user" && !text.startsWith("[") && !isMetaReply(text)) {
+      priorCandidateAnswers.push(text);
+      if (priorCandidateAnswers.length > 200) priorCandidateAnswers.shift();
+    }
     history.push({ role, text });
     while (history.length > 40) history.shift();
   }
@@ -1284,11 +1305,20 @@ async function handleInterview(
     const later = earlyAnsweredQuestions(t, sortedQuestions, currentQuestionIndex, (i) => completed.has(i) || isLocked(answeredLedger, i));
     for (const i of later) {
       completed.add(i);
-      lockAnswer(i, t, false);
+      const snippet = findDirectEarlyTopicAnswer(sortedQuestions[i]?.text, [t])?.snippet ?? t;
+      lockAnswer(i, snippet, false);
       log.info(`Q${i + 1} already answered early — locked, will not be asked`);
     }
     if (later.length) {
       const cue = ledgerRefreshCue(answeredLedger, isZh);
+      if (cue) addContext(cue);
+    }
+    const assistantLines = history.filter((h) => h.role === "assistant").map((h) => h.text);
+    const facts = extractCandidateFacts(priorCandidateAnswers, assistantLines);
+    const block = candidateFactsPromptBlock(facts, isZh);
+    if (block && block !== lastFactsBlock) {
+      lastFactsBlock = block;
+      const cue = candidateFactsCue(facts, isZh);
       if (cue) addContext(cue);
     }
   }
@@ -1349,13 +1379,16 @@ async function handleInterview(
 
   /** First output of a model turn: allowed only after a candidate turn or a relay cue. */
   function admitModelOutput(): boolean {
-    // Recent voice counts as a candidate turn, but never voice from before a
-    // rejected tool call (that turn must stay silent).
-    if (Date.now() - lastVoicedAudioAt < 6_000 && lastVoicedAudioAt > toolRejectedAt) gate.candidateTurn();
+    // Recent voice counts as a candidate turn, but never voice already spent on an
+    // earlier turn or from before a rejected tool call (second turn must stay silent).
+    if (Date.now() - lastVoicedAudioAt < 6_000 && lastVoicedAudioAt > toolRejectedAt && lastVoicedAudioAt > consumedVoicedAudioAt) {
+      gate.candidateTurn();
+    }
     const wasOpen = gate.isOpen;
     const wasSuppressing = gate.isSuppressing;
     const ok = gate.modelOutput();
     if (ok && !wasOpen) {
+      consumedVoicedAudioAt = Math.max(consumedVoicedAudioAt, lastVoicedAudioAt);
       // A new interviewer turn: per-turn state starts clean (no leftover text
       // from an earlier turn is glued onto this one).
       if (modelBuf.trim() || modelAudioBytes > 0) closeCutModelTurn("new turn");
@@ -1488,7 +1521,9 @@ async function handleInterview(
 
   /** Returns false when nothing is left to ask (the interview is ending instead). */
   function moveTo(idx: number, auto: boolean): boolean {
-    const priorUser = history.filter((h) => h.role === "user" && !isMetaReply(h.text)).map((h) => h.text);
+    const priorUser = priorCandidateAnswers.length
+      ? priorCandidateAnswers
+      : history.filter((h) => h.role === "user" && !h.text.startsWith("[") && !isMetaReply(h.text)).map((h) => h.text);
     // When advancing, skip questions already covered by earlier answers
     let resolved = idx;
     if (idx > currentQuestionIndex) {
@@ -1499,6 +1534,15 @@ async function handleInterview(
       resolved = idx;
       for (let guard = 0; guard < sortedQuestions.length + 1; guard++) {
         const next = nextOpenQuestion(nextAskableQuestionIndex(sortedQuestions, resolved, priorUser), sortedQuestions.length, completed);
+        for (let k = resolved; k < next && k < sortedQuestions.length; k++) {
+          if (!completed.has(k)) {
+            completed.add(k);
+            const early = findEarlyAnswerForQuestion(sortedQuestions[k], priorUser);
+            if (early && !isLocked(answeredLedger, k)) {
+              lockAnswer(k, early.snippet, false);
+            }
+          }
+        }
         if (next === resolved) break;
         resolved = next;
       }
@@ -1529,6 +1573,26 @@ async function handleInterview(
     return true;
   }
 
+  function transitionInstructionFor(idx: number): string | null {
+    const q = sortedQuestions[idx];
+    if (!q) return null;
+    const assistantLines = history.filter((h) => h.role === "assistant").map((h) => h.text);
+    const guidance = relocationGuidanceForQuestion(
+      q,
+      priorCandidateAnswers,
+      { title: ctx.title, objective: ctx.objective },
+      assistantLines,
+    );
+    if (!guidance) return null;
+    return relocationTransitionInstruction(
+      guidance,
+      idx + 1,
+      sortedQuestions.length,
+      q.text,
+      { isZh, isHindi: speaksHindi() },
+    );
+  }
+
   function requestTransition(targetIdx: number, label: string, reason: "button" | "user_request") {
     if (targetIdx === currentQuestionIndex) return;
     // Stop current speech in the browser
@@ -1545,6 +1609,11 @@ async function handleInterview(
       return;
     }
     const q = sortedQuestions[currentQuestionIndex];
+    const reloc = transitionInstructionFor(currentQuestionIndex);
+    if (reloc) {
+      sayText(`[SYSTEM] ${reloc} Do not call signal_question_change.`);
+      return;
+    }
     sayText(reason === "user_request"
       ? `[SYSTEM] The participant explicitly asked to go ${label.toLowerCase()}. We are now on question ${currentQuestionIndex + 1}: "${q?.text}". Briefly acknowledge and introduce this question now. Do not call signal_question_change.`
       : `[SYSTEM] The participant clicked "${label}". We are now on question ${currentQuestionIndex + 1}: "${q?.text}". Briefly introduce this question now. Do not call signal_question_change.`);
@@ -1589,6 +1658,19 @@ async function handleInterview(
     attempt();
   }
 
+  /** What the interviewer has already spoken aloud since the candidate's last turn. */
+  function spokenSinceCandidateTurn(): string {
+    const parts: string[] = [];
+    for (let i = history.length - 1; i >= 0 && history[i].role === "assistant"; i--) {
+      parts.unshift(history[i].text);
+    }
+    if (modelAudioBytes > 0 || modelBuf.trim()) {
+      const cur = finalModelText(modelBuf) || stripToolCallText(modelBuf);
+      if (cur) parts.push(cur);
+    }
+    return parts.join(" ").replace(/\s+/g, " ").trim();
+  }
+
   /** A rejected tool call: the model's next turn (it reads the rejection out, or re-asks) is not delivered. */
   function silenceAfterRejection() {
     toolRejectedAt = Date.now();
@@ -1608,6 +1690,7 @@ async function handleInterview(
       // Reuse flushUser so presence-ack / short-answer locking stay consistent.
       flushUser();
     }
+    const alreadySpoken = spokenSinceCandidateTurn();
     const responses: GeminiMsg[] = [];
     let rejected = false;
     for (const c of calls) {
@@ -1648,18 +1731,43 @@ async function handleInterview(
             ? `The participant already gave a sufficient short answer ("${lastUser.slice(0, 120)}"). You may call signal_question_change to advance. Do NOT re-ask or reconfirm LOCKED answers.`
             : decision.message;
           if (decision.reason !== "same") log.warn(`Rejected question change to Q${newIdx + 1} (${decision.reason})`);
-          // "The participant has not answered yet": the model's next turn is not
-          // delivered (it read the rejection aloud / re-asked). Other reasons
-          // follow a real candidate turn, so the model still replies to it.
-          if (decision.reason === "pending_question") rejected = true;
+          // Silence follow-up speech if the participant hasn't answered an open question,
+          // OR if the model already spoke a question / duplicate "same" response in this turn.
+          const askedInTurn = spokenTurnAskedQuestion(alreadySpoken);
+          if (decision.reason === "pending_question" || askedInTurn || (decision.reason === "same" && !!alreadySpoken)) {
+            rejected = true;
+            if (askedInTurn) questionPosed = true;
+          }
         } else if (decision.end) {
           beginEnding();
-          gate.cue();
-          result = "Interview is now complete. Please give a brief farewell.";
+          if (alreadySpoken && looksLikeFarewell(alreadySpoken, isZh)) {
+            rejected = true;
+            result = "Interview is now complete. You already gave your farewell out loud — do NOT speak again.";
+          } else {
+            if (!gate.isOpen) gate.cue();
+            result = alreadySpoken
+              ? "You already acknowledged the participant out loud — do NOT repeat it. Give only a brief farewell now."
+              : "Interview is now complete. Please give a brief farewell.";
+          }
         } else if (moveTo(decision.target, true)) {
-          gate.cue(); // the continuation that asks the next question is allowed
           const lock = ledgerPromptBlock(answeredLedger, isZh).trim();
-          result = `Moved to question ${currentQuestionIndex + 1} of ${sortedQuestions.length}: "${sortedQuestions[currentQuestionIndex]?.text}". Naturally transition and ask THIS question only: one question, nothing stacked on it. Do not repeat earlier questions.${lock ? ` ${lock}` : ""}`;
+          const reloc = transitionInstructionFor(currentQuestionIndex);
+          const postMove = buildPostMoveInstruction({
+            alreadySpoken,
+            questionNumber: currentQuestionIndex + 1,
+            totalQuestions: sortedQuestions.length,
+            questionText: sortedQuestions[currentQuestionIndex]?.text ?? "",
+            relocInstruction: reloc,
+            lockBlock: lock,
+            isHindi: speaksHindi(),
+          });
+          if (postMove.needsFollowUp) {
+            if (!gate.isOpen) gate.cue(); // only allow continuation when the next question hasn't been asked aloud yet
+          } else {
+            rejected = true;
+            questionPosed = true;
+          }
+          result = postMove.instruction;
         } else {
           result = "All questions have been asked. Please give a brief farewell.";
         }
@@ -1690,14 +1798,19 @@ async function handleInterview(
     if (!sc) return;
 
     if (sc.inputTranscription?.text) {
+      // Late transcription of speech already consumed by Turn 1 must never re-open TurnGate
+      // or arm the no-response watchdog for a second back-to-back AI turn.
+      const freshSpeech = clientTurnOpen || lastVoicedAudioAt > consumedVoicedAudioAt || consumedVoicedAudioAt === 0;
       userBuf = joinTranscriptChunk(userBuf, sc.inputTranscription.text);
-      userTextSinceModel = true;
-      candidateSpeechSinceModel = true;
-      lastCandidateSpeechAt = Date.now();
       lastTranscriptChunkAt = Date.now();
       userWordsSinceModelChunk = true;
-      lastUserSpeech = Date.now();
-      gate.candidateTurn();
+      if (freshSpeech) {
+        userTextSinceModel = true;
+        candidateSpeechSinceModel = true;
+        lastCandidateSpeechAt = Date.now();
+        lastUserSpeech = Date.now();
+        gate.candidateTurn();
+      }
       send({ type: "asr", data: { results: [{ text: userBuf.trim() }] } });
     }
     if (sc.interrupted) {
@@ -1707,13 +1820,14 @@ async function handleInterview(
       flushModelText(true);
       send({ type: "interrupt" });
       playbackEndsAt = 0;
-      const cutText = closePartialTurn(finalModelText(modelBuf));
+      const rawCut = finalModelText(modelBuf);
+      const cutText = closePartialTurn(rawCut);
       if (cutText && !repeatsLastAssistant(cutText)) pushHistory("assistant", cutText);
       const wasSpeaking = !!(modelBuf.trim() || modelAudioBytes);
       if (wasSpeaking) send({ type: "tts_ended", partial: true });
       modelBuf = ""; modelAudioBytes = 0; modelPending = ""; modelShown = "";
       modelTurnFinished();
-      if (wasSpeaking) scheduleAiCutResume("barge_in");
+      if (wasSpeaking && !isCompleteSpokenQuestion(rawCut)) scheduleAiCutResume("barge_in");
     }
     const parts = sc.modelTurn?.parts as Array<GeminiMsg> | undefined;
     if (parts) {
@@ -1819,7 +1933,7 @@ async function handleInterview(
           clientVad: vadForThisSocket,
           gender: ctx.aiGender,
           // Fresh or resumed, the new session must continue, never start over.
-          systemInstruction: buildSystemPrompt(ctx, currentQuestionIndex, resumeState(pendingUserAnswer), answeredLedger),
+          systemInstruction: buildSystemPrompt(ctx, currentQuestionIndex, resumeState(pendingUserAnswer), answeredLedger, currentFactsBlock()),
         });
         if (browserClosed) {
           ws.close();
@@ -1898,8 +2012,10 @@ async function handleInterview(
       const chunkMs = (pcm.length / 2 / 16_000) * 1000;
       turnAudioMs += chunkMs;
       if (pcm16Rms(pcm) >= RELAY_VOICE_RMS) {
-        lastVoicedAudioAt = Date.now();
-        turnVoicedMs += chunkMs;
+        if (clientTurnOpen || Date.now() >= playbackEndsAt) {
+          lastVoicedAudioAt = Date.now();
+          turnVoicedMs += chunkMs;
+        }
         if (Date.now() >= playbackEndsAt) {
           candidateSpeechSinceModel = true;
           lastCandidateSpeechAt = Date.now();
@@ -1948,7 +2064,7 @@ async function handleInterview(
       }
     }
     if (resumingAtStart) log.info(`Resuming at Q${currentQuestionIndex + 1} (asked: ${[...completed].map((i) => i + 1).join(",") || "none"}, ${history.length} recent lines)`);
-    gem = await connectGemini({ apiKeys, langCode, transcriptionLanguages, transcriptionVocabulary, tools: true, sessionId, stage: "initial", clientVad: clientVadEnabled, gender: ctx.aiGender, systemInstruction: buildSystemPrompt(ctx, currentQuestionIndex, resumingAtStart ? resumeState(false) : null, answeredLedger) });
+    gem = await connectGemini({ apiKeys, langCode, transcriptionLanguages, transcriptionVocabulary, tools: true, sessionId, stage: "initial", clientVad: clientVadEnabled, gender: ctx.aiGender, systemInstruction: buildSystemPrompt(ctx, currentQuestionIndex, resumingAtStart ? resumeState(false) : null, answeredLedger, currentFactsBlock()) });
     if (browserClosed) { gem.close(); return; }
     attach(gem);
     log.info(`Gemini session established (clientVad=${clientVadEnabled})`);
@@ -2102,8 +2218,10 @@ async function handleInterview(
           beginEnding();
           sayText(noAnswerAdvanceCue(0, null));
         } else {
-          if (moveTo(fromIdx + 1, true)) sayText(noAnswerAdvanceCue(currentQuestionIndex + 1, sortedQuestions[currentQuestionIndex]?.text ?? ""));
-          else sayText(noAnswerAdvanceCue(0, null));
+          if (moveTo(fromIdx + 1, true)) {
+            const reloc = transitionInstructionFor(currentQuestionIndex);
+            sayText(reloc ? `[NO_ANSWER] ${reloc} Do not call signal_question_change.` : noAnswerAdvanceCue(currentQuestionIndex + 1, sortedQuestions[currentQuestionIndex]?.text ?? ""));
+          } else sayText(noAnswerAdvanceCue(0, null));
         }
         return;
       }

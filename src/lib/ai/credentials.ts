@@ -23,12 +23,12 @@ export const AI_TASK_KINDS = [
   "round2_live", // round 2 live copilot: claims, cross-checks, next-question suggestions
   "round2_scoring", // round 2 live rubric score suggestions for the panel
   "round2_report", // round 2 final report after the interview ends
-  "round2_transcript", // round 2 speech-to-text (OpenAI-compatible /audio/transcriptions only)
+  "round2_transcript", // round 2 speech-to-text (same engines as round 1: Gemini / OpenAI / Groq / Custom)
 ] as const;
 export type AiTaskKind = (typeof AI_TASK_KINDS)[number];
 
-/** Providers with an OpenAI-compatible /audio/transcriptions endpoint (round 2 transcript). */
-export const STT_PROVIDER_IDS = ["groq", "openai", "custom"] as const satisfies readonly AiProviderId[];
+/** Providers that can transcribe audio (round 1 + round 2). Anthropic / NVIDIA have no STT. */
+export const STT_PROVIDER_IDS = ["gemini", "openai", "groq", "custom"] as const satisfies readonly AiProviderId[];
 export function isSttProvider(id: string): boolean {
   return (STT_PROVIDER_IDS as readonly string[]).includes(id);
 }
@@ -563,7 +563,7 @@ export const DEFAULT_TASK_ROUTING: Record<AiTaskKind, AiProviderId[]> = {
   round2_live: envTaskRouting("round2_live", ["openai", "gemini", "groq", "anthropic", "nvidia", "custom"]),
   round2_scoring: envTaskRouting("round2_scoring", ["openai", "gemini", "anthropic", "groq", "nvidia", "custom"]),
   round2_report: envTaskRouting("round2_report", ["openai", "gemini", "anthropic", "groq", "nvidia", "custom"]),
-  round2_transcript: envTaskRouting("round2_transcript", ["groq", "openai", "custom"]),
+  round2_transcript: envTaskRouting("round2_transcript", ["gemini", "openai", "groq", "custom"]),
 };
 
 /** Per-provider chat model (env override). Failover always swaps to this provider's model — never reuses another vendor's id. */

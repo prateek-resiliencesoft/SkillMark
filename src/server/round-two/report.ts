@@ -252,7 +252,7 @@ function buildGraph() {
     }
   });
 
-  const style = step<S, Partial<S>>("style", "Comparing speaking style with round 1", (s, ctx) => {
+  const style = step<S, Partial<S>>("style_signals", "Comparing speaking style with round 1", (s, ctx) => {
     ctx.note(s.style.notes.length ? s.style.notes.join(" ") : s.style.round1 && s.style.round2 ? "No notable style shift" : "Not enough speech to compare");
     return {};
   });
@@ -476,11 +476,12 @@ function buildGraph() {
     return {};
   });
 
+  // Node names must not equal a State key (LangGraph throws at compile): "style" is state.
   return new StateGraph(State)
     .addNode("media", media)
     .addNode("gather", gather)
     .addNode("extract_evidence", extract)
-    .addNode("style", style)
+    .addNode("style_signals", style)
     .addNode("draft", draft)
     .addNode("insufficient", insufficient)
     .addNode("insights", insights)
@@ -498,13 +499,13 @@ function buildGraph() {
         }
         if (s.candidateText.trim()) return "extract_evidence";
         skipStep(config, "extract_evidence", "Extracting evidence from the candidate's answers", "No candidate speech was transcribed");
-        return "style";
+        return "style_signals";
       },
-      ["extract_evidence", "style", "insufficient"],
+      ["extract_evidence", "style_signals", "insufficient"],
     )
     .addEdge("insufficient", "save")
-    .addEdge("extract_evidence", "style")
-    .addEdge("style", "draft")
+    .addEdge("extract_evidence", "style_signals")
+    .addEdge("style_signals", "draft")
     .addEdge("draft", "insights")
     .addConditionalEdges(
       "insights",
@@ -605,6 +606,7 @@ async function closeAbandonedRounds(): Promise<void> {
     if (closed?.length) {
       log.info("auto-ended stale round 2", r.id);
       await closeRoom(r.livekitRoom as string).catch(() => {});
+      setTimeout(() => void runRoundTwoReport(r.id as string), 3_000);
     }
   }
 }

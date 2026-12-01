@@ -67,6 +67,7 @@ export type SortKey =
   | "status"
   | "decision"
   | "round2"
+  | "link"
   | "created";
 
 export type SortDir = "asc" | "desc";
@@ -192,6 +193,10 @@ export function getSortValue(row: UnifiedRow, key: SortKey): string | number {
       return row.type === "candidate" ? (decisionDisplay(row.decisionStatus, isRound1Finished(row))?.label ?? "") : "";
     case "round2":
       return row.type === "candidate" ? (row.round2?.status ?? "") : "";
+    case "link":
+      return row.type === "candidate" && row.expiresAt
+        ? new Date(row.expiresAt).getTime()
+        : Number.MAX_SAFE_INTEGER;
   }
 }
 
@@ -219,7 +224,7 @@ export function round2For(row: UnifiedRow) {
 export const INTERVIEW_SESSIONS_SORT_KEYS = [
   "name", "email", "phone", "gender", "birthday", "education", "school", "major", "gradYear",
   "experience", "notes", "score", "duration", "started", "finished", "source", "status", "decision",
-  "round2", "created",
+  "round2", "link", "created",
 ] as const;
 
 export const INTERVIEW_SESSIONS_STATUS_FILTERS = [

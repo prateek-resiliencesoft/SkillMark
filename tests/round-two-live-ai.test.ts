@@ -10,14 +10,14 @@ describe("round 2 per-task AI routing", () => {
     assert.ok(DEFAULT_TASK_ROUTING.round2_live.length > 0);
     assert.ok(DEFAULT_TASK_ROUTING.round2_scoring.length > 0);
     assert.ok(DEFAULT_TASK_ROUTING.round2_report.length > 0);
-    assert.ok(DEFAULT_TASK_ROUTING.round2_transcript.every((id) => ["groq", "openai", "custom"].includes(id)));
+    assert.ok(DEFAULT_TASK_ROUTING.round2_transcript.every((id) => ["gemini", "openai", "groq", "custom"].includes(id)));
   });
 
   it("reads platform default order from AI_ROUTING_<TASK>", () => {
     assert.deepEqual(envTaskRouting("round2_live", ["openai"], { AI_ROUTING_ROUND2_LIVE: "Groq, gemini, bogus, groq" }), ["groq", "gemini"]);
     assert.deepEqual(envTaskRouting("round2_live", ["openai"], { AI_ROUTING_ROUND2_LIVE: "bogus" }), ["openai"]);
-    // Transcript keeps speech-to-text providers only.
-    assert.deepEqual(envTaskRouting("round2_transcript", ["groq"], { AI_ROUTING_ROUND2_TRANSCRIPT: "gemini,openai" }), ["openai"]);
+    // Transcript keeps speech-to-text providers only (Gemini / OpenAI / Groq / Custom).
+    assert.deepEqual(envTaskRouting("round2_transcript", ["groq"], { AI_ROUTING_ROUND2_TRANSCRIPT: "gemini,openai,anthropic" }), ["gemini", "openai"]);
   });
 
   it("reads a per-task model for one provider", () => {
@@ -27,7 +27,7 @@ describe("round 2 per-task AI routing", () => {
 
   it("drops non speech-to-text providers from saved transcript routing", () => {
     const r = getStoredRouting({ routing: { round2_transcript: ["gemini", "groq", "anthropic", "openai"], round2_live: ["gemini"] } });
-    assert.deepEqual(r.round2_transcript, ["groq", "openai"]);
+    assert.deepEqual(r.round2_transcript, ["gemini", "groq", "openai"]);
     assert.deepEqual(r.round2_live, ["gemini"]);
   });
 

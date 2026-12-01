@@ -3,28 +3,42 @@
 @tailwind utilities;
 
 /*
- * MagicUI theme wipe + soft blur:
- * - old theme (uncovered) stays lightly blurred
- * - new theme is sharp and expands via clip-path (deblur as it covers)
+ * MagicUI Animated Theme Toggler View Transition:
+ * https://magicui.design/docs/components/animated-theme-toggler
+ *
+ * Outgoing theme softly blurs while the sharp incoming theme expands via clip-path.
+ * Group animation-duration keeps the VT alive for the full circle fill.
  */
-html[data-theme-vt="active"]::view-transition-old(root),
-html[data-theme-vt="active"]::view-transition-new(root) {
+::view-transition-old(root),
+::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
 }
+
+html[data-theme-vt="active"]::view-transition-group(root) {
+  animation-duration: var(--theme-vt-duration, 520ms);
+  overflow: clip;
+}
+
 html[data-theme-vt="active"]::view-transition-old(root) {
-  filter: blur(4px);
+  /* Subtle blur on outgoing theme until the sharp incoming circle covers it. */
+  filter: blur(2px);
   z-index: 1;
 }
+
 html[data-theme-vt="active"]::view-transition-new(root) {
   filter: none;
-  z-index: 2;
+  z-index: 2147483646;
+  /* Collapsed until JS expands clip-path from the button. */
   clip-path: var(--theme-vt-clip-from, circle(0% at 50% 50%));
 }
-@supports (view-transition-name: none) {
-  ::view-transition-group(root) {
-    animation-duration: var(--theme-vt-duration, 500ms);
-  }
+
+/* Freeze per-element color fades during VT (they fight the wipe). */
+html[data-theme-vt="active"],
+html[data-theme-vt="active"] *,
+html[data-theme-vt="active"] *::before,
+html[data-theme-vt="active"] *::after {
+  transition: none !important;
 }
 
 @layer base {
@@ -111,10 +125,6 @@ html[data-theme-vt="active"]::view-transition-new(root) {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     line-height: 1.5;
-    transition: background-color 0.6s ease-in-out, color 0.6s ease-in-out;
-  }
-  header, aside, main, .bg-card, .bg-background {
-    transition: background-color 0.6s ease-in-out, border-color 0.6s ease-in-out, color 0.6s ease-in-out;
   }
   body:has(.dashboard-shell) {
     overflow: hidden;

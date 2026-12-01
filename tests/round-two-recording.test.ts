@@ -6,6 +6,7 @@ import {
   R2_RECORDING_PARTICIPANT,
   R2_UPLOAD_GRACE_MS,
   buildR2TranscriptRows,
+  finalPartsWaitStep,
   groupR2Parts,
   isR2AudioTrack,
   isRecordingRow,
@@ -131,10 +132,29 @@ describe("round 2 recording: transcript rows", () => {
   it("decides when the recording transcript replaces the live one", () => {
     const live = ["I worked on recruitment drives and onboarding for two years at my last company"];
     assert.equal(shouldUseRecordingTranscript({ liveCandidateTexts: [], recordingCandidateTexts: ["hello"], clipsTotal: 10, clipsMissed: 8 }).use, true);
+    assert.equal(
+      shouldUseRecordingTranscript({
+        liveCandidateTexts: [],
+        recordingCandidateTexts: [],
+        recordingPanelTexts: ["Tell me about yourself"],
+        clipsTotal: 2,
+        clipsMissed: 0,
+      }).use,
+      true,
+    );
     assert.equal(shouldUseRecordingTranscript({ liveCandidateTexts: live, recordingCandidateTexts: [], clipsTotal: 0, clipsMissed: 0 }).use, false);
     assert.equal(shouldUseRecordingTranscript({ liveCandidateTexts: live, recordingCandidateTexts: ["recruitment drives"], clipsTotal: 4, clipsMissed: 0 }).use, false);
     assert.equal(shouldUseRecordingTranscript({ liveCandidateTexts: live, recordingCandidateTexts: live, clipsTotal: 10, clipsMissed: 4 }).use, false);
     assert.equal(shouldUseRecordingTranscript({ liveCandidateTexts: live, recordingCandidateTexts: [...live, "and more"], clipsTotal: 10, clipsMissed: 1 }).use, true);
+  });
+
+  it("finalPartsWaitStep never treats an empty folder as stable", () => {
+    assert.deepEqual(finalPartsWaitStep(0, -1, 0), { last: 0, stable: 0, done: false });
+    assert.deepEqual(finalPartsWaitStep(0, 0, 1), { last: 0, stable: 0, done: false });
+    assert.deepEqual(finalPartsWaitStep(3, 0, 0), { last: 3, stable: 0, done: false });
+    assert.deepEqual(finalPartsWaitStep(3, 3, 0), { last: 3, stable: 1, done: false });
+    assert.deepEqual(finalPartsWaitStep(3, 3, 1), { last: 3, stable: 2, done: true });
+    assert.deepEqual(finalPartsWaitStep(5, 3, 1), { last: 5, stable: 0, done: false });
   });
 });
 

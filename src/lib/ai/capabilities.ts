@@ -126,6 +126,17 @@ export function voiceBlockedReason(id: string): string | null {
   return null;
 }
 
+/** Why a provider can't do speech-to-text (round 1 / round 2 transcript). */
+export function sttBlockedReason(id: string): string | null {
+  if (id === "anthropic") {
+    return "Anthropic (Claude) has no speech-to-text API. Use Gemini, OpenAI, Groq, or Custom for transcript — keep Claude for text work.";
+  }
+  if (id === "nvidia") {
+    return "NVIDIA has no speech-to-text API here. Use Gemini, OpenAI, Groq, or Custom for transcript — keep NVIDIA as a text backup.";
+  }
+  return null;
+}
+
 export type VoiceModelCheck = { ok: true; note: string } | { ok: false; reason: string };
 
 // Names of models that stream speech in and out in real time.

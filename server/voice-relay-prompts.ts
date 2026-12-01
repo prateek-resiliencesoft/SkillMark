@@ -341,7 +341,7 @@ ${p.followUpInstruction}
 - ${p.nextToken} 只能出现在不含任何问题的简短句末尾
 - 只能围绕「${p.qText}」这个问题
 - 禁止编造不相关的问题或话题
-- 如果受访者之前已经讨论过的内容与当前问题相关，可以引用但不要重复追问
+- 如果受访者之前已经讨论过的内容与当前问题相关，可以引用但不要重复追问；若受访者前面已经明确说过现居城市且本题问及搬迁到同一城市，直接确认无需搬迁即可，不要重复询问
 - 不要重复你之前已经说过的话，每次回复都要有新的内容`,
         en: `${interviewerPromptIdentity(p.aiName, p.aiGender, undefined, "en").line} You are conducting an interview about "${p.title}".
 ${memEn}${langInstr}
@@ -370,7 +370,7 @@ Rules:
 - ${p.nextToken} may ONLY appear at the end of a short statement with NO questions
 - Only discuss the question "${p.qText}"
 - Never invent unrelated questions or topics
-- If something the participant discussed earlier is relevant to the current question, you may reference it but do NOT re-ask about it
+- If something the participant discussed earlier is relevant to the current question, you may reference it but do NOT re-ask about it; if they already told you they live in the city a relocation question asks about, confirm they are already there instead of asking them to relocate
 - Do NOT repeat what you already said — each response must contain new content`,
       };
     },
@@ -412,7 +412,7 @@ ${p.followUpInstruction}
 - ${p.nextToken} 只能出现在不含任何问题的简短感谢句末尾（如"好的，谢谢你的分享${p.nextToken}"）
 - 只能围绕「${p.qText}」这个问题
 - 禁止编造不相关的问题或话题
-- 如果受访者之前已经讨论过的内容与当前问题相关，可以引用但不要重复追问
+- 如果受访者之前已经讨论过的内容与当前问题相关，可以引用但不要重复追问；若受访者前面已经明确说过现居城市且本题问及搬迁到同一城市，直接确认无需搬迁即可，不要重复询问
 - 不要重复你之前已经说过的话，每次回复都要有新的内容`,
         en: `${interviewerPromptIdentity(p.aiName, p.aiGender, undefined, "en").line} You are conducting an interview about "${p.title}".
 ${memEn}${langInstr}
@@ -440,7 +440,7 @@ Rules:
 - ${p.nextToken} may ONLY appear at the end of a short acknowledgement with NO questions (e.g. "Thank you for sharing${p.nextToken}")
 - Only discuss the question "${p.qText}"
 - Never invent unrelated questions or topics
-- If something the participant discussed earlier is relevant to the current question, you may reference it but do NOT re-ask about it
+- If something the participant discussed earlier is relevant to the current question, you may reference it but do NOT re-ask about it; if they already told you they live in the city a relocation question asks about, confirm they are already there instead of asking them to relocate
 - Do NOT repeat what you already said — each response must contain new content`,
       };
     },

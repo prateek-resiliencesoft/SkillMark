@@ -9,9 +9,10 @@
  * Pure: shared by the summary generator (persisted) and the report builder
  * (older sessions).
  */
-import { normalizeMatchText, textsOverlap } from "@/lib/question-conditions";
+import { findEarlyAnswerForQuestion, normalizeMatchText, textsOverlap } from "@/lib/question-conditions";
 import { isQuestionTextExcluded } from "@/lib/premade-sections";
 import { applyQuestionScoreExclusions } from "@/lib/session-score";
+import { screeningTopic } from "@/lib/voice/answered-ledger";
 
 export type PlannedQuestion = {
   text: string;
@@ -19,6 +20,7 @@ export type PlannedQuestion = {
   type?: string | null;
   description?: string | null;
   validationRules?: unknown;
+  skipIf?: unknown;
 };
 
 type Msg = { role: string; content: string };
@@ -39,13 +41,27 @@ export function findQuestionMessageIndex(question: string, messages: Msg[]): num
     messages.forEach((m, i) => {
       if (m.role.toUpperCase() === "USER") return;
       const c = norm(m.content);
-      const hits = words.filter((w) => c.includes(w)).length;
+      const hits = words.filter((w) => c.includes(w) || (w.length >= 6 && c.includes(w.slice(0, 6)))).length;
       if (hits > bestHits) {
         bestHits = hits;
         best = i;
       }
     });
     if (bestHits >= Math.ceil(words.length * 0.6)) qIdx = best;
+  }
+  if (qIdx < 0) {
+    const topic = screeningTopic(question);
+    if (topic === "relocation") {
+      qIdx = messages.findIndex(
+        (m) =>
+          m.role.toUpperCase() !== "USER" &&
+          (/\brelocat/i.test(m.content) || screeningTopic(m.content) === "relocation"),
+      );
+    } else if (topic) {
+      qIdx = messages.findIndex(
+        (m) => m.role.toUpperCase() !== "USER" && screeningTopic(m.content) === topic,
+      );
+    }
   }
   return qIdx;
 }
@@ -74,6 +90,9 @@ export function mergeQuestionEvaluations(args: {
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   if (planned.length === 0) return applyQuestionScoreExclusions(evals, args.excludedTexts);
 
+  const userMessages = args.messages
+    .filter((m) => m.role.toUpperCase() === "USER")
+    .map((m) => m.content);
   const used = new Set<number>();
   const rows = planned.map((q) => {
     let hit = evals.findIndex((e, i) => !used.has(i) && normalizeMatchText(String(e.question ?? "")) === normalizeMatchText(q.text));
@@ -81,32 +100,37 @@ export function mergeQuestionEvaluations(args: {
     if (hit >= 0) used.add(hit);
     const excluded = isQuestionTextExcluded(q.text, args.excludedTexts, q);
     const asked = findQuestionMessageIndex(q.text, args.messages) >= 0;
-    return { q, ev: hit >= 0 ? evals[hit] : null, excluded, asked };
+    const early = !asked ? findEarlyAnswerForQuestion({ text: q.text, skipIf: q.skipIf }, userMessages) : null;
+    return { q, ev: hit >= 0 ? evals[hit] : null, excluded, asked, early };
   });
 
   // Questions after the last one that was reached were never asked: leave them out.
   let lastReached = -1;
   rows.forEach((r, i) => {
-    if (r.ev || r.asked) lastReached = i;
+    if (r.ev || r.asked || r.early) lastReached = i;
   });
 
   const out: Evaluation[] = [];
   rows.forEach((r, i) => {
     if (r.ev) {
+      const filledEval =
+        !String(r.ev.evaluation ?? "").trim() && r.early
+          ? `Answered earlier in conversation: "${r.early.snippet}"`
+          : r.ev.evaluation;
       out.push(
         r.excluded
-          ? { ...r.ev, question: r.ev.question || r.q.text, score: null, excludeFromScore: true }
-          : { ...r.ev, question: r.ev.question || r.q.text },
+          ? { ...r.ev, question: r.ev.question || r.q.text, evaluation: filledEval, score: null, excludeFromScore: true }
+          : { ...r.ev, question: r.ev.question || r.q.text, evaluation: filledEval },
       );
       return;
     }
-    // Preset / general questions skipped mid-interview still show; AI questions only when actually asked.
-    if (!(r.excluded ? i <= lastReached : r.asked)) return;
+    // Preset / general questions skipped mid-interview still show; AI questions when asked or answered earlier.
+    if (!(r.excluded ? i <= lastReached : (r.asked || !!r.early))) return;
     out.push({
       question: r.q.text,
       score: null,
       ...(r.excluded ? { excludeFromScore: true } : {}),
-      evaluation: "",
+      evaluation: r.early ? `Answered earlier in conversation: "${r.early.snippet}"` : "",
       highlights: [],
       improvements: [],
     });

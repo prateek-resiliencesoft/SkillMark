@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * MagicUI Animated Theme Toggler (circle wipe) + soft blur on the outgoing theme.
+ * MagicUI Animated Theme Toggler — circle wipe from the button.
  * @see https://magicui.design/docs/components/animated-theme-toggler
  */
 
@@ -38,6 +38,7 @@ type ViewTransitionLike = {
 export function applyDocumentTheme(target: "light" | "dark") {
   const root = document.documentElement;
   root.classList.toggle("dark", target === "dark");
+  root.classList.toggle("light", target === "light");
   root.style.colorScheme = target;
 }
 
@@ -46,7 +47,9 @@ function polygonCollapsed(point: string, vertexCount: number): string {
   return `polygon(${pairs})`;
 }
 
-/** Percentage clip-paths (Chrome fractional DPR safe — MagicUI #989). */
+/**
+ * Percentage clip-paths (MagicUI #989 — px coords break on fractional DPR in Chrome).
+ */
 function getThemeTransitionClipPaths(
   variant: TransitionVariant,
   cx: number,
@@ -58,6 +61,7 @@ function getThemeTransitionClipPaths(
   const toX = (x: number) => `${(x / viewportWidth) * 100}%`;
   const toY = (y: number) => `${(y / viewportHeight) * 100}%`;
   const point = (x: number, y: number) => `${toX(x)} ${toY(y)}`;
+  // circle() % radius resolves against hypot(w,h)/√2 of the reference box.
   const toRadius = (r: number) =>
     `${(r / (Math.hypot(viewportWidth, viewportHeight) / Math.SQRT2)) * 100}%`;
 
@@ -141,43 +145,135 @@ function getThemeTransitionClipPaths(
   }
 }
 
-/** Circle (or variant) wipe — MagicUI VT flow. */
+/** Smooth ease-in — gentle initial motion that accelerates cleanly without stalling. */
+const THEME_TRANSITION_EASING = "cubic-bezier(0.32, 0.05, 0.85, 0.75)";
+/** Subtle blur intensity on the outgoing theme until the sharp new theme covers it. */
+const OLD_THEME_BLUR_PX = "2px";
+
+/**
+ * DOM fallback when View Transitions API is missing: expand a solid circle of the
+ * next theme background from the button, then apply the real theme.
+ */
+function runDomCircleFallback(opts: {
+  x: number;
+  y: number;
+  durationMs: number;
+  nextIsDark: boolean;
+  applyTheme: () => void;
+  onFinish?: () => void;
+}): void {
+  const { x, y, durationMs, nextIsDark, applyTheme, onFinish } = opts;
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const maxRadius = Math.hypot(Math.max(x, viewportWidth - x), Math.max(y, viewportHeight - y));
+
+  const root = document.documentElement;
+  root.dataset.themeVt = "active";
+  window.getComputedStyle(root).color;
+
+  const overlay = document.createElement("div");
+  overlay.setAttribute("data-theme-circle-fallback", "");
+  overlay.style.cssText = [
+    "position:fixed",
+    "inset:0",
+    "z-index:2147483646",
+    "pointer-events:none",
+    `background:${nextIsDark ? "hsl(0 0% 5.1%)" : "hsl(230 40% 98%)"}`,
+    `clip-path:circle(0px at ${x}px ${y}px)`,
+    "will-change:clip-path",
+  ].join(";");
+  document.body.appendChild(overlay);
+
+  // Force style flush so the 0→R animation always starts from collapsed.
+  void overlay.offsetWidth;
+
+  const anim = overlay.animate(
+    [
+      { clipPath: `circle(0px at ${x}px ${y}px)` },
+      { clipPath: `circle(${Math.ceil(maxRadius)}px at ${x}px ${y}px)` },
+    ],
+    { duration: durationMs, easing: THEME_TRANSITION_EASING, fill: "forwards" },
+  );
+
+  let finished = false;
+  const done = () => {
+    if (finished) return;
+    finished = true;
+    applyTheme();
+    window.getComputedStyle(root).color;
+    overlay.remove();
+    delete root.dataset.themeVt;
+    onFinish?.();
+  };
+
+  void anim.finished.then(done).catch(done);
+  window.setTimeout(done, durationMs + 80);
+}
+
+/** Circle wipe from (x,y) — MagicUI View Transition flow (+ DOM fallback). */
 export function runThemeCircleTransition(opts: {
   x: number;
   y: number;
   durationMs: number;
   applyTheme: () => void;
   variant?: TransitionVariant;
+  onFinish?: () => void;
+  /** Used by DOM fallback for overlay color. */
+  nextIsDark?: boolean;
 }): void {
   const viewportWidth = window.innerWidth;
   const viewportHeight = window.innerHeight;
-  const { x, y, durationMs, applyTheme, variant = "circle" } = opts;
+  const { x, y, durationMs, applyTheme, variant = "circle", onFinish, nextIsDark } = opts;
   const maxRadius = Math.hypot(Math.max(x, viewportWidth - x), Math.max(y, viewportHeight - y));
 
-  const startVT = (
-    document as Document & {
-      startViewTransition?: (cb: () => void) => ViewTransitionLike;
-    }
-  ).startViewTransition;
+  const root = document.documentElement;
+  const prefersReducedMotion =
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  if (typeof startVT !== "function") {
-    applyTheme();
+  const startVT = document.startViewTransition?.bind(document) as
+    | ((cb: () => void) => ViewTransitionLike)
+    | undefined;
+
+  // No VT API (e.g. Firefox) or reduced motion → still swap components evenly.
+  if (typeof startVT !== "function" || prefersReducedMotion) {
+    if (prefersReducedMotion) {
+      root.dataset.themeVt = "active";
+      applyTheme();
+      window.getComputedStyle(root).color;
+      window.setTimeout(() => {
+        delete root.dataset.themeVt;
+        onFinish?.();
+      }, 0);
+      return;
+    }
+    runDomCircleFallback({
+      x,
+      y,
+      durationMs,
+      nextIsDark: nextIsDark ?? !root.classList.contains("dark"),
+      applyTheme,
+      onFinish,
+    });
     return;
   }
 
-  const root = document.documentElement;
-  // Still apply theme if a wipe is mid-flight — never leave the button dead.
   if (root.dataset.themeVt === "active") {
     applyTheme();
+    window.getComputedStyle(root).color;
+    onFinish?.();
     return;
   }
 
   const clipPath = getThemeTransitionClipPaths(variant, x, y, maxRadius, viewportWidth, viewportHeight);
 
   root.dataset.themeVt = "active";
+  // Keep VT group alive for the full circle duration (without this, wipe never shows).
   root.style.setProperty("--theme-vt-duration", `${durationMs}ms`);
-  // Pin collapsed clip so Firefox does not flash the full new theme before JS anim.
+  // Pin collapsed clip before ready — stops full-screen flash of the new theme.
   root.style.setProperty("--theme-vt-clip-from", clipPath[0]);
+  // Flush transition: none !important before snapshots are captured.
+  window.getComputedStyle(root).color;
 
   let cleaned = false;
   let activeAnim: Animation | null = null;
@@ -187,8 +283,8 @@ export function runThemeCircleTransition(opts: {
     delete root.dataset.themeVt;
     root.style.removeProperty("--theme-vt-duration");
     root.style.removeProperty("--theme-vt-clip-from");
-    activeAnim?.cancel();
     activeAnim = null;
+    onFinish?.();
   };
 
   const safety = window.setTimeout(cleanup, durationMs + 500);
@@ -198,7 +294,49 @@ export function runThemeCircleTransition(opts: {
       flushSync(applyTheme);
     });
 
-    if (typeof transition?.finished?.finally === "function") {
+    const ready = transition?.ready;
+    if (ready && typeof ready.then === "function") {
+      void ready
+        .then(() => {
+          const blurAnim = document.documentElement.animate(
+            [
+              { filter: "blur(0px)" },
+              { filter: `blur(${OLD_THEME_BLUR_PX})` },
+            ],
+            {
+              duration: Math.min(160, Math.round(durationMs * 0.3)),
+              easing: "ease-out",
+              fill: "forwards",
+              pseudoElement: "::view-transition-old(root)",
+            },
+          );
+          activeAnim = document.documentElement.animate(
+            [
+              { clipPath: clipPath[0] },
+              { clipPath: clipPath[1] },
+            ],
+            {
+              duration: durationMs,
+              easing: variant === "star" ? "linear" : THEME_TRANSITION_EASING,
+              fill: "forwards",
+              pseudoElement: "::view-transition-new(root)",
+            },
+          );
+          return Promise.allSettled([
+            blurAnim.finished,
+            activeAnim.finished,
+            transition?.finished ?? Promise.resolve(),
+          ]);
+        })
+        .then(() => {
+          window.clearTimeout(safety);
+          cleanup();
+        })
+        .catch(() => {
+          window.clearTimeout(safety);
+          cleanup();
+        });
+    } else if (typeof transition?.finished?.finally === "function") {
       void transition.finished.finally(() => {
         window.clearTimeout(safety);
         cleanup();
@@ -207,39 +345,26 @@ export function runThemeCircleTransition(opts: {
       window.clearTimeout(safety);
       cleanup();
     }
-
-    const ready = transition?.ready;
-    if (ready && typeof ready.then === "function") {
-      void ready
-        .then(() => {
-          activeAnim = document.documentElement.animate(
-            { clipPath },
-            {
-              duration: durationMs,
-              // User ask: smooth ease-in. Star stays linear (MagicUI).
-              easing: variant === "star" ? "linear" : "ease-in",
-              // Hold expanded clip until VT finishes (MagicUI). fill:none snaps back to
-              // collapsed CSS clip mid-transition and kills the wipe.
-              fill: "forwards",
-              pseudoElement: "::view-transition-new(root)",
-            },
-          );
-        })
-        .catch(() => {
-          window.clearTimeout(safety);
-          cleanup();
-        });
-    }
   } catch {
     window.clearTimeout(safety);
-    cleanup();
-    applyTheme();
+    // VT threw — fall back to visible DOM circle.
+    delete root.dataset.themeVt;
+    root.style.removeProperty("--theme-vt-duration");
+    root.style.removeProperty("--theme-vt-clip-from");
+    runDomCircleFallback({
+      x,
+      y,
+      durationMs,
+      nextIsDark: nextIsDark ?? !root.classList.contains("dark"),
+      applyTheme,
+      onFinish,
+    });
   }
 }
 
 export function AnimatedThemeToggler({
   className,
-  duration = 500,
+  duration = 520,
   variant = "circle",
   fromCenter = false,
   theme,
@@ -285,8 +410,8 @@ export function AnimatedThemeToggler({
       y,
       durationMs: duration,
       variant,
+      nextIsDark: next === "dark",
       applyTheme: () => {
-        // Sync class inside VT callback (next-themes setTheme alone is async).
         applyDocumentTheme(next);
         if (isControlled) {
           onThemeChange?.(next);
@@ -295,10 +420,10 @@ export function AnimatedThemeToggler({
           localStorage.setItem("theme", next);
         }
       },
+      onFinish: () => {
+        busyRef.current = false;
+      },
     });
-    window.setTimeout(() => {
-      busyRef.current = false;
-    }, duration + 80);
   }, [duration, fromCenter, isControlled, isDark, onThemeChange, variant]);
 
   return (

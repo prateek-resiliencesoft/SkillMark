@@ -110,7 +110,7 @@ export function AdminShell({
       {/* Desktop Sidebar */}
       <aside
         className={cn(
-          "sticky top-0 z-30 flex h-screen shrink-0 flex-col border-r border-border/70 bg-card/70 backdrop-blur-md transition-all duration-200",
+          "sticky top-0 z-30 flex h-screen shrink-0 flex-col border-r border-border/70 bg-card/70 backdrop-blur-md transition-[width] duration-200",
           "dark:border-white/[0.08] dark:bg-zinc-950/80",
           collapsed ? "w-16" : "w-56",
         )}
