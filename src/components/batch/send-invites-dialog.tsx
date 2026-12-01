@@ -17,7 +17,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
-import { normalisePhone } from "@/lib/documents/cv-profile";
+import { normalisePhone } from "@/lib/phone";
 import { formatScheduleNotice } from "@/lib/messaging/templates";
 import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";

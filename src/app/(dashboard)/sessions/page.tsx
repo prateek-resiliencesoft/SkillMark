@@ -2,9 +2,27 @@
 "use client";
 
 import { useOrgPermissions } from "@/hooks/use-org-permissions";
-import { latestTimestamp, timeRangeCutoff } from "@/lib/time-range";
 import { listDurationSeconds } from "@/lib/session-activity";
-import { livePollInterval } from "@/lib/live-poll";
+import { LIVE_POLL_MS } from "@/lib/live-poll";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import {
+  formatDate,
+  formatDuration,
+  formatRoundExport,
+  getCandidateField,
+  getReviewOutcome,
+  getSessionScore,
+  getSessionStatus,
+  getStartDate,
+  getTimeRangeCutoff,
+  isRowLinkExpired,
+  reviewOutcomeLabel,
+  rowFollowup,
+  rowHasRound2,
+  type SortDir,
+  type SortKey,
+  type UnifiedRow,
+} from "@/lib/session-lists/all-sessions";
 import { useAppLocale } from "@/components/app-locale-provider";
 import { useProject } from "@/components/project-provider";
 import {
@@ -44,12 +62,8 @@ import {
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { exportToXlsx } from "@/lib/export-xlsx";
-import { getSessionOverallScore } from "@/lib/session-score";
 import { ScoreWithBreakdown } from "@/components/session/score-with-breakdown";
 import { formatSessionStatusLabel } from "@/lib/preflight";
-import { cleanInterviewTitle } from "@/lib/documents/candidate-name";
-import { resolveJobRole } from "@/lib/job-role";
-import { decisionStatusLabel } from "@/lib/candidate-decision";
 import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
 import {
@@ -76,14 +90,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CandidateDetailSheet } from "@/components/candidates/candidate-detail-sheet";
 import { ExpiredBadge, ExtendExpiryDialog } from "@/components/candidates/extend-expiry-dialog";
 import { LeftFollowupAction } from "@/components/candidates/left-followup-action";
-import { leftFollowupState } from "@/lib/left-followup";
-import { isLinkExpired } from "@/lib/session-link";
 import { RoundFilterSegments } from "@/components/round-two/round-filter-segments";
 import { RoundTwoStatusBadge } from "@/components/round-two/status-badge";
 import { DecisionCell, RoundChipsCell, SESSION_ROW_ACTIONS, SessionStatusCell } from "@/components/sessions/session-table-cells";
 import { latestRoundStatus } from "@/lib/round-details";
 import {
-  candidateMatchesRound,
   clampRoundFilter,
   type RoundFilterValue,
 } from "@/lib/round-two/round-filter";
@@ -92,75 +103,6 @@ import {
 /*  Types                                                              */
 /* ------------------------------------------------------------------ */
 
-type CandidateRow = {
-  type: "candidate";
-  id: string;
-  email: string | null;
-  name: string;
-  phone: string | null;
-  gender: string | null;
-  birthday: string | null;
-  education: string | null;
-  school: string | null;
-  major: string | null;
-  graduationYear: number | null;
-  workExperience: string | null;
-  notes: string | null;
-  inviteToken: string | null;
-  expiresAt: string | null;
-  followupSentAt: string | null;
-  followupSentToken: string | null;
-  followupError: string | null;
-  decisionStatus: string | null;
-  session: any;
-  createdAt: string;
-  interviewTitle: string;
-  interviewId: string;
-  jobRole: string;
-};
-
-type WalkInRow = {
-  type: "walkin";
-  id: string;
-  email: string | null;
-  name: string | null;
-  session: any;
-  interviewTitle: string;
-  interviewId: string;
-  jobRole: string;
-};
-
-type UnifiedRow = CandidateRow | WalkInRow;
-
-type SortKey =
-  | "interview"
-  | "role"
-  | "name"
-  | "email"
-  | "phone"
-  | "gender"
-  | "birthday"
-  | "education"
-  | "school"
-  | "major"
-  | "gradYear"
-  | "experience"
-  | "notes"
-  | "score"
-  | "duration"
-  | "started"
-  | "finished"
-  | "source"
-  | "status"
-  | "round"
-  | "decision"
-  | "link"
-  | "followup"
-  | "created"
-  /** Default: newest activity first (session start, else when the row was created). */
-  | "recent";
-
-type SortDir = "asc" | "desc";
 
 /* ------------------------------------------------------------------ */
 /*  Column definitions                                                 */
@@ -257,178 +199,6 @@ const DEFAULT_VISIBLE = new Set(
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
 
-
-function getTimeRangeCutoff(value: string): Date | null {
-  return timeRangeCutoff(value);
-}
-
-/* ------------------------------------------------------------------ */
-/*  Helpers                                                            */
-/* ------------------------------------------------------------------ */
-
-function getSessionStatus(row: UnifiedRow): string {
-  const session = row.session;
-  if (!session) return "Not Started";
-  return session.status;
-}
-
-/** Media-review / recruiter outcome for list badges + filters. */
-function getReviewOutcome(
-  row: UnifiedRow,
-): "approved" | "rejected" | "put_aside" | "followup_sent" | null {
-  const decision = row.type === "candidate" ? row.decisionStatus : null;
-  const media = (row.session as { mediaReviewStatus?: string | null } | null)?.mediaReviewStatus ?? null;
-
-  if (decision === "approved" || media === "approved") return "approved";
-  if (decision === "rejected" || media === "declined") return "rejected";
-  if (media === "set_aside") return "put_aside";
-  if (decision === "followup_sent") return "followup_sent";
-  return null;
-}
-
-function reviewOutcomeLabel(
-  kind: ReturnType<typeof getReviewOutcome>,
-  isZh: boolean,
-): string {
-  switch (kind) {
-    case "approved":
-      return isZh ? "第1轮 已通过" : "R1 Approved";
-    case "rejected":
-      return isZh ? "第1轮 已拒绝" : "R1 Rejected";
-    case "put_aside":
-      return isZh ? "第1轮 暂存" : "R1 Put aside";
-    case "followup_sent":
-      return decisionStatusLabel("followup_sent");
-    default:
-      return "";
-  }
-}
-
-function formatDuration(seconds: number | null | undefined): string {
-  if (!seconds) return "-";
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.round(seconds / 60)}m`;
-}
-
-function formatDate(date: string | null | undefined): string {
-  if (!date) return "-";
-  return new Date(date).toLocaleString(undefined, {
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function getStartDate(row: UnifiedRow): string | null {
-  const s = row.session;
-  if (!s) return null;
-  return s.startedAt ?? s.createdAt ?? null;
-}
-
-function getCandidateField(row: UnifiedRow): CandidateRow | null {
-  return row.type === "candidate" ? (row as CandidateRow) : null;
-}
-
-function isRowLinkExpired(row: UnifiedRow): boolean {
-  const c = getCandidateField(row);
-  return !!c && isLinkExpired({ session: row.session, expiresAt: c.expiresAt });
-}
-
-function rowFollowup(row: UnifiedRow) {
-  return leftFollowupState(getCandidateField(row), row.session);
-}
-
-function getSessionScore(row: UnifiedRow): number | null {
-  const session = row.session;
-  if (!session?.insights) return null;
-  return getSessionOverallScore(
-    session.insights as {
-      questionEvaluations?: { score: number }[];
-      criteriaEvaluations?: { score: number }[];
-    },
-  );
-}
-
-function rowHasRound2(row: UnifiedRow, r2Ids: Set<string>): boolean {
-  return row.type === "candidate" && r2Ids.has(row.id);
-}
-
-function formatRoundExport(
-  row: UnifiedRow,
-  r2Ids: Set<string>,
-  isZh: boolean,
-): string {
-  const parts = [isZh ? "第1轮" : "Round 1"];
-  if (rowHasRound2(row, r2Ids)) parts.push(isZh ? "第2轮" : "Round 2");
-  return parts.join(isZh ? "、" : " · ");
-}
-
-function getSortValue(
-  row: UnifiedRow,
-  key: SortKey,
-  r2Ids?: Set<string>,
-): string | number {
-  const c = getCandidateField(row);
-  switch (key) {
-    case "interview":
-      return row.interviewTitle.toLowerCase();
-    case "role":
-      return row.jobRole.toLowerCase();
-    case "name":
-      return (row.name ?? "").toLowerCase();
-    case "email":
-      return (row.email ?? "").toLowerCase();
-    case "phone":
-      return (c?.phone ?? "").toLowerCase();
-    case "gender":
-      return (c?.gender ?? "").toLowerCase();
-    case "birthday":
-      return c?.birthday ?? "";
-    case "education":
-      return (c?.education ?? "").toLowerCase();
-    case "school":
-      return (c?.school ?? "").toLowerCase();
-    case "major":
-      return (c?.major ?? "").toLowerCase();
-    case "gradYear":
-      return c?.graduationYear ?? -1;
-    case "experience":
-      return (c?.workExperience ?? "").toLowerCase();
-    case "notes":
-      return (c?.notes ?? "").toLowerCase();
-    case "created":
-      return c?.createdAt ? new Date(c.createdAt).getTime() : -1;
-    case "recent":
-      return latestTimestamp(row.session?.interviewBeganAt, getStartDate(row), c?.createdAt, row.session?.createdAt);
-    case "score":
-      return getSessionScore(row) ?? -1;
-    case "duration":
-      return listDurationSeconds(row.session) ?? -1;
-    case "started":
-      return getStartDate(row) ? new Date(getStartDate(row)!).getTime() : -1;
-    case "finished":
-      return row.session?.completedAt
-        ? new Date(row.session.completedAt).getTime()
-        : -1;
-    case "source":
-      return row.type === "walkin" ? "Walk-in" : "Invited";
-    case "status":
-      return getSessionStatus(row);
-    case "round":
-      return rowHasRound2(row, r2Ids ?? new Set()) ? 2 : 1;
-    case "decision":
-      return getReviewOutcome(row) ?? "";
-    case "followup": {
-      const f = rowFollowup(row);
-      return !f.relevant ? 0 : f.sent ? 2 : 1;
-    }
-    case "link":
-      // Expired links first (ascending), then by how soon the live ones lapse.
-      return c?.expiresAt ? new Date(c.expiresAt).getTime() : Number.MAX_SAFE_INTEGER;
-  }
-}
 
 /* ------------------------------------------------------------------ */
 /*  Sortable Header                                                    */
@@ -645,16 +415,36 @@ export default function CandidatesPage() {
   }, []);
 
   // ── Data ──
-  const candidateList = trpc.candidate.listAll.useQuery(
-    { limit: 200, projectId: projectId ?? undefined },
-    { enabled: !!projectId, refetchInterval: (data) => livePollInterval(data) },
-  );
   const roundMeta = trpc.roundTwo.projectRoundMeta.useQuery(
     { projectId: projectId ?? "" },
     { enabled: !!projectId },
   );
   const maxRound = roundMeta.data?.maxRound ?? 1;
   const effectiveRoundFilter = clampRoundFilter(roundFilter, maxRound);
+  // Search / filters / sort / paging run on the server; the browser gets one page.
+  const debouncedSearch = useDebouncedValue(searchQuery.trim(), 300);
+  const since = useMemo(() => getTimeRangeCutoff(timeRange)?.toISOString() ?? null, [timeRange]);
+  const listQuery = useMemo(
+    () => ({
+      projectId: projectId ?? undefined,
+      search: debouncedSearch || undefined,
+      status: statusFilter as "ALL",
+      since,
+      sinceIncludesCreated: timeRange === "today",
+      round: effectiveRoundFilter,
+      sortKey: sortKey ?? null,
+      sortDir,
+    }),
+    [projectId, debouncedSearch, statusFilter, since, timeRange, effectiveRoundFilter, sortKey, sortDir],
+  );
+  const candidateList = trpc.candidate.listAll.useQuery(
+    { ...listQuery, page, pageSize },
+    {
+      enabled: !!projectId,
+      keepPreviousData: true,
+      refetchInterval: (data) => (data?.hasLive ? LIVE_POLL_MS : false),
+    },
+  );
   const r2CandidateIds = useMemo(
     () => new Set(roundMeta.data?.r2CandidateIds ?? []),
     [roundMeta.data?.r2CandidateIds],
@@ -686,166 +476,23 @@ export default function CandidatesPage() {
     utils.candidate.listAll.invalidate();
   }, [utils]);
 
-  // ── Build unified rows ──
-  const candidates: CandidateRow[] = (candidateList.data?.candidates ?? []).map(
-    (c: any) => ({
-      type: "candidate" as const,
-      id: c.id,
-      email: c.email,
-      name: c.name,
-      phone: c.phone,
-      gender: c.gender ?? null,
-      birthday: c.birthday ?? null,
-      education: c.education ?? null,
-      school: c.school ?? null,
-      major: c.major ?? null,
-      graduationYear: c.graduationYear ?? null,
-      workExperience: c.workExperience ?? null,
-      notes: c.notes ?? null,
-      inviteToken: c.inviteToken,
-      expiresAt: c.expiresAt ?? null,
-      followupSentAt: c.followupSentAt ?? null,
-      followupSentToken: c.followupSentToken ?? null,
-      followupError: c.followupError ?? null,
-      decisionStatus: (c.decisionStatus as string | null) ?? "none",
-      session: c.session,
-      createdAt: c.createdAt,
-      interviewTitle: cleanInterviewTitle(c.interview?.title) || "-",
-      interviewId: c.interview?.id ?? c.interviewId,
-      jobRole:
-        resolveJobRole({
-          jobRole: c.interview?.jobRole,
-          title: cleanInterviewTitle(c.interview?.title) || c.interview?.title,
-          objective: c.interview?.objective,
-        }) ?? "—",
-    }),
-  );
-
-  const walkIns: WalkInRow[] = (candidateList.data?.walkInSessions ?? []).map(
-    (s: any) => ({
-      type: "walkin" as const,
-      id: s.id,
-      email: s.participantEmail,
-      name: s.participantName,
-      session: s,
-      interviewTitle: cleanInterviewTitle(s.interview?.title) || "-",
-      interviewId: s.interview?.id ?? s.interviewId,
-      jobRole:
-        resolveJobRole({
-          jobRole: s.interview?.jobRole,
-          title: cleanInterviewTitle(s.interview?.title) || s.interview?.title,
-          objective: s.interview?.objective,
-        }) ?? "—",
-    }),
-  );
-
   const isFiltering =
     searchQuery.trim() ||
     statusFilter !== "ALL" ||
     timeRange !== "ALL" ||
     effectiveRoundFilter !== "ALL";
 
-  // ── Filter + Sort ──
-  const processedRows = useMemo(() => {
-    const allRows: UnifiedRow[] = [...candidates, ...walkIns];
-    let result = allRows;
+  // ── Current page (server-paged) ──
+  const paginatedRows: UnifiedRow[] = useMemo(() => candidateList.data?.rows ?? [], [candidateList.data]);
+  const totalRows = candidateList.data?.total ?? 0;
+  const totalPages = candidateList.data?.pageCount ?? 1;
+  const safePage = candidateList.data?.page ?? page;
+  const listTruncated = !!candidateList.data?.truncated;
 
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      result = result.filter(
-        (row) =>
-          (row.email?.toLowerCase().includes(q) ?? false) ||
-          (row.name?.toLowerCase().includes(q) ?? false) ||
-          row.interviewTitle.toLowerCase().includes(q) ||
-          row.jobRole.toLowerCase().includes(q),
-      );
-    }
-
-    if (statusFilter !== "ALL") {
-      result = result.filter((row) => {
-        const s = getSessionStatus(row);
-        // Filter on the displayed label: quiet pre-flight sessions read "Not Started" (never abandoned).
-        const label = formatSessionStatusLabel(row.session);
-        const review = getReviewOutcome(row);
-        if (statusFilter === "EXPIRED") return isRowLinkExpired(row);
-        if (statusFilter === "FOLLOWUP_SENT") return rowFollowup(row).sent;
-        if (statusFilter === "FOLLOWUP_NOT_SENT") {
-          const f = rowFollowup(row);
-          return f.relevant && !f.sent;
-        }
-        if (statusFilter === "APPROVED") return review === "approved";
-        if (statusFilter === "REJECTED") return review === "rejected";
-        if (statusFilter === "PUT_ASIDE") return review === "put_aside";
-        if (statusFilter === "DECISION_FOLLOWUP") return review === "followup_sent";
-        if (statusFilter === "PENDING_REVIEW") {
-          return (
-            s === "COMPLETED" &&
-            review === null &&
-            !(row.session as { mediaClearedAt?: string | null } | null)?.mediaClearedAt
-          );
-        }
-        if (statusFilter === "NOT_STARTED") return label === "Not Started";
-        if (statusFilter === "ABANDONED") return label === "Abandoned";
-        if (statusFilter === "IN_PROGRESS") return s === "IN_PROGRESS" && label !== "Not Started";
-        return s === statusFilter;
-      });
-    }
-
-    const cutoff = getTimeRangeCutoff(timeRange);
-    if (cutoff) {
-      result = result.filter((row) => {
-        // "Today" also counts invites created today that haven't started yet.
-        const started = getStartDate(row) ?? (timeRange === "today" ? getCandidateField(row)?.createdAt ?? null : null);
-        if (!started) return false;
-        return new Date(started) >= cutoff;
-      });
-    }
-
-    if (effectiveRoundFilter !== "ALL") {
-      result = result.filter((row) =>
-        candidateMatchesRound(
-          {
-            id: row.id,
-            hasSession: !!row.session,
-          },
-          effectiveRoundFilter,
-          r2CandidateIds,
-        ),
-      );
-    }
-
-    if (sortKey) {
-      result = [...result].sort((a, b) => {
-        const va = getSortValue(a, sortKey, r2CandidateIds);
-        const vb = getSortValue(b, sortKey, r2CandidateIds);
-        const cmp =
-          typeof va === "number" && typeof vb === "number"
-            ? va - vb
-            : String(va).localeCompare(String(vb));
-        return sortDir === "asc" ? cmp : -cmp;
-      });
-    }
-
-    return result;
-  }, [
-    candidates,
-    walkIns,
-    searchQuery,
-    statusFilter,
-    timeRange,
-    sortKey,
-    sortDir,
-    effectiveRoundFilter,
-    r2CandidateIds,
-  ]);
-
-  // ── Pagination ──
-  const totalPages = Math.max(1, Math.ceil(processedRows.length / pageSize));
-  const safePage = Math.min(page, totalPages - 1);
-  const paginatedRows = useMemo(
-    () => processedRows.slice(safePage * pageSize, (safePage + 1) * pageSize),
-    [processedRows, safePage, pageSize],
-  );
+  // A new search / filter starts from the first page.
+  useEffect(() => {
+    setPage(0);
+  }, [debouncedSearch, statusFilter, timeRange, effectiveRoundFilter, pageSize]);
 
   // ── Sort handler ──
   const handleSort = (key: SortKey) => {
@@ -954,9 +601,26 @@ export default function CandidatesPage() {
     );
   };
 
-  const handleExport = useCallback(() => {
+  const [isExporting, setIsExporting] = useState(false);
+  const handleExport = useCallback(async () => {
     const visibleCols = [frozenCol, ...dynamicColumns];
-    const rows = processedRows.map((row) => {
+    // Export every row that matches the filters, not just the visible page.
+    setIsExporting(true);
+    let allRows: UnifiedRow[] = [];
+    try {
+      const res = await utils.candidate.listAll.fetch({ ...listQuery, page: 0, pageSize: 100, all: true });
+      allRows = res.rows;
+    } catch (err) {
+      toast({
+        title: isZh ? "导出失败" : "Export failed",
+        description: err instanceof Error ? err.message : undefined,
+        variant: "destructive",
+      });
+      return;
+    } finally {
+      setIsExporting(false);
+    }
+    const rows = allRows.map((row) => {
       const c = getCandidateField(row);
       const status = getSessionStatus(row);
       const session = row.session;
@@ -1070,10 +734,12 @@ export default function CandidatesPage() {
     dynamicColumns,
     frozenCol,
     isZh,
-    processedRows,
+    listQuery,
     r2CandidateIds,
     sourceLabel,
     statusLabel,
+    toast,
+    utils,
   ]);
 
   // ── Cell values ──
@@ -1420,10 +1086,10 @@ export default function CandidatesPage() {
 
         <Button
           variant="outline"
-          onClick={handleExport}
-          disabled={processedRows.length === 0}
+          onClick={() => void handleExport()}
+          disabled={totalRows === 0 || isExporting}
         >
-          <Download className="mr-2 h-4 w-4" />
+          {isExporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
           {isZh ? "导出" : "Export"}
         </Button>
 
@@ -1451,9 +1117,28 @@ export default function CandidatesPage() {
         )}
       </div>
 
+      {listTruncated && (
+        <p className="text-sm text-amber-600" role="status">
+          {isZh
+            ? "此项目会话过多，仅搜索了最新的 5000 条记录。请使用筛选条件缩小范围。"
+            : "This project has more sessions than one list can scan — only the newest 5,000 are searched. Use filters to narrow it down."}
+        </p>
+      )}
+      {candidateList.isError && (
+        <div className="flex items-center justify-between rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm" role="alert">
+          <span className="text-destructive">
+            {isZh ? "无法加载会话：" : "Couldn't load sessions: "}
+            {candidateList.error?.message}
+          </span>
+          <Button variant="outline" size="sm" onClick={() => void candidateList.refetch()}>
+            {isZh ? "重试" : "Retry"}
+          </Button>
+        </div>
+      )}
+
       {/* Table */}
       <div className="rounded-lg border">
-        {!candidateList.isLoading && processedRows.length === 0 ? (
+        {!candidateList.isLoading && !candidateList.isError && paginatedRows.length === 0 ? (
           <p className="py-8 text-center text-muted-foreground">
             {isFiltering
               ? isZh
@@ -1692,7 +1377,7 @@ export default function CandidatesPage() {
             </div>
 
             {/* Pagination */}
-            {processedRows.length > PAGE_SIZE_OPTIONS[0] && (
+            {totalRows > PAGE_SIZE_OPTIONS[0] && (
               <div className="flex items-center justify-between border-t px-4 py-3">
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
                   <span>{isZh ? "每页行数" : "Rows per page"}</span>
@@ -1712,8 +1397,8 @@ export default function CandidatesPage() {
                   </select>
                   <span className="ml-2">
                     {safePage * pageSize + 1}–
-                    {Math.min((safePage + 1) * pageSize, processedRows.length)}{" "}
-                    {isZh ? " / 共 " : " of "} {processedRows.length}
+                    {Math.min((safePage + 1) * pageSize, totalRows)}{" "}
+                    {isZh ? " / 共 " : " of "} {totalRows}
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1722,6 +1407,7 @@ export default function CandidatesPage() {
                     size="sm"
                     onClick={() => setPage((p) => Math.max(0, p - 1))}
                     disabled={safePage === 0}
+                    aria-label={isZh ? "上一页" : "Previous page"}
                   >
                     <ChevronLeft className="h-4 w-4" />
                   </Button>
@@ -1735,6 +1421,7 @@ export default function CandidatesPage() {
                       setPage((p) => Math.min(totalPages - 1, p + 1))
                     }
                     disabled={safePage >= totalPages - 1}
+                    aria-label={isZh ? "下一页" : "Next page"}
                   >
                     <ChevronRight className="h-4 w-4" />
                   </Button>

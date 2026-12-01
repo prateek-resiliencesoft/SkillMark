@@ -289,8 +289,9 @@ export default function QuestionsPage() {
     { limit: 200, projectId: projectId ?? undefined },
     { enabled: !!projectId },
   );
-  const interviews = trpc.interview.list.useQuery(
-    { projectId: projectId ?? undefined },
+  // Light id + title list for the "copy to interview" picker (not capped at 20).
+  const interviews = trpc.interview.options.useQuery(
+    { projectId: projectId ?? "" },
     { enabled: !!projectId },
   );
 
@@ -870,7 +871,7 @@ export default function QuestionsPage() {
                 />
               </SelectTrigger>
               <SelectContent>
-                {(interviews.data?.interviews ?? []).map((iv) => (
+                {(interviews.data?.options ?? []).map((iv) => (
                   <SelectItem key={iv.id} value={iv.id}>
                     {iv.title}
                   </SelectItem>

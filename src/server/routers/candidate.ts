@@ -1,4 +1,23 @@
-import { expireIfStale, expireNestedSession, expireSessionsIfStale, isRevokedInviteToken } from "@/lib/session-link-server";
+import { expireIfStale, expireNestedSession, isRevokedInviteToken } from "@/lib/session-link-server";
+import { listPageInput, paginateRows } from "@/lib/list-paging";
+import { hasLiveSession } from "@/lib/live-poll";
+import {
+  ALL_SESSIONS_SORT_KEYS,
+  ALL_SESSIONS_STATUS_FILTERS,
+  filterAndSortAllSessions,
+  toCandidateRow,
+  toWalkInRow,
+  type UnifiedRow as AllSessionsRow,
+} from "@/lib/session-lists/all-sessions";
+import {
+  INTERVIEW_SESSIONS_SORT_KEYS,
+  filterAndSortInterviewSessions,
+  toInterviewCandidateRow,
+  toInterviewWalkInRow,
+  type CandidateRow as InterviewCandidateRow,
+  type UnifiedRow as InterviewSessionsRow,
+} from "@/lib/session-lists/interview-sessions";
+import { loadRoundMeta, scanCandidateAndWalkInRows } from "../session-list-scan";
 import { verifyBatchAccess, verifyProjectAccess } from "../batch-access";
 import { duplicateMessage, duplicatesWithinUpload } from "@/lib/candidate-duplicates";
 import { assertNotDuplicateCandidate, canOverrideDuplicates, findCandidateDuplicates } from "../candidate-duplicates";
@@ -105,6 +124,18 @@ async function verifyInterviewAccess(
 
   return { role: effectiveRole, interviewUserId: interview.userId, organizationId: project.organizationId };
 }
+
+const EMPTY_ALL_SESSIONS = {
+  rows: [] as AllSessionsRow[],
+  total: 0,
+  page: 0,
+  pageSize: 0,
+  pageCount: 1,
+  truncated: false,
+  scopeTotal: 0,
+  hasLive: false,
+  interviewMap: {} as Record<string, string>,
+};
 
 export const candidateRouter = router({
   create: protectedProcedure
@@ -534,55 +565,57 @@ export const candidateRouter = router({
     }),
 
   list: protectedProcedure
-    .input(z.object({ interviewId: z.string() }))
+    .input(
+      z.object({
+        interviewId: z.string(),
+        ...listPageInput,
+        status: z.string().max(40).default("ALL"),
+        decision: z.string().max(40).default("ALL"),
+        since: z.string().datetime({ offset: true }).nullish(),
+        sortKey: z.enum(INTERVIEW_SESSIONS_SORT_KEYS).nullish().default("created"),
+      }),
+    )
     .query(async ({ ctx, input }) => {
       const access = await verifyInterviewAccess(ctx.supabase, input.interviewId, ctx.user.id);
       await assertCan(ctx.supabase, access.organizationId, ctx.user.id, "sessions.view", access.role);
 
-      // Hint the sessionId FK — sessions.candidateId (migration 26) adds a second
-      // relationship, and an unhinted session:sessions(*) embed fails with PGRST201.
-      const { data: candidates } = await ctx.supabase
-        .from("candidates")
-        .select(CANDIDATE_LIST_WITH_SESSION)
-        .eq("interviewId", input.interviewId)
-        .order("createdAt", { ascending: false });
+      // Slim list columns only (no CV text / full report); detail views load those.
+      const scanned = await scanCandidateAndWalkInRows(ctx.supabase, {
+        interviewIds: [input.interviewId],
+        candidateSelect: CANDIDATE_LIST_WITH_SESSION,
+        walkInSelect: WALKIN_SESSION_LIST,
+        excludeArchived: true,
+      });
 
-      const activeCandidates = (candidates ?? []).filter(
-        (c: { session?: { dataArchivedAt?: string | null } | null }) => !c.session?.dataArchivedAt,
-      );
+      const { data: iv } = await ctx.supabase
+        .from("interviews")
+        .select("projectId")
+        .eq("id", input.interviewId)
+        .maybeSingle();
+      const projectId = (iv?.projectId as string | null) ?? null;
+      const roundMeta = projectId ? await loadRoundMeta(ctx.supabase, [projectId]) : null;
 
-      const linkedSessionIds = (candidates ?? [])
-        .map((c: { sessionId: string | null }) => c.sessionId)
-        .filter(Boolean);
-
-      let walkInQuery = ctx.supabase
-        .from("sessions")
-        .select(WALKIN_SESSION_LIST)
-        .eq("interviewId", input.interviewId)
-        .is("dataArchivedAt", null)
-        .is("candidateId", null)
-        .order("createdAt", { ascending: false });
-
-      if (linkedSessionIds.length > 0) {
-        walkInQuery = walkInQuery.not(
-          "id",
-          "in",
-          `(${linkedSessionIds.join(",")})`,
-        );
-      }
-
-      const { data: sessions } = await walkInQuery;
-      const walkInSessions = (sessions ?? []).map(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (s: any) => ({
-          ...s,
-          _count: { messages: s.messages?.length ?? 0 },
-        }),
-      );
-
-      const expiredCandidates = await Promise.all(activeCandidates.map((row) => expireNestedSession(row)));
-      const expiredWalkIns = await expireSessionsIfStale(walkInSessions);
-      return { candidates: expiredCandidates, walkInSessions: expiredWalkIns };
+      const allRows: InterviewSessionsRow[] = [
+        ...scanned.candidates.map((c) =>
+          toInterviewCandidateRow(c, (roundMeta?.r2ByCandidateId[c.id] as InterviewCandidateRow["round2"]) ?? null),
+        ),
+        ...scanned.walkInSessions.map(toInterviewWalkInRow),
+      ];
+      const filtered = filterAndSortInterviewSessions(allRows, {
+        search: input.search,
+        status: input.status,
+        decision: input.decision,
+        since: input.since ?? null,
+        sortKey: input.sortKey ?? null,
+        sortDir: input.sortDir,
+      });
+      return {
+        ...paginateRows(filtered, input.page, input.pageSize, { all: input.all, truncated: scanned.truncated }),
+        scopeTotal: allRows.length,
+        /** Header card: completed sessions in this interview (all pages). */
+        completedCount: allRows.filter((r) => r.session?.status === "COMPLETED").length,
+        hasLive: hasLiveSession(allRows),
+      };
     }),
 
   update: protectedProcedure
@@ -743,7 +776,14 @@ export const candidateRouter = router({
       z.object({
         organizationId: z.string().optional(),
         projectId: z.string().optional(),
-        limit: z.number().min(1).max(500).default(200),
+        /** @deprecated paging replaced the old fixed row limit; ignored. */
+        limit: z.number().min(1).max(500).optional(),
+        ...listPageInput,
+        status: z.enum(ALL_SESSIONS_STATUS_FILTERS).default("ALL"),
+        since: z.string().datetime({ offset: true }).nullish(),
+        sinceIncludesCreated: z.boolean().optional(),
+        round: z.union([z.literal("ALL"), z.number().int().min(1).max(9)]).default("ALL"),
+        sortKey: z.enum(ALL_SESSIONS_SORT_KEYS).nullish().default("recent"),
       }),
     )
     .query(async ({ ctx, input }) => {
@@ -771,7 +811,7 @@ export const candidateRouter = router({
       orgIds = orgIds.filter((_: string, i: number) => viewable[i]);
 
       if (orgIds.length === 0)
-        return { candidates: [], walkInSessions: [] };
+        return EMPTY_ALL_SESSIONS;
 
       let projectIds: string[];
       if (input.projectId) {
@@ -794,7 +834,7 @@ export const candidateRouter = router({
       }
 
       if (projectIds.length === 0)
-        return { candidates: [], walkInSessions: [] };
+        return EMPTY_ALL_SESSIONS;
 
       const { data: userInterviews } = await ctx.supabase
         .from("interviews")
@@ -805,54 +845,48 @@ export const candidateRouter = router({
         (i: { id: string }) => i.id,
       );
       if (interviewIds.length === 0)
-        return { candidates: [], walkInSessions: [] };
+        return EMPTY_ALL_SESSIONS;
 
       const interviewMap = Object.fromEntries(
         (userInterviews ?? []).map((i) => [i.id, i.title]),
       );
 
-      const { data: candidates } = await ctx.supabase
-        .from("candidates")
-        .select(CANDIDATE_LIST_ALL_WITH_SESSION)
-        .in("interviewId", interviewIds)
-        .order("createdAt", { ascending: false })
-        .limit(input.limit);
-
-      const linkedSessionIds = (candidates ?? [])
-        .map((c: { sessionId: string | null }) => c.sessionId)
-        .filter(Boolean);
-
-      let walkInQuery = ctx.supabase
-        .from("sessions")
-        .select(WALKIN_SESSION_LIST_ALL)
-        .in("interviewId", interviewIds)
-        // Earlier attempts of invited candidates (retakes / new links) are not walk-ins.
-        .is("candidateId", null)
-        .order("createdAt", { ascending: false })
-        .limit(input.limit);
-
-      if (linkedSessionIds.length > 0) {
-        walkInQuery = walkInQuery.not(
-          "id",
-          "in",
-          `(${linkedSessionIds.join(",")})`,
-        );
-      }
-
-      const { data: sessions } = await walkInQuery;
-      const walkInSessions = (sessions ?? []).map(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (s: any) => ({
-          ...s,
-          _count: { messages: s.messages?.length ?? 0 },
-        }),
+      const scanned = await scanCandidateAndWalkInRows(ctx.supabase, {
+        interviewIds,
+        candidateSelect: CANDIDATE_LIST_ALL_WITH_SESSION,
+        walkInSelect: WALKIN_SESSION_LIST_ALL,
+        excludeArchived: false,
+      });
+      const needsRounds = input.round !== "ALL" || input.sortKey === "round";
+      const r2CandidateIds = new Set(
+        needsRounds ? (await loadRoundMeta(ctx.supabase, projectIds)).r2CandidateIds : [],
       );
-
-      const expiredCandidates = await Promise.all((candidates ?? []).map((row) => expireNestedSession(row)));
-      const expiredWalkIns = await expireSessionsIfStale(walkInSessions);
+      const allRows: AllSessionsRow[] = [
+        ...scanned.candidates.map(toCandidateRow),
+        ...scanned.walkInSessions.map(toWalkInRow),
+      ];
+      const filtered = filterAndSortAllSessions(
+        allRows,
+        {
+          search: input.search,
+          status: input.status,
+          since: input.since ?? null,
+          sinceIncludesCreated: input.sinceIncludesCreated,
+          round: input.round,
+          sortKey: input.sortKey ?? null,
+          sortDir: input.sortDir,
+        },
+        r2CandidateIds,
+      );
       return {
-        candidates: expiredCandidates,
-        walkInSessions: expiredWalkIns,
+        ...paginateRows(filtered, input.page, input.pageSize, {
+          all: input.all,
+          truncated: scanned.truncated,
+        }),
+        /** Unfiltered row count in scope (for "x of y" / empty-state wording). */
+        scopeTotal: allRows.length,
+        /** Any live session anywhere in scope — keeps the page polling like before. */
+        hasLive: hasLiveSession(allRows),
         interviewMap,
       };
     }),

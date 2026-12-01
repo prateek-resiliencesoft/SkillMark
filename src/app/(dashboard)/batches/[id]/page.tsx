@@ -247,6 +247,19 @@ export default function BatchDetailPage() {
     });
   }, [candidates, filter, search]);
 
+  // Render one page of rows at a time (big batches made this table very long and slow).
+  const BATCH_PAGE_SIZE = 50;
+  const [rowPage, setRowPage] = useState(0);
+  const rowPageCount = Math.max(1, Math.ceil(visible.length / BATCH_PAGE_SIZE));
+  const safeRowPage = Math.min(rowPage, rowPageCount - 1);
+  const pageRows = useMemo(
+    () => visible.slice(safeRowPage * BATCH_PAGE_SIZE, (safeRowPage + 1) * BATCH_PAGE_SIZE),
+    [visible, safeRowPage],
+  );
+  useEffect(() => {
+    setRowPage(0);
+  }, [filter, search]);
+
   if (batch.isLoading) {
     return (
       <div className="mx-auto max-w-6xl space-y-4">
@@ -552,7 +565,7 @@ export default function BatchDetailPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {visible.map((c) => (
+                {pageRows.map((c) => (
                   <TableRow key={c.id}>
                     <TableCell>
                       <Checkbox
@@ -765,6 +778,37 @@ export default function BatchDetailPage() {
               </TableBody>
             </Table>
           </div>
+          {visible.length > BATCH_PAGE_SIZE && (
+            <div className="flex items-center justify-between border-t px-4 py-3 text-sm text-muted-foreground">
+              <span>
+                {safeRowPage * BATCH_PAGE_SIZE + 1}–{Math.min((safeRowPage + 1) * BATCH_PAGE_SIZE, visible.length)} of{" "}
+                {visible.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setRowPage((p) => Math.max(0, p - 1))}
+                  disabled={safeRowPage === 0}
+                  aria-label="Previous page"
+                >
+                  Previous
+                </Button>
+                <span>
+                  {safeRowPage + 1} / {rowPageCount}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setRowPage((p) => Math.min(rowPageCount - 1, p + 1))}
+                  disabled={safeRowPage >= rowPageCount - 1}
+                  aria-label="Next page"
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 

@@ -36,7 +36,8 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
-import { normalisePhone, type CandidateProfile, type ReviewFlag } from "@/lib/documents/cv-profile";
+import type { CandidateProfile, ReviewFlag } from "@/lib/documents/cv-profile";
+import { normalisePhone } from "@/lib/phone";
 import { AI_TONES, FOLLOW_UP_DEPTHS, LANGUAGES } from "@/lib/constants";
 import {
   INTERVIEWER_GENDER_OPTIONS,
