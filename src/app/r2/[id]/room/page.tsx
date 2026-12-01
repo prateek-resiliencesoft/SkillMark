@@ -8,6 +8,7 @@ import { TaskAnswers, TaskHistory } from "@/components/round-two/room/task-histo
 import { PanelSidebar, ScorecardTab } from "@/components/round-two/room/panel-sidebar";
 import { RoomControls } from "@/components/round-two/room/controls";
 import { RoomShareLinks } from "@/components/round-two/room/share-links";
+import { RoomLiveDebugPanel } from "@/components/round-two/room/live-debug-panel";
 import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dialog";
 import { VideoStage } from "@/components/round-two/room/stage";
 import { FillResizableSplit } from "@/components/ui/resizable-split";
@@ -368,6 +369,16 @@ function PanelRoom({ id }: { id: string }) {
             candidateName={candidate?.name}
           />
         }
+      />
+
+      <RoomLiveDebugPanel
+        live={live.data}
+        board={st}
+        remoteCoding={boards.remoteCoding}
+        remoteWhiteboard={boards.remoteWhiteboard}
+        remotes={remotes.map((p) => ({ identity: p.identity, name: p.name }))}
+        inLobby={inLobby}
+        candidateName={candidate?.name}
       />
 
       <AlertDialog open={confirmEnd} onOpenChange={setConfirmEnd}>
