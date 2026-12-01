@@ -7,6 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { trpc } from "@/lib/trpc/client";
+import { formatInstantDdMm } from "@/lib/date-time-picker";
 import { CalendarDays, Files, Pencil, Plus } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
@@ -51,8 +52,11 @@ export default function BatchesPage() {
           </CardContent>
         </Card>
       ) : (
-        <div className="space-y-3">
-          {batches.data.map((b) => {
+        <div className="space-y-3 pb-12">
+          {/* Newest first by the real timestamp (not the formatted text). */}
+          {[...batches.data]
+            .sort((a, z) => (Date.parse(z.createdAt) || 0) - (Date.parse(a.createdAt) || 0))
+            .map((b) => {
             const pct = b.counts.total ? Math.round((b.counts.completed / b.counts.total) * 100) : 0;
             return (
               <Card key={b.id} className="transition-colors hover:border-primary/40">
@@ -60,9 +64,11 @@ export default function BatchesPage() {
                   <Link href={`/batches/${b.id}`} className="min-w-[200px] flex-1 outline-none">
                     <p className="font-semibold hover:underline">{b.name}</p>
                     <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <CalendarDays className="h-3.5 w-3.5" />
-                      {new Date(b.createdAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}
-                      {b.roleDescription && <span className="truncate">· {b.roleDescription.slice(0, 80)}</span>}
+                      <CalendarDays className="h-3.5 w-3.5 shrink-0" />
+                      <time dateTime={b.createdAt} title={formatInstantDdMm(b.createdAt)} className="shrink-0 whitespace-nowrap tabular-nums">
+                        {formatInstantDdMm(b.createdAt).split(",")[0]}
+                      </time>
+                      {b.roleDescription && <span className="min-w-0 truncate">· {b.roleDescription.slice(0, 80)}</span>}
                     </p>
                   </Link>
                   <Link href={`/batches/${b.id}`} className="contents">
