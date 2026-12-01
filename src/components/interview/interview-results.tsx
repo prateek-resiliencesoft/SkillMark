@@ -4,7 +4,7 @@
 import { AiRunHistory } from "@/components/ai/reasoning-timeline";
 import { QuitEarlyBadge } from "@/components/candidates/quit-early-badge";
 import { sessionStatusNote } from "@/lib/session-activity";
-import { livePollInterval } from "@/lib/live-poll";
+import { LIVE_POLL_MS } from "@/lib/live-poll";
 import { stripInternalCueText } from "@/lib/transcript/sanitize";
 import { getLanguage as getCodeLanguage } from "@/lib/code-languages";
 import { CodeBlock } from "@/components/code-editor/code-block";
@@ -12,7 +12,7 @@ import { useOrg } from "@/components/org-provider";
 import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { SessionErrorLogButton } from "@/components/session/session-error-log";
 import { CvViewerPanel } from "@/components/session/cv-viewer-panel";
-import { SessionRow, SessionsTable } from "@/components/session/sessions-table";
+import { SessionRow, SessionsTable, type SessionsTableQuery } from "@/components/session/sessions-table";
 import { ResizableSplit } from "@/components/ui/resizable-split";
 import { CreateRoundTwoSheet } from "@/components/round-two/create-round-two-sheet";
 import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dialog";
@@ -876,11 +876,48 @@ export function InterviewResults({
   );
   const utils = trpc.useUtils();
 
-  const sessions = trpc.session.listByInterview.useQuery(
-    { interviewId, limit: 100 },
-    { refetchInterval: (data) => livePollInterval(data) },
+  // Server-paged table: the server searches, filters, sorts and pages; we hold the query.
+  const [tableQuery, setTableQuery] = useState<SessionsTableQuery>({
+    search: "",
+    status: "ALL",
+    since: null,
+    sortKey: "date",
+    sortDir: "desc",
+    page: 0,
+    pageSize: 10,
+  });
+  const listInput = useMemo(
+    () => ({
+      interviewId,
+      search: tableQuery.search || undefined,
+      status: tableQuery.status as "ALL",
+      since: tableQuery.since,
+      sortKey: tableQuery.sortKey,
+      sortDir: tableQuery.sortDir,
+    }),
+    [interviewId, tableQuery.search, tableQuery.status, tableQuery.since, tableQuery.sortKey, tableQuery.sortDir],
   );
-  const insights = trpc.analysis.getInterviewInsights.useQuery({ interviewId });
+  // The list and stats are only on screen when no session is open.
+  const showList = !selectedSessionId;
+  const sessions = trpc.session.listByInterview.useQuery(
+    { ...listInput, page: tableQuery.page, pageSize: tableQuery.pageSize },
+    {
+      enabled: showList,
+      keepPreviousData: true,
+      refetchInterval: (data) => (data?.hasLive ? LIVE_POLL_MS : false),
+    },
+  );
+  const insights = trpc.analysis.getInterviewInsights.useQuery({ interviewId }, { enabled: showList });
+  const fetchAllSessions = useCallback(async () => {
+    const res = await utils.session.listByInterview.fetch({ ...listInput, page: 0, pageSize: 100, all: true });
+    // `all` is honoured page by page on this DB-paged list: walk the pages.
+    const rows = [...res.sessions];
+    for (let p = 1; p < res.pageCount && rows.length < 5000; p++) {
+      const next = await utils.session.listByInterview.fetch({ ...listInput, page: p, pageSize: 100 });
+      rows.push(...next.sessions);
+    }
+    return rows as SessionRow[];
+  }, [utils, listInput]);
 
   if (selectedSessionId) {
     return (
@@ -953,6 +990,13 @@ export function InterviewResults({
       <SessionsTable
         sessions={(sessions.data?.sessions ?? []) as SessionRow[]}
         isLoading={sessions.isLoading}
+        server={{
+          total: sessions.data?.total ?? 0,
+          page: sessions.data?.page ?? tableQuery.page,
+          pageCount: sessions.data?.pageCount ?? 1,
+          onQueryChange: setTableQuery,
+          fetchAll: fetchAllSessions,
+        }}
         onSessionClick={(s) => setSelectedSessionId(s.id)}
         onDeleteSuccess={() => {
           utils.session.listByInterview.invalidate({ interviewId });

@@ -2,7 +2,10 @@ import { expireIfStale, expireSessionsIfStale, isRevokedInviteToken } from "@/li
 import type { Permission } from "@/lib/org-permissions";
 import { assertCan, hasPermission } from "../permissions";
 import { recordPreflightEvent } from "@/lib/preflight-server";
-import { SESSION_LIST_WITH_MESSAGE_IDS } from "@/lib/session-list-select";
+import { SESSION_LIST_WITH_MESSAGE_COUNT } from "@/lib/session-list-select";
+import { compactListSession } from "@/lib/list-row-compact";
+import { ilikeTerm, listPageInput, normalizeSearch } from "@/lib/list-paging";
+import { hasLiveSession } from "@/lib/live-poll";
 import {
   MAX_STRIKES,
   STRIKE_LABEL,
@@ -1325,11 +1328,16 @@ export const sessionRouter = router({
     .input(
       z.object({
         interviewId: z.string(),
-        status: z
-          .enum(["IN_PROGRESS", "COMPLETED", "ABANDONED", "DISQUALIFIED"])
-          .optional(),
-        limit: z.number().min(1).max(100).default(20),
+        status: z.enum(["ALL", "IN_PROGRESS", "COMPLETED", "ABANDONED", "DISQUALIFIED"]).optional(),
+        /** @deprecated use page/pageSize; kept so old callers still parse. */
+        limit: z.number().min(1).max(100).optional(),
+        /** @deprecated cursor paging was never wired; ignored. */
         cursor: z.string().optional(),
+        ...listPageInput,
+        since: z.string().datetime({ offset: true }).nullish(),
+        sortKey: z
+          .enum(["interview", "role", "participant", "email", "status", "messages", "duration", "date"])
+          .default("date"),
       }),
     )
     .query(async ({ ctx, input }) => {
@@ -1361,44 +1369,84 @@ export const sessionRouter = router({
       }
       await assertCan(ctx.supabase, project.organizationId, ctx.user.id, "sessions.view", membership.role as MemberRole);
 
-      const limit = input.limit;
+      // Server-side search / filter / sort / paging with an exact count.
+      const { data: ivRow } = await ctx.supabase
+        .from("interviews")
+        .select("title")
+        .eq("id", input.interviewId)
+        .maybeSingle();
+      const term = normalizeSearch(input.search);
+      // The table's search also matches the interview title: same for every row here.
+      const titleMatches = !!term && String(ivRow?.title ?? "").toLowerCase().includes(term);
+      const pattern = term && !titleMatches ? ilikeTerm(term) : "";
 
-      let query = ctx.supabase
-        .from("sessions")
-        .select(
-          `${SESSION_LIST_WITH_MESSAGE_IDS}, interview:interviews!inner(id, title, objective, jobRole)`,
-        )
-        .eq("interviewId", input.interviewId)
-        .is("dataArchivedAt", null)
-        .order("createdAt", { ascending: false })
-        .limit(limit + 1);
+      const sortColumn: Record<string, string> = {
+        participant: "participantName",
+        email: "participantEmail",
+        status: "status",
+        duration: "totalDurationSeconds",
+        date: "createdAt",
+        // Same value on every row of one interview (or not a DB column): newest first.
+        interview: "createdAt",
+        role: "createdAt",
+        messages: "createdAt",
+      };
+      const orderBy = sortColumn[input.sortKey] ?? "createdAt";
+      const pageSize = input.pageSize;
 
-      if (input.status) {
-        query = query.eq("status", input.status);
-      }
+      const build = (head: boolean) => {
+        let q = ctx.supabase
+          .from("sessions")
+          .select(
+            head ? "id" : `${SESSION_LIST_WITH_MESSAGE_COUNT}, interview:interviews!inner(id, title, objective, jobRole)`,
+            head ? { count: "exact", head: true } : undefined,
+          )
+          .eq("interviewId", input.interviewId)
+          .is("dataArchivedAt", null);
+        if (input.status && input.status !== "ALL") q = q.eq("status", input.status);
+        if (input.since) q = q.gte("createdAt", input.since);
+        if (pattern) q = q.or(`participantName.ilike.${pattern},participantEmail.ilike.${pattern}`);
+        return q;
+      };
 
-      const { data: raw } = await query;
-      const rows = raw ?? [];
+      const { count } = await build(true);
+      const total = count ?? 0;
+      const pageCount = Math.max(1, Math.ceil(total / pageSize));
+      const page = Math.min(input.page, pageCount - 1);
+      const from = page * pageSize;
+      const { data: raw, error } = await build(false)
+        .order(orderBy, { ascending: input.sortDir === "asc", nullsFirst: false })
+        .order("id", { ascending: false })
+        .range(from, from + pageSize - 1);
+      if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
 
-      const mapped = rows.slice(0, limit).map((s) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const mapped = ((raw ?? []) as any[]).map((s) => {
         const interviewRaw = s.interview;
         const interview = Array.isArray(interviewRaw) ? interviewRaw[0] : interviewRaw;
-        return {
-          ...s,
-          interview,
-          _count: {
-            messages: (s.messages as { id: string }[])?.length ?? 0,
-          },
-        };
+        return { ...compactListSession(s), interview };
       });
       const sessions = await expireSessionsIfStale(mapped);
 
-      let nextCursor: string | undefined;
-      if (rows.length > limit) {
-        nextCursor = rows[limit - 1].id;
-      }
+      // Live anywhere in this interview (not just this page) keeps the table polling.
+      const { count: liveCount } = await ctx.supabase
+        .from("sessions")
+        .select("id", { count: "exact", head: true })
+        .eq("interviewId", input.interviewId)
+        .is("dataArchivedAt", null)
+        .or("status.eq.IN_PROGRESS,reportStatus.eq.PENDING,reportStatus.eq.GENERATING");
 
-      return { sessions, nextCursor };
+      const nextCursor = page + 1 < pageCount ? String(page + 1) : undefined;
+      return {
+        sessions,
+        total,
+        page,
+        pageSize,
+        pageCount,
+        truncated: false,
+        hasLive: (liveCount ?? 0) > 0 || hasLiveSession(sessions),
+        nextCursor,
+      };
     }),
 
   /** Archived rows: candidate name and score only. Files and transcript are already gone. */

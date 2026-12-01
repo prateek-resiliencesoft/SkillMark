@@ -2,7 +2,8 @@
 
 import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { useAppLocale } from "@/components/app-locale-provider";
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useEffect, useMemo } from "react";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { trpc } from "@/lib/trpc/client";
@@ -93,7 +94,6 @@ import { useProject } from "@/components/project-provider";
 import { RoundFilterSegments } from "@/components/round-two/round-filter-segments";
 import {
   clampRoundFilter,
-  interviewMatchesRound,
   type RoundFilterValue,
 } from "@/lib/round-two/round-filter";
 
@@ -198,10 +198,6 @@ export default function InterviewsPage() {
   const { currentProject } = useProject();
   const projectId = currentProject?.id;
   const { can: canPerm } = useOrgPermissions();
-  const interviews = trpc.interview.list.useQuery(
-    { limit: 100, projectId: projectId ?? undefined },
-    { enabled: !!projectId },
-  );
   const roundMeta = trpc.roundTwo.projectRoundMeta.useQuery(
     { projectId: projectId ?? "" },
     { enabled: !!projectId },
@@ -273,10 +269,30 @@ export default function InterviewsPage() {
 
   const maxRound = roundMeta.data?.maxRound ?? 1;
   const effectiveRoundFilter = clampRoundFilter(roundFilter, maxRound);
-  const r2InterviewIds = useMemo(
-    () => new Set(roundMeta.data?.r2InterviewIds ?? []),
-    [roundMeta.data?.r2InterviewIds],
+
+  // Search / filters / sort / paging run on the server; the browser gets one page.
+  const debouncedSearch = useDebouncedValue(searchQuery.trim(), 300);
+  const since = useMemo(() => getTimeRangeCutoff(timeRange)?.toISOString() ?? null, [timeRange]);
+  const listQuery = useMemo(
+    () => ({
+      projectId: projectId ?? undefined,
+      search: debouncedSearch || undefined,
+      status: statusFilter as "ALL",
+      since,
+      round: effectiveRoundFilter,
+      sortKey: sortKey ?? null,
+      sortDir,
+    }),
+    [projectId, debouncedSearch, statusFilter, since, effectiveRoundFilter, sortKey, sortDir],
   );
+  const interviews = trpc.interview.list.useQuery(
+    { ...listQuery, page, pageSize },
+    { enabled: !!projectId, keepPreviousData: true },
+  );
+  // A new search / filter starts from the first page.
+  useEffect(() => {
+    setPage(0);
+  }, [debouncedSearch, statusFilter, timeRange, effectiveRoundFilter, pageSize]);
 
   const isFiltering =
     searchQuery.trim() ||
@@ -368,111 +384,11 @@ export default function InterviewsPage() {
     setPage(0);
   };
 
-  const processedInterviews = useMemo(() => {
-    let result = interviews.data?.interviews ?? [];
-
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      result = result.filter(
-        (iv) =>
-          iv.title.toLowerCase().includes(q) ||
-          (iv.description ?? "").toLowerCase().includes(q),
-      );
-    }
-
-    if (statusFilter !== "ALL") {
-      result = result.filter((iv) => {
-        const hasLink = !!(iv.publicSlug && iv.isActive && !iv.requireInvite);
-        return statusFilter === "SHAREABLE" ? hasLink : !hasLink;
-      });
-    }
-
-    const cutoff = getTimeRangeCutoff(timeRange);
-    if (cutoff) {
-      result = result.filter(
-        (iv) => new Date(iv.createdAt).getTime() >= cutoff.getTime(),
-      );
-    }
-
-    if (effectiveRoundFilter !== "ALL") {
-      result = result.filter((iv) =>
-        interviewMatchesRound(
-          { id: iv.id, sessionCount: iv._count?.sessions ?? 0 },
-          effectiveRoundFilter,
-          r2InterviewIds,
-        ),
-      );
-    }
-
-    if (sortKey) {
-      result = [...result].sort((a, b) => {
-        let aVal: string | number;
-        let bVal: string | number;
-        switch (sortKey) {
-          case "title":
-            aVal = a.title.toLowerCase();
-            bVal = b.title.toLowerCase();
-            break;
-          case "status":
-            aVal = a.publicSlug && a.isActive && !a.requireInvite ? 1 : 0;
-            bVal = b.publicSlug && b.isActive && !b.requireInvite ? 1 : 0;
-            break;
-          case "channels": {
-            const ch = (iv: typeof a) =>
-              [
-                iv.chatEnabled && "C",
-                iv.voiceEnabled && "V",
-                iv.videoEnabled && "R",
-              ]
-                .filter(Boolean)
-                .join("");
-            aVal = ch(a);
-            bVal = ch(b);
-            break;
-          }
-          case "questions":
-            aVal = a._count.questions;
-            bVal = b._count.questions;
-            break;
-          case "sessions":
-            aVal = a._count.sessions;
-            bVal = b._count.sessions;
-            break;
-          case "date":
-            aVal = new Date(a.createdAt).getTime();
-            bVal = new Date(b.createdAt).getTime();
-            break;
-        }
-        let cmp: number;
-        if (typeof aVal === "number" && typeof bVal === "number") {
-          cmp = aVal - bVal;
-        } else {
-          cmp = String(aVal).localeCompare(String(bVal));
-        }
-        return sortDir === "asc" ? cmp : -cmp;
-      });
-    }
-
-    return result;
-  }, [
-    interviews.data,
-    searchQuery,
-    statusFilter,
-    timeRange,
-    sortKey,
-    sortDir,
-    effectiveRoundFilter,
-    r2InterviewIds,
-  ]);
-
-  const totalPages = Math.max(
-    1,
-    Math.ceil(processedInterviews.length / pageSize),
-  );
-  const paginatedInterviews = processedInterviews.slice(
-    page * pageSize,
-    (page + 1) * pageSize,
-  );
+  // ── Current page (server-paged) ──
+  const paginatedInterviews = interviews.data?.interviews ?? [];
+  const totalRows = interviews.data?.total ?? 0;
+  const totalPages = interviews.data?.pageCount ?? 1;
+  const safePage = interviews.data?.page ?? page;
 
   const pageIds = paginatedInterviews.map((iv) => iv.id);
   const allPageSelected =
@@ -491,8 +407,24 @@ export default function InterviewsPage() {
     });
   };
 
-  const handleExport = useCallback(() => {
-    const rows = processedInterviews.map((iv) => ({
+  const [isExporting, setIsExporting] = useState(false);
+  const handleExport = useCallback(async () => {
+    // Export every interview that matches the filters, not just this page.
+    setIsExporting(true);
+    let allRows: typeof paginatedInterviews = [];
+    try {
+      allRows = (await utils.interview.list.fetch({ ...listQuery, page: 0, pageSize: 100, all: true })).interviews;
+    } catch (err) {
+      toast({
+        title: "Export failed",
+        description: err instanceof Error ? err.message : undefined,
+        variant: "destructive",
+      });
+      return;
+    } finally {
+      setIsExporting(false);
+    }
+    const rows = allRows.map((iv: (typeof paginatedInterviews)[number]) => ({
       Title: iv.title,
       Description: iv.description || "",
       Source: iv.formSource ? `Form (${iv.formSource.name})` : "Manual",
@@ -512,7 +444,60 @@ export default function InterviewsPage() {
       Created: formatDate(iv.createdAt),
     }));
     exportToXlsx(rows, `interviews-${new Date().toISOString().slice(0, 10)}`);
-  }, [processedInterviews, formatDate]);
+  }, [listQuery, formatDate, toast, utils]);
+
+  const renderPager = (className = "border-t") =>
+    totalRows > PAGE_SIZE_OPTIONS[0] ? (
+            <div className={cn("flex items-center justify-between px-4 py-3", className)}>
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <span>Rows per page</span>
+                <select
+                  className="rounded border bg-background px-2 py-1 text-sm"
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(0);
+                  }}
+                >
+                  {PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>
+                      {size}
+                    </option>
+                  ))}
+                </select>
+                <span className="ml-2">
+                  {safePage * pageSize + 1}–
+                  {Math.min((safePage + 1) * pageSize, totalRows)}{" "}
+                  of {totalRows}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  disabled={safePage === 0}
+                  aria-label="Previous page"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
+                <span className="text-sm">
+                  {safePage + 1} / {totalPages}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setPage((p) => Math.min(totalPages - 1, p + 1))
+                  }
+                  disabled={safePage >= totalPages - 1}
+                  aria-label="Next page"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+    ) : null;
 
   const renderActionsMenu = (
     interview: (typeof paginatedInterviews)[number],
@@ -700,10 +685,10 @@ export default function InterviewsPage() {
 
         <Button
           variant="outline"
-          onClick={handleExport}
-          disabled={processedInterviews.length === 0}
+          onClick={() => void handleExport()}
+          disabled={totalRows === 0 || isExporting}
         >
-          <Download className="mr-2 h-4 w-4" />
+          {isExporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
           Export
         </Button>
 
@@ -856,7 +841,14 @@ export default function InterviewsPage() {
             </Table>
           </div>
         )
-      ) : processedInterviews.length === 0 ? (
+      ) : interviews.isError ? (
+        <div className="flex items-center justify-between rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm" role="alert">
+          <span className="text-destructive">Couldn&apos;t load interviews: {interviews.error?.message}</span>
+          <Button variant="outline" size="sm" onClick={() => void interviews.refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : paginatedInterviews.length === 0 ? (
         isFiltering ? (
           <div className="rounded-lg border">
             <p className="py-8 text-center text-muted-foreground">
@@ -942,8 +934,9 @@ export default function InterviewsPage() {
           </div>
         )
       ) : viewMode === "card" ? (
+        <div className="space-y-4">
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {processedInterviews.map((interview) => {
+          {paginatedInterviews.map((interview) => {
             const isSelected = selectedIds.has(interview.id);
             return (
               <Card
@@ -1043,6 +1036,8 @@ export default function InterviewsPage() {
               </Card>
             );
           })}
+        </div>
+        {renderPager("rounded-lg border")}
         </div>
       ) : (
         /* ── Table view ─────────────────────────────────────────── */
@@ -1237,55 +1232,7 @@ export default function InterviewsPage() {
             </TableBody>
           </Table>
 
-          {processedInterviews.length > PAGE_SIZE_OPTIONS[0] && (
-            <div className="flex items-center justify-between border-t px-4 py-3">
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <span>Rows per page</span>
-                <select
-                  className="rounded border bg-background px-2 py-1 text-sm"
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    setPage(0);
-                  }}
-                >
-                  {PAGE_SIZE_OPTIONS.map((size) => (
-                    <option key={size} value={size}>
-                      {size}
-                    </option>
-                  ))}
-                </select>
-                <span className="ml-2">
-                  {page * pageSize + 1}–
-                  {Math.min((page + 1) * pageSize, processedInterviews.length)}{" "}
-                  of {processedInterviews.length}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setPage((p) => Math.max(0, p - 1))}
-                  disabled={page === 0}
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </Button>
-                <span className="text-sm">
-                  {page + 1} / {totalPages}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() =>
-                    setPage((p) => Math.min(totalPages - 1, p + 1))
-                  }
-                  disabled={page >= totalPages - 1}
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-          )}
+          {renderPager()}
         </div>
       )}
     </div>

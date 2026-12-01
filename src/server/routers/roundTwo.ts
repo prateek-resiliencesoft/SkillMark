@@ -1,3 +1,5 @@
+import { chunkIds } from "@/lib/list-paging";
+import { loadRoundMeta } from "../session-list-scan";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { createLogger } from "@/lib/logger";
@@ -459,44 +461,17 @@ export const roundTwoRouter = router({
       if (!(await hasProjectAccess(ctx.supabase, input.projectId, ctx.user.id))) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
-      const { data: rounds } = await ctx.supabase
-        .from("round_two_interviews")
-        .select('id, "candidateId", status, "reportStatus", "scheduledAt", "durationMin", "createdAt"')
-        .eq("projectId", input.projectId)
-        .order("createdAt", { ascending: false })
-        .limit(1000);
-      /** Latest R2 per candidate (rows already newest-first). */
-      const r2ByCandidateId: Record<
-        string,
-        { id: string; status: string; reportStatus: string; scheduledAt: string | null; durationMin: number | null; attempts: number }
-      > = {};
-      for (const r of rounds ?? []) {
-        const cid = r.candidateId as string;
-        if (!cid) continue;
-        if (r2ByCandidateId[cid]) {
-          // Older attempt (rescheduled): count it, keep showing the newest.
-          r2ByCandidateId[cid].attempts += 1;
-          continue;
-        }
-        r2ByCandidateId[cid] = {
-          id: r.id as string,
-          status: r.status as string,
-          reportStatus: (r.reportStatus as string | null) ?? "none",
-          scheduledAt: (r.scheduledAt as string | null) ?? null,
-          durationMin: (r.durationMin as number | null) ?? null,
-          attempts: 1,
-        };
-      }
-      const r2CandidateIds = Object.keys(r2ByCandidateId);
+      // Every round in the project (chunked scan; the old 1000-row cap silently dropped some).
+      const { r2ByCandidateId, r2CandidateIds } = await loadRoundMeta(ctx.supabase, [input.projectId]);
       let r2InterviewIds: string[] = [];
       if (r2CandidateIds.length > 0) {
-        const { data: cands } = await ctx.supabase
-          .from("candidates")
-          .select("interviewId")
-          .in("id", r2CandidateIds);
-        r2InterviewIds = [
-          ...new Set((cands ?? []).map((c) => c.interviewId as string).filter(Boolean)),
-        ];
+        const ids = new Set<string>();
+        // Chunked so the id list never overflows the request URL.
+        for (const chunk of chunkIds(r2CandidateIds)) {
+          const { data: cands } = await ctx.supabase.from("candidates").select("interviewId").in("id", chunk);
+          for (const c of cands ?? []) if (c.interviewId) ids.add(c.interviewId as string);
+        }
+        r2InterviewIds = [...ids];
       }
       return {
         maxRound: deriveMaxRound(r2CandidateIds),

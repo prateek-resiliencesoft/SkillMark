@@ -60,8 +60,9 @@ export default function ProjectDetailPage() {
     },
   );
 
+  // Paged mode with the server's default order (recently updated first); `total` is exact.
   const interviewsQuery = trpc.interview.list.useQuery(
-    { projectId },
+    { projectId, page: 0, pageSize: 100, sortKey: null },
     { enabled: !!projectId },
   );
 
@@ -115,6 +116,7 @@ export default function ProjectDetailPage() {
   }
 
   const interviews = interviewsQuery.data?.interviews ?? [];
+  const interviewTotal = interviewsQuery.data?.total ?? interviews.length;
 
   return (
     <div className="space-y-6">
@@ -220,10 +222,14 @@ export default function ProjectDetailPage() {
         <CardHeader>
           <CardTitle>{isZh ? "面试" : "Interviews"}</CardTitle>
           <CardDescription>
-            {interviews.length}{" "}
+            {interviewTotal}{" "}
             {isZh
               ? "场属于该项目的面试"
-              : `${interviews.length === 1 ? "interview" : "interviews"} in this project`}
+              : `${interviewTotal === 1 ? "interview" : "interviews"} in this project`}
+            {interviewTotal > interviews.length &&
+              (isZh
+                ? `（显示最近更新的 ${interviews.length} 场）`
+                : ` (showing the ${interviews.length} most recently updated — see Interviews for all)`)}
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0">

@@ -3,7 +3,25 @@
 
 import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { listDurationSeconds } from "@/lib/session-activity";
-import { livePollInterval } from "@/lib/live-poll";
+import { LIVE_POLL_MS } from "@/lib/live-poll";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import {
+  decisionFor,
+  formatDate,
+  formatDuration,
+  getCandidateField,
+  getSessionScore,
+  getSessionStatus,
+  getSourceLabel,
+  getStartDate,
+  getTimeRangeCutoff,
+  hasResume,
+  round1For,
+  round2For,
+  type SortDir,
+  type SortKey,
+  type UnifiedRow,
+} from "@/lib/session-lists/interview-sessions";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -51,7 +69,6 @@ import { exportToXlsx } from "@/lib/export-xlsx";
 import { isLinkExpired, needsFreshInviteLink } from "@/lib/session-link";
 import { ExtendExpiryDialog } from "@/components/candidates/extend-expiry-dialog";
 import { LeftFollowupAction } from "@/components/candidates/left-followup-action";
-import { getSessionOverallScore } from "@/lib/session-score";
 import { ScoreWithBreakdown } from "@/components/session/score-with-breakdown";
 import { trpc } from "@/lib/trpc/client";
 import { StatusLegend, StatusPill } from "@/components/interview/session-status-pill";
@@ -60,14 +77,7 @@ import { DecisionCell, RoundChipsCell, SESSION_ROW_ACTIONS, SessionStatusCell } 
 import { formatSessionStatusLabel } from "@/lib/preflight";
 import { latestRoundStatus } from "@/lib/round-details";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import {
-  decisionDisplay,
-  rescheduledDisplay,
-  round1Display,
-  round2Display,
-  round2ReportDisplay,
-  type Round2Meta,
-} from "@/lib/session-status-display";
+import { rescheduledDisplay, round2ReportDisplay } from "@/lib/session-status-display";
 import {
     ArrowDown,
     ArrowUp,
@@ -109,70 +119,11 @@ import { ResumeImportDialog } from "./resume-import-dialog";
 
 interface CandidateManagerProps {
   interviewId: string;
-  interview: any;
+  /** Kept for callers; Round 2 data now comes with each row from the server. */
+  interview?: any;
   onViewSession: (sessionId: string) => void;
 }
 
-type CandidateRow = {
-  type: "candidate";
-  id: string;
-  email: string | null;
-  name: string;
-  phone: string | null;
-  gender: string | null;
-  birthday: string | null;
-  education: string | null;
-  school: string | null;
-  major: string | null;
-  graduationYear: number | null;
-  workExperience: string | null;
-  notes: string | null;
-  inviteToken: string | null;
-  expiresAt: string | null;
-  followupSentAt: string | null;
-  followupSentToken: string | null;
-  followupError: string | null;
-  decisionStatus: string | null;
-  session: any;
-  createdAt: string;
-  /** Latest Round 2 attempt (projectRoundMeta), null when none. */
-  round2?: (Round2Meta & { id: string }) | null;
-  hasResume?: boolean;
-};
-
-type WalkInRow = {
-  type: "walkin";
-  id: string;
-  email: string | null;
-  name: string | null;
-  session: any;
-};
-
-type UnifiedRow = CandidateRow | WalkInRow;
-
-type SortKey =
-  | "name"
-  | "email"
-  | "phone"
-  | "gender"
-  | "birthday"
-  | "education"
-  | "school"
-  | "major"
-  | "gradYear"
-  | "experience"
-  | "notes"
-  | "score"
-  | "duration"
-  | "started"
-  | "finished"
-  | "source"
-  | "status"
-  | "decision"
-  | "round2"
-  | "created";
-
-type SortDir = "asc" | "desc";
 
 /* ------------------------------------------------------------------ */
 /*  Column definitions                                                 */
@@ -276,154 +227,6 @@ const TIME_RANGE_OPTIONS = [
   { value: "90d", label: "Past 90 days" },
 ] as const;
 
-function getTimeRangeCutoff(value: string): Date | null {
-  const now = Date.now();
-  const ms: Record<string, number> = {
-    "1d": 24 * 60 * 60 * 1000,
-    "3d": 3 * 24 * 60 * 60 * 1000,
-    "7d": 7 * 24 * 60 * 60 * 1000,
-    "14d": 14 * 24 * 60 * 60 * 1000,
-    "30d": 30 * 24 * 60 * 60 * 1000,
-    "90d": 90 * 24 * 60 * 60 * 1000,
-  };
-  if (!ms[value]) return null;
-  return new Date(now - ms[value]);
-}
-
-/* ------------------------------------------------------------------ */
-/*  Helpers                                                            */
-/* ------------------------------------------------------------------ */
-
-function getSessionStatus(row: UnifiedRow): string {
-  const session = row.session;
-  if (!session) return "Not Started";
-  return session.status;
-}
-
-function formatDuration(seconds: number | null | undefined): string {
-  if (!seconds) return "-";
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.round(seconds / 60)}m`;
-}
-
-function formatDate(date: string | null | undefined): string {
-  if (!date) return "-";
-  return new Date(date).toLocaleString(undefined, {
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function getStartDate(row: UnifiedRow): string | null {
-  const s = row.session;
-  if (!s) return null;
-  return s.startedAt ?? s.createdAt ?? null;
-}
-
-function getCandidateField(row: UnifiedRow): CandidateRow | null {
-  return row.type === "candidate" ? (row as CandidateRow) : null;
-}
-
-function isFormApplicant(row: UnifiedRow): boolean {
-  if (row.type !== "candidate") return false;
-  const n = (row.notes ?? "").toLowerCase();
-  return n.includes("applied via") || n.includes("hosted form");
-}
-
-function hasResume(row: UnifiedRow): boolean {
-  if (row.type !== "candidate") return false;
-  return !!row.hasResume || isFormApplicant(row);
-}
-
-function getSourceLabel(row: UnifiedRow): "Walk-in" | "Form" | "Invited" {
-  if (row.type === "walkin") return "Walk-in";
-  if (isFormApplicant(row)) return "Form";
-  return "Invited";
-}
-
-function getSessionScore(row: UnifiedRow): number | null {
-  const session = row.session;
-  if (!session?.insights) return null;
-  return getSessionOverallScore(
-    session.insights as {
-      questionEvaluations?: { score: number }[];
-      criteriaEvaluations?: { score: number }[];
-    },
-  );
-}
-
-function getSortValue(row: UnifiedRow, key: SortKey): string | number {
-  const c = getCandidateField(row);
-  switch (key) {
-    case "name":
-      return (row.name ?? "").toLowerCase();
-    case "email":
-      return (row.email ?? "").toLowerCase();
-    case "phone":
-      return (c?.phone ?? "").toLowerCase();
-    case "gender":
-      return (c?.gender ?? "").toLowerCase();
-    case "birthday":
-      return c?.birthday ?? "";
-    case "education":
-      return (c?.education ?? "").toLowerCase();
-    case "school":
-      return (c?.school ?? "").toLowerCase();
-    case "major":
-      return (c?.major ?? "").toLowerCase();
-    case "gradYear":
-      return c?.graduationYear ?? -1;
-    case "experience":
-      return (c?.workExperience ?? "").toLowerCase();
-    case "notes":
-      return (c?.notes ?? "").toLowerCase();
-    case "created":
-      return c?.createdAt ? new Date(c.createdAt).getTime() : -1;
-    case "score":
-      return getSessionScore(row) ?? -1;
-    case "duration":
-      return listDurationSeconds(row.session) ?? -1;
-    case "started":
-      return getStartDate(row) ? new Date(getStartDate(row)!).getTime() : -1;
-    case "finished":
-      return row.session?.completedAt
-        ? new Date(row.session.completedAt).getTime()
-        : -1;
-    case "source":
-      return getSourceLabel(row);
-    case "status":
-      return getSessionStatus(row);
-    case "decision":
-      return row.type === "candidate" ? (decisionDisplay(row.decisionStatus, isRound1Finished(row))?.label ?? "") : "";
-    case "round2":
-      return row.type === "candidate" ? (row.round2?.status ?? "") : "";
-  }
-}
-
-/** Round 1 is over and its result can be reviewed. */
-function isRound1Finished(row: UnifiedRow): boolean {
-  const s = getSessionStatus(row);
-  return s === "COMPLETED" || s === "DISQUALIFIED";
-}
-
-function round1For(row: UnifiedRow) {
-  return round1Display(row.session, {
-    linkExpired: row.type === "candidate" && isLinkExpired({ session: row.session, expiresAt: row.expiresAt }),
-  });
-}
-
-function decisionFor(row: UnifiedRow) {
-  return row.type === "candidate" ? decisionDisplay(row.decisionStatus, isRound1Finished(row)) : null;
-}
-
-function round2For(row: UnifiedRow) {
-  if (row.type !== "candidate") return null;
-  return round2Display(row.round2, row.decisionStatus === "approved");
-}
-
 const DECISION_FILTERS = [
   { value: "ALL", label: "All decisions" },
   { value: "NEEDS_REVIEW", label: "Needs review" },
@@ -481,7 +284,6 @@ function SortableHead({
 
 export function CandidateManager({
   interviewId,
-  interview,
   onViewSession,
 }: CandidateManagerProps) {
   const { toast } = useToast();
@@ -595,17 +397,27 @@ export function CandidateManager({
   }, [columnOrder]);
 
   // ── Data ──
+  // Search / filters / sort / paging run on the server; the browser gets one page.
+  const debouncedSearch = useDebouncedValue(searchQuery.trim(), 300);
+  const since = useMemo(() => getTimeRangeCutoff(timeRange)?.toISOString() ?? null, [timeRange]);
+  const listQuery = useMemo(
+    () => ({
+      interviewId,
+      search: debouncedSearch || undefined,
+      status: statusFilter,
+      decision: decisionFilter,
+      since,
+      sortKey: sortKey ?? null,
+      sortDir,
+    }),
+    [interviewId, debouncedSearch, statusFilter, decisionFilter, since, sortKey, sortDir],
+  );
   const candidateList = trpc.candidate.list.useQuery(
-    { interviewId },
-    { refetchInterval: (data) => livePollInterval(data) },
+    { ...listQuery, page, pageSize },
+    { keepPreviousData: true, refetchInterval: (data) => (data?.hasLive ? LIVE_POLL_MS : false) },
   );
   const insights = trpc.analysis.getInterviewInsights.useQuery({ interviewId });
-  // Latest Round 2 per candidate, for the Round 2 column (same query the candidates page uses).
-  const projectId = (interview as { projectId?: string } | null)?.projectId ?? "";
-  const roundMeta = trpc.roundTwo.projectRoundMeta.useQuery(
-    { projectId },
-    { enabled: !!projectId, retry: false, refetchInterval: 60_000 },
-  );
+  // Round 2 per candidate now comes with each row from candidate.list (no extra 60s poll).
 
   const removeCandidatesMutation = trpc.candidate.removeMany.useMutation({
     onSuccess: () => invalidateAll(),
@@ -678,118 +490,20 @@ export function CandidateManager({
     [toast],
   );
 
-  // ── Build unified rows ──
-  const candidates: CandidateRow[] = (candidateList.data?.candidates ?? []).map(
-    (c: any) => {
-      const profile = c.profile as
-        | { cvPath?: string; resumeMarkdown?: string; fileName?: string }
-        | null
-        | undefined;
-      return {
-        type: "candidate" as const,
-        id: c.id,
-        email: c.email,
-        name: c.name,
-        phone: c.phone,
-        gender: c.gender ?? null,
-        birthday: c.birthday ?? null,
-        education: c.education ?? null,
-        school: c.school ?? null,
-        major: c.major ?? null,
-        graduationYear: c.graduationYear ?? null,
-        workExperience: c.workExperience ?? null,
-        notes: c.notes ?? null,
-        inviteToken: c.inviteToken,
-        expiresAt: c.expiresAt ?? null,
-        followupSentAt: c.followupSentAt ?? null,
-        followupSentToken: c.followupSentToken ?? null,
-        followupError: c.followupError ?? null,
-        decisionStatus: (c as { decisionStatus?: string | null }).decisionStatus ?? "none",
-        session: c.session,
-        createdAt: c.createdAt,
-        round2: roundMeta.data?.r2ByCandidateId?.[c.id] ?? null,
-        hasResume: !!(profile?.cvPath || profile?.resumeMarkdown?.trim() || profile?.fileName),
-      };
-    },
-  );
-
-  const walkIns: WalkInRow[] = (candidateList.data?.walkInSessions ?? []).map(
-    (s: any) => ({
-      type: "walkin" as const,
-      id: s.id,
-      email: s.participantEmail,
-      name: s.participantName,
-      session: s,
-    }),
-  );
-
   const isFiltering =
     searchQuery.trim() || statusFilter !== "ALL" || decisionFilter !== "ALL" || timeRange !== "ALL";
 
-  // ── Filter + Sort ──
-  const processedRows = useMemo(() => {
-    const allRows: UnifiedRow[] = [...candidates, ...walkIns];
-    let result = allRows;
+  // ── Current page (server-paged) ──
+  const paginatedRows: UnifiedRow[] = useMemo(() => candidateList.data?.rows ?? [], [candidateList.data]);
+  const totalRows = candidateList.data?.total ?? 0;
+  const totalPages = candidateList.data?.pageCount ?? 1;
+  const safePage = candidateList.data?.page ?? page;
+  const listTruncated = !!candidateList.data?.truncated;
 
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      result = result.filter(
-        (row) =>
-          (row.email?.toLowerCase().includes(q) ?? false) ||
-          (row.name?.toLowerCase().includes(q) ?? false),
-      );
-    }
-
-    if (statusFilter !== "ALL") {
-      result = result.filter((row) => {
-        const s = getSessionStatus(row);
-        if (statusFilter === "EXPIRED") {
-          return row.type === "candidate" && isLinkExpired({ session: row.session, expiresAt: row.expiresAt });
-        }
-        if (statusFilter === "NOT_STARTED") return s === "Not Started";
-        return s === statusFilter;
-      });
-    }
-
-    if (decisionFilter !== "ALL") {
-      result = result.filter((row) => {
-        if (row.type !== "candidate") return false;
-        if (decisionFilter === "NEEDS_REVIEW") return decisionFor(row)?.label === "Needs review";
-        return row.decisionStatus === decisionFilter;
-      });
-    }
-
-    const cutoff = getTimeRangeCutoff(timeRange);
-    if (cutoff) {
-      result = result.filter((row) => {
-        const started = getStartDate(row);
-        if (!started) return false;
-        return new Date(started) >= cutoff;
-      });
-    }
-
-    if (sortKey) {
-      result = [...result].sort((a, b) => {
-        const va = getSortValue(a, sortKey);
-        const vb = getSortValue(b, sortKey);
-        const cmp =
-          typeof va === "number" && typeof vb === "number"
-            ? va - vb
-            : String(va).localeCompare(String(vb));
-        return sortDir === "asc" ? cmp : -cmp;
-      });
-    }
-
-    return result;
-  }, [candidates, walkIns, searchQuery, statusFilter, decisionFilter, timeRange, sortKey, sortDir]);
-
-  // ── Pagination ──
-  const totalPages = Math.max(1, Math.ceil(processedRows.length / pageSize));
-  const safePage = Math.min(page, totalPages - 1);
-  const paginatedRows = useMemo(
-    () => processedRows.slice(safePage * pageSize, (safePage + 1) * pageSize),
-    [processedRows, safePage, pageSize],
-  );
+  // A new search / filter starts from the first page.
+  useEffect(() => {
+    setPage(0);
+  }, [debouncedSearch, statusFilter, decisionFilter, timeRange, pageSize]);
 
   // ── Sort handler ──
   const handleSort = (key: SortKey) => {
@@ -845,13 +559,13 @@ export function CandidateManager({
       }
       if (composite.startsWith("candidate-")) {
         const candidateId = composite.slice("candidate-".length);
-        const row = candidates.find((c) => c.id === candidateId);
+        const row = paginatedRows.find((r) => r.type === "candidate" && r.id === candidateId);
         const sessionId = row?.session?.id as string | undefined;
         if (sessionId) ids.push(sessionId);
       }
     }
     return ids;
-  }, [selectedIds, candidates]);
+  }, [selectedIds, paginatedRows]);
 
   const handleBulkDelete = useCallback(() => {
     const candidateIds = Array.from(selectedIds)
@@ -890,7 +604,23 @@ export function CandidateManager({
     setSelectedIds(new Set());
   }, [candidateList.data]);
 
-  const handleExport = useCallback(() => {
+  const [isExporting, setIsExporting] = useState(false);
+  const handleExport = useCallback(async () => {
+    // Export every row that matches the filters, not just the visible page.
+    setIsExporting(true);
+    let processedRows: UnifiedRow[] = [];
+    try {
+      processedRows = (await utils.candidate.list.fetch({ ...listQuery, page: 0, pageSize: 100, all: true })).rows;
+    } catch (err) {
+      toast({
+        title: "Export failed",
+        description: err instanceof Error ? err.message : undefined,
+        variant: "destructive",
+      });
+      return;
+    } finally {
+      setIsExporting(false);
+    }
     const nameCol = COLUMNS.find((c) => c.alwaysVisible)!;
     const dynCols = COLUMNS.filter(
       (c) => c !== nameCol && visibleColumns.has(c.key),
@@ -980,13 +710,11 @@ export function CandidateManager({
       return record;
     });
     exportToXlsx(rows, `candidates-${new Date().toISOString().slice(0, 10)}`);
-  }, [processedRows, visibleColumns]);
+  }, [listQuery, visibleColumns, toast, utils]);
 
   // ── Stats ──
-  const totalCandidates = candidates.length + walkIns.length;
-  const completedCount = [...candidates, ...walkIns].filter(
-    (r: UnifiedRow) => getSessionStatus(r) === "COMPLETED",
-  ).length;
+  const totalCandidates = candidateList.data?.scopeTotal ?? 0;
+  const completedCount = candidateList.data?.completedCount ?? 0;
 
   return (
     <div className="space-y-6">
@@ -1104,10 +832,10 @@ export function CandidateManager({
 
         <Button
           variant="outline"
-          onClick={handleExport}
-          disabled={processedRows.length === 0}
+          onClick={() => void handleExport()}
+          disabled={totalRows === 0 || isExporting}
         >
-          <Download className="mr-2 h-4 w-4" />
+          {isExporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
           Export
         </Button>
 
@@ -1176,13 +904,26 @@ export function CandidateManager({
         )}
       </div>
 
+      {listTruncated && (
+        <p className="text-sm text-amber-600" role="status">
+          This interview has more sessions than one list can scan — only the newest 5,000 are searched. Use filters to narrow it down.
+        </p>
+      )}
+
       {/* Table */}
       <div className="rounded-lg border">
         {candidateList.isLoading ? (
           <div className="flex items-center justify-center p-12">
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
           </div>
-        ) : processedRows.length === 0 ? (
+        ) : candidateList.isError ? (
+          <div className="flex flex-col items-center gap-3 py-8 text-sm" role="alert">
+            <p className="text-destructive">Couldn&apos;t load sessions: {candidateList.error?.message}</p>
+            <Button variant="outline" size="sm" onClick={() => void candidateList.refetch()}>
+              Retry
+            </Button>
+          </div>
+        ) : paginatedRows.length === 0 ? (
           <p className="py-8 text-center text-muted-foreground">
             {isFiltering
               ? "No sessions match your filters."
@@ -1708,7 +1449,7 @@ export function CandidateManager({
             </div>
 
             {/* Pagination */}
-            {processedRows.length > PAGE_SIZE_OPTIONS[0] && (
+            {totalRows > PAGE_SIZE_OPTIONS[0] && (
               <div className="flex items-center justify-between border-t px-4 py-3">
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
                   <span>Rows per page</span>
@@ -1728,8 +1469,8 @@ export function CandidateManager({
                   </select>
                   <span className="ml-2">
                     {safePage * pageSize + 1}–
-                    {Math.min((safePage + 1) * pageSize, processedRows.length)}{" "}
-                    of {processedRows.length}
+                    {Math.min((safePage + 1) * pageSize, totalRows)}{" "}
+                    of {totalRows}
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1738,6 +1479,7 @@ export function CandidateManager({
                     size="sm"
                     onClick={() => setPage((p) => Math.max(0, p - 1))}
                     disabled={safePage === 0}
+                    aria-label="Previous page"
                   >
                     <ChevronLeft className="h-4 w-4" />
                   </Button>
@@ -1751,6 +1493,7 @@ export function CandidateManager({
                       setPage((p) => Math.min(totalPages - 1, p + 1))
                     }
                     disabled={safePage >= totalPages - 1}
+                    aria-label="Next page"
                   >
                     <ChevronRight className="h-4 w-4" />
                   </Button>

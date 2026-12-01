@@ -1,3 +1,5 @@
+import { scanAll } from "@/lib/list-paging";
+import { listMessageCount } from "@/lib/list-row-compact";
 import { loadAllBankQuestionsForExclusion } from "@/lib/auto-include-premade";
 import { assertCan } from "../permissions";
 import { collectExcludedScoreTexts } from "@/lib/premade-sections";
@@ -265,13 +267,25 @@ export const analysisRouter = router({
       }
       await assertCan(ctx.supabase, project.organizationId, ctx.user.id, "sessions.view", membership.role);
 
-      const { data: sessions } = await ctx.supabase
-        .from("sessions")
-        .select("participantEmail, totalDurationSeconds, themes, messages(id)")
-        .eq("interviewId", input.interviewId)
-        .eq("status", "COMPLETED");
+      // Message counts (not every message id); scanned in slices so db-max-rows can't cut it short.
+      const { rows: sessions } = await scanAll<{
+        participantEmail: string | null;
+        totalDurationSeconds: number | null;
+        themes: string[] | null;
+        messages: unknown;
+      }>(
+        () =>
+          ctx.supabase
+            .from("sessions")
+            .select("participantEmail, totalDurationSeconds, themes, messages(count)")
+            .eq("interviewId", input.interviewId)
+            .eq("status", "COMPLETED")
+            .order("createdAt", { ascending: false })
+            .order("id", { ascending: false }),
+        50_000,
+      );
 
-      const completedSessions = sessions ?? [];
+      const completedSessions = sessions;
       const totalSessions = completedSessions.length;
       const avgDuration =
         totalSessions > 0
@@ -282,7 +296,7 @@ export const analysisRouter = router({
           : 0;
 
       const totalMessages = completedSessions.reduce(
-        (sum, s) => sum + ((s.messages as { id: string }[])?.length ?? 0),
+        (sum, s) => sum + listMessageCount(s.messages),
         0,
       );
 

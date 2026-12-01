@@ -65,6 +65,7 @@ import { cleanInterviewTitle } from "@/lib/documents/candidate-name";
 import { resolveJobRole } from "@/lib/job-role";
 import { rejectTagLabel } from "@/lib/reject-tags";
 import { cn } from "@/lib/utils";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 
 function sessionJobRole(session: SessionRow): string {
   return (
@@ -100,7 +101,7 @@ export interface SessionRow {
   interview?: { id: string; title: string; objective?: string | null; jobRole?: string | null };
 }
 
-type SortKey =
+export type SortKey =
   | "interview"
   | "role"
   | "participant"
@@ -110,10 +111,36 @@ type SortKey =
   | "duration"
   | "date";
 
-type SortDir = "asc" | "desc";
+export type SortDir = "asc" | "desc";
+
+/** What the table asks a server-paged parent to load. */
+export interface SessionsTableQuery {
+  search: string;
+  status: string;
+  /** ISO lower bound for the time-range filter, or null. */
+  since: string | null;
+  sortKey: SortKey;
+  sortDir: SortDir;
+  page: number;
+  pageSize: number;
+}
+
+export interface SessionsTableServerPaging {
+  /** Rows matching the filters across all pages. */
+  total: number;
+  /** Page the server actually returned (clamped). */
+  page: number;
+  pageCount: number;
+  onQueryChange: (q: SessionsTableQuery) => void;
+  /** Every filtered row, for export. */
+  fetchAll: () => Promise<SessionRow[]>;
+}
 
 export interface SessionsTableProps {
+  /** Client mode: every row. Server mode (`server` set): just the current page. */
   sessions: SessionRow[];
+  /** Search, filter, sort and paging happen on the server; `sessions` is one page. */
+  server?: SessionsTableServerPaging;
   isLoading: boolean;
   showInterviewColumn?: boolean;
   onSessionClick: (session: SessionRow) => void;
@@ -283,6 +310,7 @@ export function SessionsTable({
   searchPlaceholder = "Search by participant or email...",
   emptyFilterMessage = "No sessions match your search.",
   emptyMessage = "No sessions found.",
+  server,
 }: SessionsTableProps) {
   const { toast } = useToast();
   const utils = trpc.useUtils();
@@ -450,7 +478,27 @@ export function SessionsTable({
     searchQuery.trim() || timeRange !== "ALL" || statusFilter !== "ALL";
 
   // ── Filter + Sort ──
+  const debouncedSearch = useDebouncedValue(searchQuery.trim(), 300);
+  const onQueryChange = server?.onQueryChange;
+  useEffect(() => {
+    onQueryChange?.({
+      search: debouncedSearch,
+      status: statusFilter,
+      since: getTimeRangeCutoff(timeRange)?.toISOString() ?? null,
+      sortKey: sortKey ?? "date",
+      sortDir,
+      page,
+      pageSize,
+    });
+  }, [onQueryChange, debouncedSearch, statusFilter, timeRange, sortKey, sortDir, page, pageSize]);
+  // A new search starts from the first page.
+  useEffect(() => {
+    setPage(0);
+  }, [debouncedSearch]);
+
   const processedSessions = useMemo(() => {
+    // Server mode: already searched, filtered, sorted and paged.
+    if (server) return sessions;
     let result = sessions;
 
     if (searchQuery.trim()) {
@@ -487,18 +535,18 @@ export function SessionsTable({
     }
 
     return result;
-  }, [sessions, searchQuery, statusFilter, timeRange, sortKey, sortDir]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions, searchQuery, statusFilter, timeRange, sortKey, sortDir, !!server]);
 
   // ── Pagination ──
-  const totalPages = Math.max(
-    1,
-    Math.ceil(processedSessions.length / pageSize),
-  );
-  const safePage = Math.min(page, totalPages - 1);
-  const paginatedSessions = processedSessions.slice(
-    safePage * pageSize,
-    (safePage + 1) * pageSize,
-  );
+  const totalRows = server ? server.total : processedSessions.length;
+  const totalPages = server
+    ? server.pageCount
+    : Math.max(1, Math.ceil(processedSessions.length / pageSize));
+  const safePage = server ? server.page : Math.min(page, totalPages - 1);
+  const paginatedSessions = server
+    ? processedSessions
+    : processedSessions.slice(safePage * pageSize, (safePage + 1) * pageSize);
 
   // ── Multi-select ──
   const pageIds = paginatedSessions.map((s) => s.id);
@@ -637,14 +685,31 @@ export function SessionsTable({
     return session.participantName || "Anonymous";
   }
 
-  const handleExport = useCallback(() => {
+  const [isExporting, setIsExporting] = useState(false);
+  const handleExport = useCallback(async () => {
+    let exportRows = processedSessions;
+    if (server) {
+      setIsExporting(true);
+      try {
+        exportRows = await server.fetchAll();
+      } catch (err) {
+        toast({
+          title: "Export failed",
+          description: err instanceof Error ? err.message : undefined,
+          variant: "destructive",
+        });
+        return;
+      } finally {
+        setIsExporting(false);
+      }
+    }
     const visibleCols = [...(frozenCol ? [frozenCol] : []), ...dynamicColumns];
     const formatDate = (d: string | Date) =>
       new Date(d).toLocaleString(undefined, {
         year: "numeric", month: "numeric", day: "numeric",
         hour: "2-digit", minute: "2-digit",
       });
-    const rows = processedSessions.map((s) => {
+    const rows = exportRows.map((s) => {
       const record: Record<string, string | number | null> = {};
       for (const col of visibleCols) {
         switch (col.key) {
@@ -661,7 +726,7 @@ export function SessionsTable({
       return record;
     });
     exportToXlsx(rows, `sessions-${new Date().toISOString().slice(0, 10)}`);
-  }, [processedSessions, frozenCol, dynamicColumns]);
+  }, [processedSessions, server, frozenCol, dynamicColumns, toast]);
 
   return (
     <>
@@ -734,7 +799,7 @@ export function SessionsTable({
           </PopoverContent>
         </Popover>
 
-        <Button variant="outline" onClick={handleExport} disabled={processedSessions.length === 0}>
+        <Button variant="outline" onClick={() => void handleExport()} disabled={totalRows === 0 || isExporting}>
           <Hugeicon icon={Download01Icon} className="mr-2 h-4 w-4" aria-hidden />
           Export
         </Button>
@@ -779,7 +844,7 @@ export function SessionsTable({
 
       {/* Table */}
       <div className="rounded-lg border">
-        {!isLoading && processedSessions.length === 0 ? (
+        {!isLoading && paginatedSessions.length === 0 ? (
           <p className="py-8 text-center text-muted-foreground">
             {isFiltering ? emptyFilterMessage : emptyMessage}
           </p>
@@ -993,7 +1058,7 @@ export function SessionsTable({
             </div>
 
             {/* Pagination */}
-            {processedSessions.length > PAGE_SIZE_OPTIONS[0] && (
+            {totalRows > PAGE_SIZE_OPTIONS[0] && (
               <div className="flex items-center justify-between border-t px-4 py-3">
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
                   <span>Rows per page</span>
@@ -1013,11 +1078,8 @@ export function SessionsTable({
                   </select>
                   <span className="ml-2">
                     {safePage * pageSize + 1}–
-                    {Math.min(
-                      (safePage + 1) * pageSize,
-                      processedSessions.length,
-                    )}{" "}
-                    of {processedSessions.length}
+                    {Math.min((safePage + 1) * pageSize, totalRows)}{" "}
+                    of {totalRows}
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1026,6 +1088,7 @@ export function SessionsTable({
                     size="sm"
                     onClick={() => setPage((p) => Math.max(0, p - 1))}
                     disabled={safePage === 0}
+                    aria-label="Previous page"
                   >
                     <Hugeicon icon={ArrowLeft01Icon} className="h-4 w-4" />
                   </Button>
@@ -1039,6 +1102,7 @@ export function SessionsTable({
                       setPage((p) => Math.min(totalPages - 1, p + 1))
                     }
                     disabled={safePage >= totalPages - 1}
+                    aria-label="Next page"
                   >
                     <Hugeicon icon={ArrowRight01Icon} className="h-4 w-4" />
                   </Button>

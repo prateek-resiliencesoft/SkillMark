@@ -89,10 +89,12 @@ describe("sessions table: legend and wiring", () => {
       assert.ok(all.includes(cell), `All Sessions uses ${cell}`);
     }
     assert.match(src, /round2Href=/);
-    assert.match(src, /projectRoundMeta\.useQuery/);
+    // Round 2 per candidate now arrives with each server-paged row (candidate.list → loadRoundMeta).
+    const router = readFileSync("src/server/routers/candidate.ts", "utf8");
+    assert.match(router, /loadRoundMeta\(/);
     assert.match(src, /<StatusLegend \/>/);
-    const r2 = readFileSync("src/server/routers/roundTwo.ts", "utf8");
-    assert.match(r2, /attempts: 1/);
+    const scan = readFileSync("src/server/session-list-scan.ts", "utf8");
+    assert.match(scan, /attempts: 1/);
   });
 });
 

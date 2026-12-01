@@ -1,3 +1,5 @@
+import { CANDIDATE_BATCH_PROFILE_PATHS, CANDIDATE_LIST_COLUMNS } from "@/lib/session-list-select";
+import { compactListCandidate, listMessageCount } from "@/lib/list-row-compact";
 import { extractJson } from "@/lib/ai/extract-json";
 import { assertNotDuplicateCandidate, canOverrideDuplicates } from "../candidate-duplicates";
 import {
@@ -166,14 +168,15 @@ export const batchRouter = router({
     const { data: candidates, error } = await ctx.supabase
       .from("candidates")
       .select(
-        "*, session:sessions!candidates_sessionId_fkey(id, status, reportStatus, startedAt, completedAt, createdAt, interviewBeganAt, lastHeartbeatAt, lastActivityAt, totalDurationSeconds, insights, endReason), interview:interviews(id, title, questions(id))",
+        // Slim columns: no full profile (CV text) or AI report; question count only.
+        `${CANDIDATE_LIST_COLUMNS}, ${CANDIDATE_BATCH_PROFILE_PATHS}, session:sessions!candidates_sessionId_fkey(id, status, reportStatus, startedAt, completedAt, createdAt, interviewBeganAt, lastHeartbeatAt, lastActivityAt, totalDurationSeconds, endReason), interview:interviews(id, title, questions(count))`,
       )
       .eq("batchId", input.id)
       .order("createdAt", { ascending: true });
     if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const rows = (candidates ?? []).map((c: any) => ({
+    const rows = (candidates ?? []).map((raw: any) => compactListCandidate(raw)).map((c: any) => ({
       id: c.id as string,
       name: c.name as string,
       email: (c.email as string | null) ?? null,
@@ -213,7 +216,7 @@ export const batchRouter = router({
       durationSeconds: (c.session?.totalDurationSeconds as number | undefined) ?? null,
       interviewId: c.interview?.id as string,
       interviewTitle: cleanInterviewTitle((c.interview?.title as string | undefined) ?? ""),
-      questionCount: (c.interview?.questions?.length as number | undefined) ?? 0,
+      questionCount: listMessageCount(c.interview?.questions),
     }));
 
     const { data: batchIv } = await ctx.supabase

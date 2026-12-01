@@ -9,6 +9,18 @@ import { resolveJobRole } from "@/lib/job-role";
 import { getSessionOverallScore } from "@/lib/session-score";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import { MAX_LIST_PAGE_SIZE, chunkIds, ilikeTerm, paginateRows, scanAll } from "@/lib/list-paging";
+import { compactListInsights, listMessageCount } from "@/lib/list-row-compact";
+import {
+  INTERVIEW_LIST_SORT_KEYS,
+  filterAndSortInterviews,
+  type InterviewListRow,
+} from "@/lib/session-lists/interviews";
+import { loadRoundMeta } from "../session-list-scan";
+
+// Rows come from an untyped PostgREST client (as before this change).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type InterviewListItem = any;
 import { normalizeInterviewerGender, resolveInterviewerName } from "@/lib/interviewer-persona";
 import { effectiveIntegrityConfig, type IntegrityConfigInput } from "@/lib/integrity/config";
 import { projectInterviewForCandidate } from "@/lib/session-redact";
@@ -222,13 +234,26 @@ export const interviewRouter = router({
         .object({
           organizationId: z.string().optional(),
           projectId: z.string().optional(),
+          /** Legacy mode (no `page`): newest `limit` interviews. */
           limit: z.number().min(1).max(100).default(20),
           cursor: z.string().optional(),
+          /** Paged mode: server-side search / filters / sort with an exact total. */
+          page: z.number().int().min(0).optional(),
+          pageSize: z.number().int().min(1).max(MAX_LIST_PAGE_SIZE).default(10),
+          search: z.string().max(200).optional(),
+          status: z.enum(["ALL", "SHAREABLE", "INVITE_ONLY"]).default("ALL"),
+          since: z.string().datetime({ offset: true }).nullish(),
+          round: z.union([z.literal("ALL"), z.number().int().min(1).max(9)]).default("ALL"),
+          sortKey: z.enum(INTERVIEW_LIST_SORT_KEYS).nullish().default("date"),
+          sortDir: z.enum(["asc", "desc"]).default("desc"),
+          all: z.boolean().optional(),
         })
         .optional(),
     )
     .query(async ({ ctx, input }) => {
       const limit = input?.limit ?? 20;
+      const paged = input?.page !== undefined;
+      const empty = { interviews: [], nextCursor: undefined, total: 0, page: 0, pageCount: 1, truncated: false };
 
       // If orgId given, verify membership
       if (input?.organizationId) {
@@ -246,14 +271,8 @@ export const interviewRouter = router({
         await assertCan(ctx.supabase, input.organizationId, ctx.user.id, "interviews.view", membership.role);
       }
 
-      let query = ctx.supabase
-        .from("interviews")
-        .select(
-          "*, questions(id), sessions(id), project:projects!inner(id, organizationId)",
-        )
-        .order("updatedAt", { ascending: false })
-        .limit(limit + 1);
-
+      // Resolve which projects the caller may list.
+      let scopeProjectIds: string[];
       if (input?.projectId) {
         const projAccess = await projectInScope(
           ctx.supabase,
@@ -269,23 +288,21 @@ export const interviewRouter = router({
         }
         const listOrgId = await projectOrgId(ctx.supabase, input.projectId);
         if (!listOrgId || !(await hasPermission(ctx.supabase, listOrgId, ctx.user.id, "interviews.view"))) {
-          return { interviews: [], nextCursor: undefined };
+          return empty;
         }
-        query = query.eq("projectId", input.projectId);
+        scopeProjectIds = [input.projectId];
       } else if (input?.organizationId) {
         const { data: orgProjects } = await ctx.supabase
           .from("projects")
           .select("id")
           .eq("organizationId", input.organizationId);
         const allProjIds = (orgProjects ?? []).map((p: { id: string }) => p.id);
-        const accessibleProjIds = await filterAccessibleProjectIds(
+        scopeProjectIds = await filterAccessibleProjectIds(
           ctx.supabase,
           allProjIds,
           ctx.user.id,
         );
-        if (accessibleProjIds.length === 0)
-          return { interviews: [], nextCursor: undefined };
-        query = query.in("projectId", accessibleProjIds);
+        if (scopeProjectIds.length === 0) return empty;
       } else {
         const { data: memberships } = await ctx.supabase
           .from("organization_members")
@@ -299,39 +316,100 @@ export const interviewRouter = router({
           memberOrgIds.map((id: string) => hasPermission(ctx.supabase, id, ctx.user.id, "interviews.view")),
         );
         const orgIds = memberOrgIds.filter((_: string, i: number) => viewable[i]);
-        if (orgIds.length === 0)
-          return { interviews: [], nextCursor: undefined };
+        if (orgIds.length === 0) return empty;
 
         const { data: allProjects } = await ctx.supabase
           .from("projects")
           .select("id")
           .in("organizationId", orgIds);
         const allProjIds = (allProjects ?? []).map((p: { id: string }) => p.id);
-        const accessibleProjIds = await filterAccessibleProjectIds(
+        scopeProjectIds = await filterAccessibleProjectIds(
           ctx.supabase,
           allProjIds,
           ctx.user.id,
         );
-        if (accessibleProjIds.length === 0)
-          return { interviews: [], nextCursor: undefined };
-        query = query.in("projectId", accessibleProjIds);
+        if (scopeProjectIds.length === 0) return empty;
       }
 
-      if (input?.cursor) {
-        const { data: cursorRow } = await ctx.supabase
+      // Counts only — never ship every session / question id per interview.
+      const LIST_SELECT = "*, questions(count), sessions(count), project:projects!inner(id, organizationId)";
+      const baseQuery = () =>
+        ctx.supabase
           .from("interviews")
-          .select("updatedAt")
-          .eq("id", input.cursor)
-          .single();
-        if (cursorRow) {
-          query = query.lte("updatedAt", cursorRow.updatedAt);
+          .select(LIST_SELECT)
+          .in("projectId", scopeProjectIds)
+          .order("updatedAt", { ascending: false })
+          .order("id", { ascending: false });
+
+      let rows: Record<string, unknown>[];
+      let truncated = false;
+      if (paged) {
+        const res = await scanAll<Record<string, unknown>>(() => baseQuery());
+        rows = res.rows;
+        truncated = res.truncated;
+      } else {
+        let query = baseQuery().limit(limit + 1);
+        if (input?.cursor) {
+          const { data: cursorRow } = await ctx.supabase
+            .from("interviews")
+            .select("updatedAt")
+            .eq("id", input.cursor)
+            .single();
+          if (cursorRow) {
+            query = query.lte("updatedAt", cursorRow.updatedAt);
+          }
         }
+        const { data: raw } = await query;
+        rows = (raw ?? []) as Record<string, unknown>[];
       }
 
-      const { data: raw } = await query;
-      const rows = raw ?? [];
+      const countOf = (v: unknown) => listMessageCount(v);
+      const shaped = rows.map((i) => ({
+        ...i,
+        _count: { questions: countOf(i.questions), sessions: countOf(i.sessions) },
+        questions: undefined,
+        sessions: undefined,
+      })) as unknown as (InterviewListRow & Record<string, unknown>)[];
 
-      const pageIds = rows.slice(0, limit).map((i) => i.id as string);
+      let pageRows: typeof shaped;
+      let total = shaped.length;
+      let page = 0;
+      let pageCount = 1;
+      let nextCursor: string | undefined;
+      if (paged && input) {
+        let r2InterviewIds = new Set<string>();
+        if (input.round !== "ALL") {
+          const meta = await loadRoundMeta(ctx.supabase, scopeProjectIds);
+          const ids = new Set<string>();
+          for (const chunk of chunkIds(meta.r2CandidateIds)) {
+            const { data: cands } = await ctx.supabase.from("candidates").select("interviewId").in("id", chunk);
+            for (const c of cands ?? []) if (c.interviewId) ids.add(c.interviewId as string);
+          }
+          r2InterviewIds = ids;
+        }
+        const filtered = filterAndSortInterviews(
+          shaped,
+          {
+            search: input.search,
+            status: input.status,
+            since: input.since ?? null,
+            round: input.round,
+            sortKey: input.sortKey ?? null,
+            sortDir: input.sortDir,
+          },
+          r2InterviewIds,
+        );
+        const p = paginateRows(filtered, input.page ?? 0, input.pageSize, { all: input.all, truncated });
+        pageRows = p.rows;
+        total = p.total;
+        page = p.page;
+        pageCount = p.pageCount;
+      } else {
+        pageRows = shaped.slice(0, limit);
+        if (rows.length > limit) nextCursor = rows[limit - 1].id as string;
+      }
+
+      const pageIds = pageRows.map((i) => i.id as string);
       const formByInterview = new Map<
         string,
         { id: string; name: string; publicId: string }
@@ -351,27 +429,36 @@ export const interviewRouter = router({
         }
       }
 
-      const interviews = rows.slice(0, limit).map((i) => ({
-        ...i,
-        _count: {
-          questions: (i.questions as { id: string }[])?.length ?? 0,
-          sessions: (i.sessions as { id: string }[])?.length ?? 0,
-        },
-        questions: undefined,
-        sessions: undefined,
-      }));
-      // Attach after map so tRPC keeps full interview row typing.
-      for (const iv of interviews) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (iv as any).formSource = formByInterview.get(iv.id) ?? null;
-      }
+      const interviews = pageRows.map((iv) => ({
+        ...iv,
+        formSource: formByInterview.get(iv.id) ?? null,
+      })) as unknown as InterviewListItem[];
 
-      let nextCursor: string | undefined;
-      if (rows.length > limit) {
-        nextCursor = rows[limit - 1].id;
-      }
+      return { interviews, nextCursor, total, page, pageCount, truncated };
+    }),
 
-      return { interviews, nextCursor };
+  /** Light id + title list for pickers / filters (no cap at 20, no counts). */
+  options: protectedProcedure
+    .input(z.object({ projectId: z.string(), search: z.string().max(200).optional() }))
+    .query(async ({ ctx, input }) => {
+      const projAccess = await projectInScope(ctx.supabase, input.projectId, ctx.user.id);
+      if (!projAccess) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "You do not have access to this project" });
+      }
+      const listOrgId = await projectOrgId(ctx.supabase, input.projectId);
+      if (!listOrgId || !(await hasPermission(ctx.supabase, listOrgId, ctx.user.id, "interviews.view"))) {
+        return { options: [] as { id: string; title: string }[], truncated: false };
+      }
+      const pattern = input.search ? ilikeTerm(input.search) : "";
+      const res = await scanAll<{ id: string; title: string }>(() => {
+        let q = ctx.supabase
+          .from("interviews")
+          .select("id, title")
+          .eq("projectId", input.projectId);
+        if (pattern) q = q.ilike("title", pattern);
+        return q.order("updatedAt", { ascending: false }).order("id", { ascending: false });
+      });
+      return { options: res.rows, truncated: res.truncated };
     }),
 
   getById: protectedProcedure
@@ -1216,34 +1303,50 @@ export const interviewRouter = router({
       const interviewIds = (interviews ?? []).map((i: { id: string }) => i.id);
       if (interviewIds.length === 0) return emptyDashboard();
 
-      const { count: totalQuestions } = await ctx.supabase
-        .from("questions")
-        .select("id", { count: "exact", head: true })
-        .in("interviewId", interviewIds);
-
-      // List fields only — insights loaded later for completed rows (scores + recent).
-      const { data: sessions } = await ctx.supabase
-        .from("sessions")
-        .select(
-          "id, interviewId, status, modeUsed, totalDurationSeconds, themes, createdAt, participantName, participantEmail, interviewBeganAt, lastActivityAt, startedAt, preflightStep, lastHeartbeatAt",
-        )
-        .in("interviewId", interviewIds);
-      const allSessions = sessions ?? [];
-
-      const { data: questionRows } = await ctx.supabase
-        .from("questions")
-        .select("id, type, createdAt")
-        .in("interviewId", interviewIds);
-
-      // Total message count only (head). Avoid selecting every message row.
+      // Chunk the interview ids (long `in.(...)` lists overflow the request URL) and scan
+      // in slices (PostgREST db-max-rows would otherwise cut the totals off silently).
+      const ivChunks = chunkIds(interviewIds);
+      let totalQuestions = 0;
       let totalMessages = 0;
-      if (allSessions.length > 0) {
-        const sIds = allSessions.map((s) => s.id);
-        const { count } = await ctx.supabase
-          .from("messages")
-          .select("id", { count: "exact", head: true })
-          .in("sessionId", sIds);
-        totalMessages = count ?? 0;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const allSessions: any[] = [];
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const questionRows: any[] = [];
+      for (const ids of ivChunks) {
+        const [qCount, mCount, sRes, qRes] = await Promise.all([
+          ctx.supabase.from("questions").select("id", { count: "exact", head: true }).in("interviewId", ids),
+          // Total message count only (head), joined through sessions instead of listing session ids.
+          ctx.supabase
+            .from("messages")
+            .select("id, session:sessions!inner(interviewId)", { count: "exact", head: true })
+            .in("session.interviewId", ids),
+          // List fields only — insights loaded later for completed rows (scores + recent).
+          scanAll(
+            () =>
+              ctx.supabase
+                .from("sessions")
+                .select(
+                  "id, interviewId, status, modeUsed, totalDurationSeconds, themes, createdAt, participantName, participantEmail, interviewBeganAt, lastActivityAt, startedAt, preflightStep, lastHeartbeatAt",
+                )
+                .in("interviewId", ids)
+                .order("createdAt", { ascending: false })
+                .order("id", { ascending: false }),
+            50_000,
+          ),
+          scanAll(
+            () =>
+              ctx.supabase
+                .from("questions")
+                .select("id, type, createdAt")
+                .in("interviewId", ids)
+                .order("id", { ascending: true }),
+            50_000,
+          ),
+        ]);
+        totalQuestions += qCount.count ?? 0;
+        totalMessages += mCount.count ?? 0;
+        allSessions.push(...sRes.rows);
+        questionRows.push(...qRes.rows);
       }
 
       // Summary numbers
@@ -1386,11 +1489,14 @@ export const interviewRouter = router({
       const recentIds = completedIds.slice(0, 5);
       const insightsById = new Map<string, unknown>();
       if (completedIds.length > 0) {
-        const { data: insightRows } = await ctx.supabase
-          .from("sessions")
-          .select("id, insights")
-          .in("id", completedIds);
-        for (const r of insightRows ?? []) insightsById.set(r.id as string, r.insights);
+        // Score slices only (not the whole report), chunked so the id list fits the URL.
+        for (const ids of chunkIds(completedIds)) {
+          const { data: insightRows } = await ctx.supabase
+            .from("sessions")
+            .select("id, listQuestionEvals:insights->questionEvaluations, listCriteriaEvals:insights->criteriaEvaluations")
+            .in("id", ids);
+          for (const r of insightRows ?? []) insightsById.set(r.id as string, compactListInsights(r));
+        }
       }
       let scoredSessions = 0;
       let scoreSum = 0;
