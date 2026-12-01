@@ -6,6 +6,11 @@ import {
   readyCompletionNotifyMembers,
 } from "@/components/interview/completion-notify-picker";
 import {
+  COUNTRY_CODES,
+  PhoneInput,
+  cleanPhone,
+} from "@/components/interview/candidate-form";
+import {
   PremadeQuestionPicker,
   selectedPremadePayload,
 } from "@/components/questions/premade-question-picker";
@@ -31,7 +36,7 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
-import type { CandidateProfile, ReviewFlag } from "@/lib/documents/cv-profile";
+import { normalisePhone, type CandidateProfile, type ReviewFlag } from "@/lib/documents/cv-profile";
 import { AI_TONES, FOLLOW_UP_DEPTHS, LANGUAGES } from "@/lib/constants";
 import {
   INTERVIEWER_GENDER_OPTIONS,
@@ -142,6 +147,33 @@ const STATUS_LABEL: Record<RowStatus, string> = {
   generate_error: "Generation failed",
 };
 
+function CountryCodeSelect({
+  id,
+  value,
+  onChange,
+  className,
+}: {
+  id?: string;
+  value: string;
+  onChange: (digits: string) => void;
+  className?: string;
+}) {
+  return (
+    <Select value={value || "91"} onValueChange={onChange}>
+      <SelectTrigger id={id} className={cn("h-9", className)}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {COUNTRY_CODES.map((c) => (
+          <SelectItem key={c.code} value={c.code.replace("+", "")}>
+            {c.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 export function BulkCvGenerator({
   projectId,
   existingBatchId,
@@ -174,7 +206,7 @@ export function BulkCvGenerator({
   const [jobDescription, setJobDescription] = useState("");
   const [duration, setDuration] = useState("20");
   const [language, setLanguage] = useState("en");
-  const [countryCode, setCountryCode] = useState("");
+  const [countryCode, setCountryCode] = useState("91");
   const [chatEnabled, setChatEnabled] = useState(true);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [videoEnabled, setVideoEnabled] = useState(true);
@@ -420,7 +452,7 @@ export function BulkCvGenerator({
             contact: {
               name: row.name.trim(),
               email: row.email.trim() || null,
-              phone: row.phone.trim() || null,
+              phone: cleanPhone(row.phone.trim()) || null,
             },
           });
           // Persist original CV (storage only — no re-parse).
@@ -460,6 +492,30 @@ export function BulkCvGenerator({
     if (r.email && !EMAIL_RE.test(r.email.trim())) return "Invalid email";
     if (!r.email.trim() && !r.phone.trim()) return "Add an email or phone to send the link";
     return null;
+  };
+
+  const phonesNeedCc = rows.filter(
+    (r) =>
+      (r.status === "parsed" || r.status === "generate_error") &&
+      !!r.phone.trim() &&
+      !r.phone.trim().startsWith("+"),
+  ).length;
+
+  const applyCountryCodeToRows = () => {
+    let fixed = 0;
+    const next = rows.map((r) => {
+      if (r.status !== "parsed" && r.status !== "generate_error") return r;
+      const raw = r.phone.trim();
+      if (!raw || raw.startsWith("+")) return r;
+      const n = normalisePhone(raw, countryCode);
+      if (!n.phone?.startsWith("+")) return r;
+      fixed += 1;
+      return { ...r, phone: n.phone };
+    });
+    setRows(next);
+    toast({
+      title: fixed ? `Added +${countryCode} to ${fixed} phone${fixed === 1 ? "" : "s"}` : "No phones needed a country code",
+    });
   };
 
   const ready = rows.filter((r) => r.status === "parsed" || r.status === "generate_error");
@@ -506,13 +562,12 @@ export function BulkCvGenerator({
               </div>
               <div className="space-y-2">
                 <Label htmlFor="batch-cc">Default country code</Label>
-                <Input
-                  id="batch-cc"
-                  placeholder="e.g. 91"
-                  value={countryCode}
-                  onChange={(e) => setCountryCode(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                  disabled={rows.length > 0}
-                />
+                <CountryCodeSelect id="batch-cc" value={countryCode} onChange={setCountryCode} />
+                {phonesNeedCc > 0 && (
+                  <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={applyCountryCodeToRows}>
+                    Apply to {phonesNeedCc} without +
+                  </Button>
+                )}
               </div>
             </div>
           </div>
@@ -621,6 +676,27 @@ export function BulkCvGenerator({
         />
       )}
 
+      {compact && (
+        <div className="flex flex-wrap items-end gap-3 rounded-xl border bg-muted/40 p-3">
+          <div className="min-w-[160px] space-y-1.5">
+            <Label htmlFor="batch-cc-compact">Default country code</Label>
+            <CountryCodeSelect id="batch-cc-compact" value={countryCode} onChange={setCountryCode} />
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={phonesNeedCc === 0}
+            onClick={applyCountryCodeToRows}
+          >
+            Apply to phones without +{phonesNeedCc > 0 ? ` (${phonesNeedCc})` : ""}
+          </Button>
+          <p className="w-full text-xs text-muted-foreground">
+            WhatsApp needs a + country code. Applied on CV scan and via Apply for local numbers.
+          </p>
+        </div>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle>{compact ? "1. Upload CVs" : "2. Upload CVs"}</CardTitle>
@@ -701,9 +777,9 @@ export function BulkCvGenerator({
                             <span className="text-sm">{r.email || "—"}</span>
                           )}
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="min-w-[220px]">
                           {editable ? (
-                            <Input className="h-8" value={r.phone} placeholder="+91…" onChange={(e) => patchRow(r.key, { phone: e.target.value.replace(/[^\d+]/g, "") })} />
+                            <PhoneInput value={r.phone} onChange={(v) => patchRow(r.key, { phone: v })} />
                           ) : (
                             <span className="text-sm">{r.phone || "—"}</span>
                           )}

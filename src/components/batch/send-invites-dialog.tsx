@@ -1,5 +1,6 @@
 "use client";
 
+import { COUNTRY_CODES, cleanPhone } from "@/components/interview/candidate-form";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -13,8 +14,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
+import { normalisePhone } from "@/lib/documents/cv-profile";
 import { formatScheduleNotice } from "@/lib/messaging/templates";
 import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
@@ -111,6 +114,9 @@ export function SendInvitesDialog({
   const [channel, setChannel] = useState<SendChannel>("both");
   const [onlyUnsent, setOnlyUnsent] = useState(true);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [phoneOverrides, setPhoneOverrides] = useState<Record<string, string>>({});
+  const [defaultCc, setDefaultCc] = useState("91");
+  const [savingPhones, setSavingPhones] = useState(false);
 
   // Global schedule configuration
   const [isScheduled, setIsScheduled] = useState(false);
@@ -121,6 +127,8 @@ export function SendInvitesDialog({
   // Per-candidate override configuration
   const [isPerCandidate, setIsPerCandidate] = useState(false);
   const [candidateOverrides, setCandidateOverrides] = useState<Record<string, CandidateScheduleState>>({});
+
+  const phoneOf = (r: Recipient) => phoneOverrides[r.id] ?? r.phone;
 
   const selectedRecipients = useMemo(
     () => recipients.filter((r) => selectedIds.has(r.id)),
@@ -180,6 +188,8 @@ export function SendInvitesDialog({
         : recipients.map((r) => r.id);
     setSelectedIds(new Set(initial));
     setOnlyUnsent(true);
+    setPhoneOverrides({});
+    setDefaultCc("91");
 
     // Prefill per-candidate state from existing records if any
     const initialOverrides: Record<string, CandidateScheduleState> = {};
@@ -210,14 +220,38 @@ export function SendInvitesDialog({
     },
     onError: (err) => toast({ title: "Could not send", description: err.message, variant: "destructive" }),
   });
+  const updateContact = trpc.batch.updateContact.useMutation();
 
   const wantsEmail = channel !== "whatsapp";
   const wantsWhatsapp = channel !== "email";
   const missingEmail = wantsEmail ? selectedRecipients.filter((r) => !r.email).length : 0;
-  const missingPhone = wantsWhatsapp ? selectedRecipients.filter((r) => !r.phone?.startsWith("+")).length : 0;
+  const missingPhone = wantsWhatsapp
+    ? selectedRecipients.filter((r) => {
+        const phone = phoneOf(r)?.trim();
+        return !!phone && !phone.startsWith("+");
+      }).length
+    : 0;
+  const noPhone = wantsWhatsapp ? selectedRecipients.filter((r) => !phoneOf(r)?.trim()).length : 0;
   const blocked = (wantsEmail && !emailReady) || (wantsWhatsapp && !whatsappReady);
   const unsentCount = recipients.filter(isUnsent).length;
   const allSelected = recipients.length > 0 && selectedRecipients.length === recipients.length;
+
+  const applyCountryCode = () => {
+    let fixed = 0;
+    const next = { ...phoneOverrides };
+    for (const r of selectedRecipients) {
+      const raw = (next[r.id] ?? r.phone)?.trim() || "";
+      if (!raw || raw.startsWith("+")) continue;
+      const n = normalisePhone(raw, defaultCc);
+      if (!n.phone?.startsWith("+")) continue;
+      next[r.id] = n.phone;
+      fixed += 1;
+    }
+    setPhoneOverrides(next);
+    toast({
+      title: fixed ? `Added +${defaultCc} to ${fixed} phone${fixed === 1 ? "" : "s"}` : "No selected phones needed a country code",
+    });
+  };
 
   // Calculate default preview notice
   const defaultScheduledIso = isScheduled && scheduledDate ? new Date(scheduledDate).toISOString() : null;
@@ -265,7 +299,7 @@ export function SendInvitesDialog({
     }));
   };
 
-  const handleSend = () => {
+  const handleSend = async () => {
     if (!selectedRecipients.length) {
       toast({ title: "Select at least one candidate", variant: "destructive" });
       return;
@@ -288,6 +322,32 @@ export function SendInvitesDialog({
 
     const effectiveEmailProvider =
       brevoReady && !resendReady ? "brevo" : resendReady && !brevoReady ? "resend" : selectedEmailProvider;
+
+    const phoneUpdates = selectedRecipients.filter((r) => phoneOverrides[r.id]);
+    if (phoneUpdates.length) {
+      setSavingPhones(true);
+      try {
+        await Promise.all(
+          phoneUpdates.map((r) =>
+            updateContact.mutateAsync({
+              candidateId: r.id,
+              name: r.name,
+              email: r.email,
+              phone: cleanPhone(phoneOverrides[r.id]) || null,
+            }),
+          ),
+        );
+      } catch (err) {
+        toast({
+          title: "Could not save phone numbers",
+          description: err instanceof Error ? err.message : undefined,
+          variant: "destructive",
+        });
+        setSavingPhones(false);
+        return;
+      }
+      setSavingPhones(false);
+    }
 
     send.mutate({
       batchId,
@@ -380,7 +440,7 @@ export function SendInvitesDialog({
                         <span className="min-w-0 flex-1">
                           <span className="font-medium">{r.name}</span>
                           <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                            {[r.email, r.phone].filter(Boolean).join(" · ") || "no contact"}
+                            {[r.email, phoneOf(r)].filter(Boolean).join(" · ") || "no contact"}
                           </span>
                         </span>
                         <span
@@ -696,10 +756,38 @@ export function SendInvitesDialog({
             )}
           </div>
 
-          {(missingEmail > 0 || missingPhone > 0) && (
+          {wantsWhatsapp && missingPhone > 0 && (
+            <div className="space-y-2 rounded-lg border border-amber-300/60 bg-amber-50 p-3 dark:bg-amber-950/30">
+              <p className="text-xs text-amber-900 dark:text-amber-200">
+                {missingPhone} selected phone{missingPhone === 1 ? "" : "s"} missing country code — WhatsApp will skip them.
+              </p>
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="min-w-[140px] space-y-1">
+                  <Label className="text-[11px] text-amber-900/80 dark:text-amber-200/80">Country code</Label>
+                  <Select value={defaultCc} onValueChange={setDefaultCc}>
+                    <SelectTrigger className="h-8 bg-background text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {COUNTRY_CODES.map((c) => (
+                        <SelectItem key={c.code} value={c.code.replace("+", "")}>
+                          {c.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={applyCountryCode}>
+                  Apply to {missingPhone} without +
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {(missingEmail > 0 || noPhone > 0) && (
             <ul className="space-y-1 text-xs text-muted-foreground">
               {missingEmail > 0 && <li>• {missingEmail} without an email will be skipped for email.</li>}
-              {missingPhone > 0 && <li>• {missingPhone} without a phone + country code will be skipped for WhatsApp.</li>}
+              {noPhone > 0 && <li>• {noPhone} without a phone will be skipped for WhatsApp.</li>}
             </ul>
           )}
 
@@ -718,10 +806,10 @@ export function SendInvitesDialog({
             Cancel
           </Button>
           <Button
-            disabled={blocked || send.isLoading || selectedRecipients.length === 0}
-            onClick={handleSend}
+            disabled={blocked || send.isLoading || savingPhones || selectedRecipients.length === 0}
+            onClick={() => void handleSend()}
           >
-            {send.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            {(send.isLoading || savingPhones) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             {selectedRecipients.length === 1
               ? "Send Invite"
               : `Send to ${selectedRecipients.length || 0}`}
