@@ -5,6 +5,7 @@ import { EditBatchDialog } from "@/components/batch/edit-batch-dialog";
 import { SendInvitesDialog } from "@/components/batch/send-invites-dialog";
 import { ExpiredBadge, ExtendExpiryDialog } from "@/components/candidates/extend-expiry-dialog";
 import { LeftFollowupAction } from "@/components/candidates/left-followup-action";
+import { PhoneInput, cleanPhone } from "@/components/interview/candidate-form";
 import {
   CompletionNotifyPicker,
   readyCompletionNotifyMembers,
@@ -841,10 +842,9 @@ export default function BatchDetailPage() {
               </div>
               <div className="space-y-1.5">
                 <Label>WhatsApp phone (with country code)</Label>
-                <Input
-                  placeholder="+919876543210"
+                <PhoneInput
                   value={editing.phone}
-                  onChange={(e) => setEditing({ ...editing, phone: e.target.value.replace(/[^\d+]/g, "") })}
+                  onChange={(v) => setEditing({ ...editing, phone: v })}
                 />
               </div>
             </div>
@@ -861,7 +861,7 @@ export default function BatchDetailPage() {
                   candidateId: editing.id,
                   name: editing.name.trim(),
                   email: editing.email.trim() || null,
-                  phone: editing.phone.trim() || null,
+                  phone: cleanPhone(editing.phone.trim()) || null,
                 })
               }
             >
