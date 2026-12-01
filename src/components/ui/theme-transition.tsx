@@ -25,7 +25,8 @@ export function useThemeTransition() {
   return useContext(ThemeTransitionContext);
 }
 
-const TRANSITION_MS = 700;
+/** Match MagicUI default feel; slightly longer for soft blur wipe. */
+const TRANSITION_MS = 500;
 
 export function ThemeTransitionProvider({ children }: { children: React.ReactNode }) {
   const { theme, resolvedTheme, setTheme } = useTheme();
@@ -47,7 +48,6 @@ export function ThemeTransitionProvider({ children }: { children: React.ReactNod
         y,
         durationMs: TRANSITION_MS,
         applyTheme: () => {
-          // Class must flip inside the VT callback; setTheme alone is async.
           applyDocumentTheme(target);
           setTheme(target);
         },
@@ -72,8 +72,13 @@ export function ThemeTransitionProvider({ children }: { children: React.ReactNod
   );
 }
 
+/**
+ * MagicUI next-themes demo wiring:
+ * theme={resolvedTheme === "dark" ? "dark" : "light"} onThemeChange={setTheme}
+ * Sun/moon button + circle wipe only (no floating mode label overlay).
+ */
 export function ThemeSwitcherButton({ className }: { className?: string; showLabel?: boolean }) {
-  const { resolvedTheme, theme, setTheme } = useTheme();
+  const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -91,13 +96,12 @@ export function ThemeSwitcherButton({ className }: { className?: string; showLab
     );
   }
 
-  const current = ((resolvedTheme || theme) === "dark" ? "dark" : "light") as "light" | "dark";
-
   return (
     <AnimatedThemeToggler
       className={className}
       duration={TRANSITION_MS}
-      theme={current}
+      variant="circle"
+      theme={resolvedTheme === "dark" ? "dark" : "light"}
       onThemeChange={setTheme}
     />
   );
