@@ -145,8 +145,10 @@ function getThemeTransitionClipPaths(
   }
 }
 
-/** MagicUI Animated Theme Toggler smooth easing. */
-const THEME_TRANSITION_EASING = "ease-in-out";
+/** Smooth ease-in — gentle initial motion that accelerates cleanly without stalling. */
+const THEME_TRANSITION_EASING = "cubic-bezier(0.32, 0.05, 0.85, 0.75)";
+/** Subtle blur intensity on the outgoing theme until the sharp new theme covers it. */
+const OLD_THEME_BLUR_PX = "2px";
 
 /**
  * DOM fallback when View Transitions API is missing: expand a solid circle of the
@@ -296,6 +298,18 @@ export function runThemeCircleTransition(opts: {
     if (ready && typeof ready.then === "function") {
       void ready
         .then(() => {
+          const blurAnim = document.documentElement.animate(
+            [
+              { filter: "blur(0px)" },
+              { filter: `blur(${OLD_THEME_BLUR_PX})` },
+            ],
+            {
+              duration: Math.min(160, Math.round(durationMs * 0.3)),
+              easing: "ease-out",
+              fill: "forwards",
+              pseudoElement: "::view-transition-old(root)",
+            },
+          );
           activeAnim = document.documentElement.animate(
             [
               { clipPath: clipPath[0] },
@@ -309,6 +323,7 @@ export function runThemeCircleTransition(opts: {
             },
           );
           return Promise.allSettled([
+            blurAnim.finished,
             activeAnim.finished,
             transition?.finished ?? Promise.resolve(),
           ]);
@@ -349,7 +364,7 @@ export function runThemeCircleTransition(opts: {
 
 export function AnimatedThemeToggler({
   className,
-  duration = 400,
+  duration = 520,
   variant = "circle",
   fromCenter = false,
   theme,

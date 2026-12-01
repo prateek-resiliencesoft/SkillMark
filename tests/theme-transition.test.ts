@@ -22,25 +22,28 @@ test("Theme transition uses MagicUI circle wipe without Light/Dark Mode text ove
   assert.doesNotMatch(content, /FlippingWordSwap|font-heading text-4xl/);
 });
 
-test("Animated theme toggler follows MagicUI circle wipe with ease-in-out", () => {
+test("Animated theme toggler runs View Transition blur-to-sharp circle wipe with smooth ease-in", () => {
   const content = fs.readFileSync("src/components/ui/animated-theme-toggler.tsx", "utf8");
   assert.match(content, /startViewTransition\?\.bind\(document\)/);
+  assert.match(content, /view-transition-old\(root\)/);
   assert.match(content, /view-transition-new\(root\)/);
-  assert.match(content, /"ease-in-out"/);
+  assert.match(content, /cubic-bezier\(0\.32,\s*0\.05,\s*0\.85,\s*0\.75\)/);
+  assert.match(content, /blur\(0px\)/);
+  assert.match(content, /OLD_THEME_BLUR_PX = "2px"/);
   assert.match(content, /circle\(0% at/);
   assert.match(content, /clipPath/);
   assert.match(content, /applyDocumentTheme/);
-  assert.doesNotMatch(content, /cubic-bezier\(0\.42,\s*0,\s*1,\s*1\)/);
 });
 
-test("Theme VT CSS matches MagicUI, freezes component transitions, and removes uneven 0.6s rules", () => {
+test("Theme VT CSS matches MagicUI, applies low blur to old theme, keeps new sharp, and freezes uneven fades", () => {
   const css = fs.readFileSync("src/app/globals.css", "utf8");
   assert.match(css, /::view-transition-old\(root\),\s*\n::view-transition-new\(root\)/);
   assert.match(css, /animation:\s*none/);
   assert.match(css, /mix-blend-mode:\s*normal/);
   assert.match(css, /data-theme-vt="active"/);
+  assert.match(css, /blur\(2px\)/);
+  assert.match(css, /filter:\s*none/);
   assert.match(css, /transition:\s*none\s*!important/);
-  assert.doesNotMatch(css, /blur\(3px\)/);
   assert.doesNotMatch(css, /background-color 0\.6s ease-in-out/);
 });
 
@@ -62,12 +65,12 @@ test("Header and Sidebar integrate theme switcher button and transition hook uni
   assert.match(adminShellContent, /transition-\[width\] duration-200/);
 });
 
-test("runThemeCircleTransition invokes document.startViewTransition with document as receiver", async () => {
+test("runThemeCircleTransition blurs old theme smoothly and expands sharp new theme with document as receiver", async () => {
   const origWindow = globalThis.window;
   const origDocument = globalThis.document;
 
   const classes = new Set<string>(["light"]);
-  const animateCalls: Array<{ keyframes: unknown; options: unknown }> = [];
+  const animateCalls: Array<{ keyframes: unknown; options: Record<string, unknown> }> = [];
   const dataset: Record<string, string> = {};
   const cssProps = new Map<string, string>();
   let resolveFinished!: () => void;
@@ -93,7 +96,7 @@ test("runThemeCircleTransition invokes document.startViewTransition with documen
         return shouldAdd;
       },
     },
-    animate: (keyframes: unknown, options: unknown) => {
+    animate: (keyframes: unknown, options: Record<string, unknown>) => {
       animateCalls.push({ keyframes, options });
       return { finished: Promise.resolve() };
     },
@@ -102,7 +105,6 @@ test("runThemeCircleTransition invokes document.startViewTransition with documen
   const mockDoc = {
     documentElement: mockRoot,
     startViewTransition(this: unknown, cb: () => void) {
-      // Simulate browser WebIDL check that throws Illegal invocation if detached.
       if (this !== mockDoc) {
         throw new TypeError("Illegal invocation");
       }
@@ -131,7 +133,7 @@ test("runThemeCircleTransition invokes document.startViewTransition with documen
     runThemeCircleTransition({
       x: 1200,
       y: 28,
-      durationMs: 400,
+      durationMs: 520,
       applyTheme: () => applyDocumentTheme("dark"),
       onFinish: () => {
         finishedCalled = true;
@@ -144,14 +146,23 @@ test("runThemeCircleTransition invokes document.startViewTransition with documen
     assert.equal(dataset.themeVt, "active");
 
     await Promise.resolve();
-    assert.equal(animateCalls.length, 1);
-    const call = animateCalls[0]!;
-    const frames = call.keyframes as Array<{ clipPath: string }>;
+    assert.equal(animateCalls.length, 2);
+
+    const oldBlurCall = animateCalls.find((c) => c.options.pseudoElement === "::view-transition-old(root)");
+    assert.ok(oldBlurCall);
+    assert.deepEqual(oldBlurCall.keyframes, [
+      { filter: "blur(0px)" },
+      { filter: "blur(2px)" },
+    ]);
+
+    const newWipeCall = animateCalls.find((c) => c.options.pseudoElement === "::view-transition-new(root)");
+    assert.ok(newWipeCall);
+    const frames = newWipeCall.keyframes as Array<{ clipPath: string }>;
     assert.match(frames[0]!.clipPath, /^circle\(0% at /);
     assert.match(frames[1]!.clipPath, /^circle\([\d.]+% at /);
-    assert.deepEqual(call.options, {
-      duration: 400,
-      easing: "ease-in-out",
+    assert.deepEqual(newWipeCall.options, {
+      duration: 520,
+      easing: "cubic-bezier(0.32, 0.05, 0.85, 0.75)",
       fill: "forwards",
       pseudoElement: "::view-transition-new(root)",
     });

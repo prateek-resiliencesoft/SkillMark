@@ -6,8 +6,8 @@
  * MagicUI Animated Theme Toggler View Transition:
  * https://magicui.design/docs/components/animated-theme-toggler
  *
- * Critical: group animation-duration keeps the VT alive for the circle fill.
- * Without it, finished fires immediately and the clip wipe never shows.
+ * Outgoing theme softly blurs while the sharp incoming theme expands via clip-path.
+ * Group animation-duration keeps the VT alive for the full circle fill.
  */
 ::view-transition-old(root),
 ::view-transition-new(root) {
@@ -16,14 +16,18 @@
 }
 
 html[data-theme-vt="active"]::view-transition-group(root) {
-  animation-duration: var(--theme-vt-duration, 400ms);
+  animation-duration: var(--theme-vt-duration, 520ms);
+  overflow: clip;
 }
 
 html[data-theme-vt="active"]::view-transition-old(root) {
+  /* Subtle blur on outgoing theme until the sharp incoming circle covers it. */
+  filter: blur(2px);
   z-index: 1;
 }
 
 html[data-theme-vt="active"]::view-transition-new(root) {
+  filter: none;
   z-index: 2147483646;
   /* Collapsed until JS expands clip-path from the button. */
   clip-path: var(--theme-vt-clip-from, circle(0% at 50% 50%));

@@ -27,8 +27,8 @@ export function useThemeTransition() {
   return useContext(ThemeTransitionContext);
 }
 
-/** Matches MagicUI AnimatedThemeToggler default duration. */
-const TRANSITION_MS = 400;
+/** Smooth circle wipe duration for subtle blur-to-sharp theme reveal. */
+const TRANSITION_MS = 520;
 
 function resolveEffectiveTheme(target: ThemeMode): "light" | "dark" {
   if (target !== "system") return target;
