@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * MagicUI Animated Theme Toggler (circle wipe) + soft blur on the outgoing theme.
+ * MagicUI Animated Theme Toggler — circle wipe from the button.
  * @see https://magicui.design/docs/components/animated-theme-toggler
  */
 
@@ -58,6 +58,7 @@ function getThemeTransitionClipPaths(
   const toX = (x: number) => `${(x / viewportWidth) * 100}%`;
   const toY = (y: number) => `${(y / viewportHeight) * 100}%`;
   const point = (x: number, y: number) => `${toX(x)} ${toY(y)}`;
+  // circle() % radius resolves against hypot(w,h)/√2 of the reference box.
   const toRadius = (r: number) =>
     `${(r / (Math.hypot(viewportWidth, viewportHeight) / Math.SQRT2)) * 100}%`;
 
@@ -134,14 +135,18 @@ function getThemeTransitionClipPaths(
     }
     case "circle":
     default:
+      // Tiny start radius (not 0) so the fill is visible from the first frames.
       return [
-        `circle(0% at ${point(cx, cy)})`,
+        `circle(${toRadius(Math.max(8, maxRadius * 0.02))} at ${point(cx, cy)})`,
         `circle(${toRadius(maxRadius)} at ${point(cx, cy)})`,
       ];
   }
 }
 
-/** Circle (or variant) wipe — MagicUI VT flow. */
+/** Smooth ease-in — accelerates as the circle grows (user request). */
+const EASE_IN_SMOOTH = "cubic-bezier(0.42, 0, 1, 1)";
+
+/** Circle wipe from (x,y) — MagicUI VT flow. */
 export function runThemeCircleTransition(opts: {
   x: number;
   y: number;
@@ -166,7 +171,6 @@ export function runThemeCircleTransition(opts: {
   }
 
   const root = document.documentElement;
-  // Still apply theme if a wipe is mid-flight — never leave the button dead.
   if (root.dataset.themeVt === "active") {
     applyTheme();
     return;
@@ -191,7 +195,7 @@ export function runThemeCircleTransition(opts: {
     activeAnim = null;
   };
 
-  const safety = window.setTimeout(cleanup, durationMs + 500);
+  const safety = window.setTimeout(cleanup, durationMs + 600);
 
   try {
     const transition = startVT(() => {
@@ -216,10 +220,7 @@ export function runThemeCircleTransition(opts: {
             { clipPath },
             {
               duration: durationMs,
-              // User ask: smooth ease-in. Star stays linear (MagicUI).
-              easing: variant === "star" ? "linear" : "ease-in",
-              // Hold expanded clip until VT finishes (MagicUI). fill:none snaps back to
-              // collapsed CSS clip mid-transition and kills the wipe.
+              easing: variant === "star" ? "linear" : EASE_IN_SMOOTH,
               fill: "forwards",
               pseudoElement: "::view-transition-new(root)",
             },
@@ -239,7 +240,7 @@ export function runThemeCircleTransition(opts: {
 
 export function AnimatedThemeToggler({
   className,
-  duration = 500,
+  duration = 650,
   variant = "circle",
   fromCenter = false,
   theme,
@@ -265,6 +266,7 @@ export function AnimatedThemeToggler({
     const button = buttonRef.current;
     if (!button || busyRef.current) return;
 
+    // Snapshot origin from the button BEFORE the VT starts.
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
     let x: number;
@@ -286,7 +288,6 @@ export function AnimatedThemeToggler({
       durationMs: duration,
       variant,
       applyTheme: () => {
-        // Sync class inside VT callback (next-themes setTheme alone is async).
         applyDocumentTheme(next);
         if (isControlled) {
           onThemeChange?.(next);
@@ -298,7 +299,7 @@ export function AnimatedThemeToggler({
     });
     window.setTimeout(() => {
       busyRef.current = false;
-    }, duration + 80);
+    }, duration + 100);
   }, [duration, fromCenter, isControlled, isDark, onThemeChange, variant]);
 
   return (

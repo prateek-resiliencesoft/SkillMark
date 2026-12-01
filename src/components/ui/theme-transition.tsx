@@ -25,8 +25,8 @@ export function useThemeTransition() {
   return useContext(ThemeTransitionContext);
 }
 
-/** Match MagicUI default feel; slightly longer for soft blur wipe. */
-const TRANSITION_MS = 500;
+/** Long enough for the circle fill from the button to read clearly. */
+const TRANSITION_MS = 650;
 
 export function ThemeTransitionProvider({ children }: { children: React.ReactNode }) {
   const { theme, resolvedTheme, setTheme } = useTheme();
