@@ -13,7 +13,7 @@ const MAX_TARGETS = 3;
  *
  * Order: Settings → AI "Round 2 transcript" routing if the org saved one; otherwise
  * the ROUND2_STT_* env endpoint first, then AI_ROUTING_ROUND2_TRANSCRIPT / the default
- * (Groq → OpenAI → Custom), then the org's Gemini key last. Keys come from the org's AI providers, then env.
+ * (Gemini → OpenAI → Groq → Custom). Same engines as round 1 STT. Keys from org AI providers, then env.
  * Tenant-supplied custom base URLs are never used here (the agent runs inside the
  * private network), only a platform CUSTOM_LLM_BASE_URL.
  */
@@ -39,7 +39,14 @@ export async function resolveRoundTwoStt(organizationId: string | null | undefin
     const c = merged[id];
     const key = c?.apiKeys[0];
     if (!key) continue;
-    if (id === "groq") {
+    if (id === "gemini") {
+      push({
+        provider: "gemini",
+        baseUrl: "https://generativelanguage.googleapis.com",
+        model: taskModelOverride("round2_transcript", "gemini") || GEMINI_TRANSCRIBE_MODEL,
+        apiKey: key,
+      });
+    } else if (id === "groq") {
       push({ provider: "groq", baseUrl: (c.baseUrl || "https://api.groq.com/openai/v1").replace(/\/+$/, ""), model: taskModelOverride("round2_transcript", "groq") || defaultSttModel("groq"), apiKey: key });
     } else if (id === "openai") {
       push({ provider: "openai", baseUrl: (c.baseUrl || OPENAI_BASE).replace(/\/+$/, ""), model: taskModelOverride("round2_transcript", "openai") || defaultSttModel("openai"), apiKey: key });
@@ -53,11 +60,15 @@ export async function resolveRoundTwoStt(organizationId: string | null | undefin
       });
     }
   }
-  // Gemini has no /audio/transcriptions endpoint, so it isn't in the routing list above, but an org
-  // whose only speech-capable key is Gemini must still get a live transcript (gemini-3.5-transcribe).
+  // Org with only a Gemini key still gets live transcript even if routing omitted it.
   const gemini = merged.gemini?.apiKeys[0];
   if (gemini && out.length < MAX_TARGETS) {
-    push({ provider: "gemini", baseUrl: "https://generativelanguage.googleapis.com", model: GEMINI_TRANSCRIBE_MODEL, apiKey: gemini });
+    push({
+      provider: "gemini",
+      baseUrl: "https://generativelanguage.googleapis.com",
+      model: taskModelOverride("round2_transcript", "gemini") || GEMINI_TRANSCRIBE_MODEL,
+      apiKey: gemini,
+    });
   }
   return out.slice(0, MAX_TARGETS);
 }

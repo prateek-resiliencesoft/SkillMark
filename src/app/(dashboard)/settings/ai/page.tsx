@@ -10,6 +10,7 @@ import { SortableList } from "@/components/ui/sortable-list";
 import {
   PROVIDER_CAPS,
   checkVoiceModel,
+  sttBlockedReason,
   voiceBlockedReason,
 } from "@/lib/ai/capabilities";
 import { useToast } from "@/hooks/use-toast";
@@ -42,7 +43,6 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 
 type ProviderId = "openai" | "gemini" | "nvidia" | "anthropic" | "groq" | "custom";
 
-const STT_PROVIDERS: ProviderId[] = ["groq", "openai", "custom"];
 /** Must match server `MAX_KEYS_PER_PROVIDER` in credentials.ts */
 const MAX_PROVIDER_KEYS = 5;
 
@@ -241,7 +241,7 @@ const TEXT_TASKS: Record<string, { title: string; hint: string }> = {
   round2_report: { title: "Round 2 · final report", hint: "Report after the interview ends" },
   round2_transcript: {
     title: "Round 2 · transcript (speech-to-text)",
-    hint: "Groq / OpenAI / platform Custom Whisper endpoint only",
+    hint: "Same engines as round 1 — Gemini / OpenAI / Groq / Custom Whisper (Claude & NVIDIA have no STT)",
   },
 };
 
@@ -1171,11 +1171,7 @@ export default function AiSettingsPage() {
           {Object.entries(TEXT_TASKS).map(([task, meta]) => {
             const list = routing[task] ?? [];
             const sttOnly = task === "round2_transcript";
-            const addable = PROVIDERS.filter((p) => {
-              if (list.includes(p.id)) return false;
-              if (sttOnly) return STT_PROVIDERS.includes(p.id);
-              return true;
-            });
+            const addable = PROVIDERS.filter((p) => !list.includes(p.id));
             return (
               <div key={task} className="rounded-xl border bg-card/60 p-3">
                 <div className="mb-2 flex items-center gap-2">
@@ -1277,26 +1273,39 @@ export default function AiSettingsPage() {
                   {addable.length === 0 ? (
                     <span className="text-[11px] text-muted-foreground">All allowed providers listed</span>
                   ) : (
-                    addable.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        disabled={!canEdit || busy}
-                        onClick={() =>
-                          setRouting((prev) => ({
-                            ...prev,
-                            [task]: [...(prev[task] ?? []), p.id],
-                          }))
-                        }
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs hover:bg-muted",
-                          (!canEdit || busy) && "cursor-not-allowed opacity-50",
-                        )}
-                      >
-                        <Plus className="h-3 w-3" />
-                        {PROVIDER_SHORT[p.id]}
-                      </button>
-                    ))
+                    addable.map((p) => {
+                      const blocked = sttOnly ? !!sttBlockedReason(p.id) : false;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          disabled={!canEdit || busy}
+                          onClick={() => {
+                            if (sttOnly) {
+                              const reason = sttBlockedReason(p.id);
+                              if (reason) {
+                                toast({ title: "Can't use for transcript", description: reason, variant: "destructive" });
+                                return;
+                              }
+                            }
+                            setRouting((prev) => ({
+                              ...prev,
+                              [task]: [...(prev[task] ?? []), p.id],
+                            }));
+                          }}
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors",
+                            (!canEdit || busy) && "cursor-not-allowed opacity-50",
+                            blocked
+                              ? "border-dashed text-muted-foreground hover:border-destructive/50 hover:text-destructive"
+                              : "hover:bg-muted",
+                          )}
+                        >
+                          {blocked ? <MicOff className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+                          {PROVIDER_SHORT[p.id]}
+                        </button>
+                      );
+                    })
                   )}
                 </div>
               </div>

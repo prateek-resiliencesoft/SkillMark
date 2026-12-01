@@ -26,7 +26,8 @@ describe("sanitizeTaskModels", () => {
         { provider: "gemini", model: "gemini-3.1-flash-live-preview" },
       ],
       round2_transcript: [
-        { provider: "gemini", model: "whisper" },
+        { provider: "anthropic", model: "claude-sonnet-4-20250514" },
+        { provider: "gemini", model: "gemini-3.5-transcribe" },
         { provider: "groq", model: "whisper-large-v3-turbo" },
       ],
     });
@@ -35,7 +36,10 @@ describe("sanitizeTaskModels", () => {
       { provider: "anthropic", model: "claude-sonnet-4-20250514" },
     ]);
     assert.deepEqual(out.voice, [{ provider: "gemini", model: "gemini-3.1-flash-live-preview" }]);
-    assert.deepEqual(out.round2_transcript, [{ provider: "groq", model: "whisper-large-v3-turbo" }]);
+    assert.deepEqual(out.round2_transcript, [
+      { provider: "gemini", model: "gemini-3.5-transcribe" },
+      { provider: "groq", model: "whisper-large-v3-turbo" },
+    ]);
   });
 });
 
