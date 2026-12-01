@@ -14,8 +14,9 @@
  * it is tried in order with failover. The env endpoint above is the last fallback.
  */
 import { AudioStream, Room, RoomEvent, TrackKind, type RemoteParticipant, type RemoteTrack } from "@livekit/rtc-node";
-import { exportFrom } from "../src/lib/round-two/cjs-export";
 import { resolveSttConfig, segmentTimes, sttShouldFailover, type SttTarget } from "../src/lib/round-two/stt-config";
+import { STT_ENGINES } from "../src/lib/transcript/stt-engines";
+import { repairRomanHinglish } from "../src/lib/transcript/transliterate";
 
 const APP_URL = (process.env.ROUND2_APP_URL || "http://localhost:3000").replace(/\/$/, "");
 const SECRET = process.env.ROUND2_AGENT_SECRET || "";
@@ -28,12 +29,12 @@ const POLL_MS = 5_000;
 
 const SAMPLE_RATE = 16_000;
 /** WebRTC → 16 kHz PCM is quieter than raw mic; 300 dropped soft speech on prod. */
-const SPEECH_RMS = Number(process.env.ROUND2_VAD_RMS || 120);
+const SPEECH_RMS = Number(process.env.ROUND2_VAD_RMS || 80);
 const END_SILENCE_MS = 700;
 const MAX_UTTERANCE_MS = 15_000;
 const MIN_SPEECH_MS = 350;
 const PREROLL_MS = 200;
-const LEVEL_LOG_MS = 15_000;
+const LEVEL_LOG_MS = 8_000;
 
 type LiveRoom = { roundTwoId: string; room: string; token: string; stt?: SttTarget[] };
 
@@ -73,15 +74,12 @@ const GEMINI_LIVE_DEADLINE_MS = 20_000;
 
 /** Gemini: same engine as the post-call transcript (gemini-3.5-transcribe, then the general Gemini models). */
 async function transcribeWithGemini(t: SttTarget, pcm: Int16Array): Promise<string> {
-  // tsx CJS interop: named destructure of these imports is undefined — use exportFrom.
-  const sttMod = (await import("../src/lib/transcript/stt-engines")) as Record<string, unknown>;
-  const trMod = (await import("../src/lib/transcript/transliterate")) as Record<string, unknown>;
-  const STT_ENGINES = exportFrom<typeof import("../src/lib/transcript/stt-engines").STT_ENGINES>(sttMod, "STT_ENGINES");
-  const repairRomanHinglish = exportFrom<typeof import("../src/lib/transcript/transliterate").repairRomanHinglish>(
-    trMod,
-    "repairRomanHinglish",
-  );
+  // Static imports only — dynamic `const { STT_ENGINES } = await import(...)` is undefined under tsx/CJS.
+  if (!STT_ENGINES?.gemini?.transcribeClip) {
+    throw new Error("STT_ENGINES.gemini missing after static import — agent image build broken");
+  }
   const languages = t.languages ?? { bcp47: ["en-IN", "hi-IN"], iso: ["en", "hi"], hindi: false };
+  log("gemini STT", `${pcm.length} samples`, `key…${t.apiKey.slice(-4)}`, t.model);
   const { text } = await STT_ENGINES.gemini.transcribeClip(
     { engine: "gemini", apiKey: t.apiKey, label: "gemini/live" },
     { audio: wav(pcm, SAMPLE_RATE), mime: "audio/wav", languages, vocabulary: [], promptHint: "" },
@@ -142,6 +140,23 @@ async function postSegment(seg: { roundTwoId: string; identity: string; name: st
   else log("segment saved", seg.identity, `${seg.text.length} chars`);
 }
 
+async function postDiag(
+  roundTwoId: string,
+  peak: { identity: string; peakRms: number; frames: number; utterances: number; tip?: string },
+  lastError?: string | null,
+) {
+  try {
+    await fetch(`${APP_URL}/api/round-two/agent/diag`, {
+      method: "POST",
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ roundTwoId, peaks: [peak], lastError: lastError ?? null }),
+      signal: AbortSignal.timeout(5_000),
+    });
+  } catch {
+    /* ignore — diag is best-effort for the panel UI */
+  }
+}
+
 /** Reads one audio track, cuts utterances on silence and transcribes them in order. */
 async function consumeTrack(
   roundTwoId: string,
@@ -191,11 +206,14 @@ async function consumeTrack(
         const text = await transcribe(pcm, stt());
         if (!text) {
           log("stt empty", participant.identity, `pcm=${pcm.length} samples`);
+          void postDiag(roundTwoId, { identity: participant.identity, peakRms: 0, frames: 0, utterances, tip: "stt returned empty" }, "stt empty");
           return;
         }
         await postSegment({ roundTwoId, identity: participant.identity, name: participant.name || participant.identity, text, ...segmentTimes(start, end) });
       } catch (e) {
-        log("stt error", participant.identity, e instanceof Error ? e.message : e);
+        const msg = e instanceof Error ? e.message : String(e);
+        log("stt error", participant.identity, msg);
+        void postDiag(roundTwoId, { identity: participant.identity, peakRms: 0, frames: 0, utterances, tip: "stt error" }, msg.slice(0, 500));
       }
     });
   };
@@ -217,12 +235,20 @@ async function consumeTrack(
             : utterances === 0 && peakRms === 0
               ? " (no audio samples — subscribe/track issue?)"
               : "";
+        const peak = Math.round(peakRms);
         log(
           "audio",
           roundTwoId.slice(0, 8),
           participant.identity,
-          `frames=${frames} peakRms=${Math.round(peakRms)} threshold=${SPEECH_RMS} utterances=${utterances}${tip}`,
+          `frames=${frames} peakRms=${peak} threshold=${SPEECH_RMS} utterances=${utterances}${tip}`,
         );
+        void postDiag(roundTwoId, {
+          identity: participant.identity,
+          peakRms: peak,
+          frames,
+          utterances,
+          tip: tip.trim() || undefined,
+        });
         lastLevelLog = Date.now();
         frames = 0;
         peakRms = 0;
