@@ -50,14 +50,24 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, expired: true, status: ended || "ABANDONED" }, { status: 409 });
     }
 
-    // First begin only: a recorded screen_share/started event is required.
+    // First begin only: photo + mic + screen_share preflight events required.
     // Resume is left alone (the interview already began). If the events table
     // cannot be read, do not block.
     if (decision.action === "start") {
-      const latest = await latestPreflightEvent(sessionId, "screen_share");
+      const [latestShare, latestPhoto, latestMic] = await Promise.all([
+        latestPreflightEvent(sessionId, "screen_share"),
+        latestPreflightEvent(sessionId, "photo_captured"),
+        latestPreflightEvent(sessionId, "mic_check"),
+      ]);
+      const eventsAvailable =
+        latestShare !== "unavailable" &&
+        latestPhoto !== "unavailable" &&
+        latestMic !== "unavailable";
       const gateShare = canBeginInterviewFromPreflight({
-        eventsAvailable: latest !== "unavailable",
-        latestScreenShare: latest === "unavailable" ? null : latest,
+        eventsAvailable,
+        latestScreenShare: latestShare === "unavailable" ? null : latestShare,
+        latestPhoto: latestPhoto === "unavailable" ? null : latestPhoto,
+        latestMic: latestMic === "unavailable" ? null : latestMic,
       });
       if (!gateShare.ok) {
         return NextResponse.json({ error: gateShare.error }, { status: 403 });
