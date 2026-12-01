@@ -1,5 +1,7 @@
 import { sanitizeCvMarkdown } from "@/lib/documents/cv-sanitize";
 import { interviewLanguageContentInstruction, involvesHindi, isMultiLanguage } from "@/lib/interview-language";
+import { findEarlyAnswerForQuestion } from "@/lib/question-conditions";
+import { findQuestionMessageIndex } from "@/lib/question-report";
 
 /**
  * Report language rule. Hindi / multi-language interviews: the report is in
@@ -83,7 +85,7 @@ export function buildSummaryPrompt(
   messages: { role: string; content: string }[],
   objective?: string | null,
   assessmentCriteria?: { name: string; description: string }[] | null,
-  questions?: { text: string; order: number; type?: string; excludeFromScore?: boolean }[] | null,
+  questions?: { text: string; order: number; type?: string; excludeFromScore?: boolean; skipIf?: unknown }[] | null,
   language?: string | null,
   whiteboardDrawings?: WhiteboardDrawingInput[] | null,
   codeSnippets?: CodeSnippetInput[] | null,
@@ -99,9 +101,20 @@ export function buildSummaryPrompt(
     : "";
 
   // ── Questions section ──────────────────────────────────────────
+  const userAnswers = messages
+    .filter((m) => String(m.role).toLowerCase() === "user")
+    .map((m) => m.content);
   const questionsSection =
     questions && questions.length > 0
-      ? `\n\nInterview Questions:\n${questions.map((q, i) => `${i + 1}. ${q.type ? `[${q.type}] ` : ""}${q.excludeFromScore ? "[PRESET / NOT SCORED] " : ""}${q.text}`).join("\n")}`
+      ? `\n\nInterview Questions:\n${questions
+          .map((q, i) => {
+            const asked = findQuestionMessageIndex(q.text, messages) >= 0;
+            const early = !asked
+              ? findEarlyAnswerForQuestion({ text: q.text, skipIf: q.skipIf }, userAnswers)
+              : null;
+            return `${i + 1}. ${q.type ? `[${q.type}] ` : ""}${q.excludeFromScore ? "[PRESET / NOT SCORED] " : ""}${q.text}${early ? ` [ANSWERED EARLIER BY CANDIDATE: "${early.snippet}"]` : ""}`;
+          })
+          .join("\n")}`
       : "";
 
   // ── Whiteboard drawings section (text context) ─────────────────
@@ -225,7 +238,7 @@ ${candidateContext!.workExperience ? `- Stated experience: ${candidateContext!.w
 Speaker rules for the transcript:
 - Lines starting with "Interviewer:" are the interviewer's questions and prompts. Never treat them as the participant's answers and never give credit for anything said in them.
 - Score and quote only lines starting with "Candidate:" (the participant).
-- A question with no Candidate: line after it, or only filler such as "hmm", is unanswered.
+- A question with no Candidate: line after it, or only filler such as "hmm", is unanswered — EXCEPT when the candidate already answered that question earlier in the transcript (or it is marked [ANSWERED EARLIER BY CANDIDATE: ...]), in which case evaluate that earlier Candidate: statement as their answer instead of marking it unanswered.
 
 Interview: "${interviewTitle}"${objectiveSection}${criteriaSection}${candidateSection}${questionsSection}${whiteboardSection}${codeSection}
 

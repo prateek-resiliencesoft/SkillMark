@@ -110,7 +110,7 @@ export function ReportHero({ data }: { data: ReportData }) {
               </div>
             )}
           </CardContent>
-          <div className="grid grid-cols-2 gap-3 px-6 pb-6 md:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 px-6 pb-6 sm:grid-cols-3 lg:grid-cols-5">
             <StatTile
               icon={<Clock className="h-4 w-4" />}
               label="Duration"
@@ -133,6 +133,23 @@ export function ReportHero({ data }: { data: ReportData }) {
               value={
                 <span className="text-base">
                   {data.createdAt ? new Date(data.createdAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "—"}
+                </span>
+              }
+            />
+            <StatTile
+              icon={<CalendarDays className="h-4 w-4" />}
+              label="Link expiry"
+              value={
+                <span className="text-base">
+                  {data.linkExpiresAt
+                    ? new Date(data.linkExpiresAt).toLocaleString(undefined, {
+                        day: "numeric",
+                        month: "short",
+                        year: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })
+                    : "—"}
                 </span>
               }
             />

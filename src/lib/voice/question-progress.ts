@@ -139,3 +139,79 @@ export function findReopenIndex(
 export function nextUnaskedAfter(index: number, total: number, completed: ReadonlySet<number>): number {
   return nextOpenQuestion(index + 1, total, completed);
 }
+
+/** True when the interviewer's spoken turn already asked a question aloud. */
+export function spokenTurnAskedQuestion(text: string | null | undefined): boolean {
+  const t = (text ?? "").trim();
+  if (!t) return false;
+  if (/[?？]/.test(t)) return true;
+  if (/\b(?:could|can|would)\s+you\s+(?:share|explain|elaborate|describe|tell|walk|talk|give|provide|confirm)\b/i.test(t)) return true;
+  if (/\b(?:what|how|where|when|why|which|who)\s+(?:is|are|was|were|do|did|does|will|would|could|can|have)\s+(?:you|your|they|the|this|that)\b/i.test(t)) return true;
+  return false;
+}
+
+/** True when an interrupted model turn had already finished speaking a complete question. */
+export function isCompleteSpokenQuestion(text: string | null | undefined): boolean {
+  const t = (text ?? "").trim();
+  return !!t && spokenTurnAskedQuestion(t) && /[?？][)"'”’]*$/.test(t);
+}
+
+export type PostMoveInstruction = {
+  needsFollowUp: boolean;
+  askedAlready: boolean;
+  instruction: string;
+};
+
+/**
+ * Tool-response instruction + follow-up decision right after `signal_question_change`
+ * moves to a new question. Prevents back-to-back spoken turns or repeated acknowledgements
+ * when the model already spoke out loud in the current turn before/with the tool call.
+ */
+export function buildPostMoveInstruction(params: {
+  alreadySpoken?: string | null;
+  questionNumber: number;
+  totalQuestions: number;
+  questionText: string;
+  relocInstruction?: string | null;
+  lockBlock?: string | null;
+  isHindi?: boolean;
+  verbatimInEnglish?: boolean;
+}): PostMoveInstruction {
+  const spoken = (params.alreadySpoken ?? "").replace(/\s+/g, " ").trim();
+  const lock = (params.lockBlock ?? "").trim();
+  const lockSuffix = lock ? ` ${lock}` : "";
+
+  if (spoken && spokenTurnAskedQuestion(spoken)) {
+    return {
+      needsFollowUp: false,
+      askedAlready: true,
+      instruction: `Moved to question ${params.questionNumber} of ${params.totalQuestions}: "${params.questionText}". You ALREADY spoke and asked a question out loud in this turn — do NOT speak again, do NOT acknowledge again, and do NOT repeat the question. Wait silently for the participant's answer.${lockSuffix}`,
+    };
+  }
+
+  if (spoken) {
+    const preview = spoken.length > 140 ? `${spoken.slice(0, 140)}…` : spoken;
+    const questionTarget = params.relocInstruction
+      ? `${params.relocInstruction}${lockSuffix}`
+      : `Moved to question ${params.questionNumber} of ${params.totalQuestions}: "${params.questionText}". Ask ONLY this question directly${params.isHindi ? " in Hinglish (never also in English)" : params.verbatimInEnglish ? " VERBATIM" : ""}, with zero repeated acknowledgement.${lockSuffix}`;
+    return {
+      needsFollowUp: true,
+      askedAlready: false,
+      instruction: `You ALREADY acknowledged the participant out loud ("${preview}") — do NOT repeat, paraphrase, or say "I understand" / "Got it" / "Thanks for sharing" again. Go straight to asking the next question once: ${questionTarget}`,
+    };
+  }
+
+  const baseTarget = params.relocInstruction
+    ? `${params.relocInstruction}${lockSuffix}`
+    : params.isHindi
+      ? `Moved to question ${params.questionNumber} of ${params.totalQuestions}: "${params.questionText}". Naturally transition and ask THIS question once, in Hinglish (never also in English) — nothing stacked on it. Do not repeat earlier questions.${lockSuffix}`
+      : params.verbatimInEnglish
+        ? `Moved to question ${params.questionNumber} of ${params.totalQuestions}: "${params.questionText}". Please ask this question VERBATIM once (nothing stacked on it). Do not repeat earlier questions.${lockSuffix}`
+        : `Moved to question ${params.questionNumber} of ${params.totalQuestions}: "${params.questionText}". Naturally transition and ask THIS question only: one question, nothing stacked on it. Do not repeat earlier questions.${lockSuffix}`;
+
+  return {
+    needsFollowUp: true,
+    askedAlready: false,
+    instruction: baseTarget,
+  };
+}

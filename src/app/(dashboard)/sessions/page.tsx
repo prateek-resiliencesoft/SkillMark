@@ -161,7 +161,7 @@ const COLUMNS: ColumnDef[] = [
   { key: "status", label: "Status", sortKey: "status", defaultVisible: true },
   { key: "round", label: "Round", sortKey: "round", defaultVisible: true },
   { key: "decision", label: "Decision", sortKey: "decision", defaultVisible: true },
-  { key: "link", label: "Link", sortKey: "link", defaultVisible: false },
+  { key: "link", label: "Link expiry", sortKey: "link", defaultVisible: true },
   { key: "followup", label: "Follow-up", sortKey: "followup", defaultVisible: false },
   { key: "score", label: "Score", sortKey: "score", defaultVisible: true },
   {
@@ -915,13 +915,12 @@ export default function CandidatesPage() {
         );
       case "link": {
         if (!c?.expiresAt) return <span className="text-muted-foreground">-</span>;
-        const exp = new Date(c.expiresAt);
-        const when = exp.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+        const when = formatDate(c.expiresAt);
         if (isRowLinkExpired(row)) {
           return (
             <div className="flex flex-col items-start gap-0.5">
               <ExpiredBadge />
-              <span className="text-[10px] text-muted-foreground">Expired {when}</span>
+              <span className="whitespace-nowrap text-[10px] text-muted-foreground">Expired {when}</span>
               <button
                 type="button"
                 onClick={(e) => {
@@ -937,8 +936,8 @@ export default function CandidatesPage() {
           );
         }
         return (
-          <span className="whitespace-nowrap text-muted-foreground">
-            {status === "COMPLETED" || status === "DISQUALIFIED" ? "-" : `Until ${when}`}
+          <span className="whitespace-nowrap text-muted-foreground" title={when}>
+            {when}
           </span>
         );
       }

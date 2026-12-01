@@ -142,6 +142,7 @@ export async function POST(req: Request) {
     if (questionAdvanced) {
       const questions = (interview.questions ?? []) as {
         id: string;
+        text?: string | null;
         skipIf?: unknown;
       }[];
       const priorUser = messages.filter((m) => m.role === "user").map((m) => m.content);

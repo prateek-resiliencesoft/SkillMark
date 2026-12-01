@@ -3,6 +3,7 @@ import { countStrikes, MAX_STRIKES } from "@/lib/head-movement";
 import { getSessionOverallScore, getSessionScoreBreakdown } from "@/lib/session-score";
 import { interviewLanguageLabel } from "@/lib/interview-language";
 import { findQuestionMessageIndex, mergeQuestionEvaluations, type PlannedQuestion } from "@/lib/question-report";
+import { findEarlyAnswerForQuestion, normalizeMatchText } from "@/lib/question-conditions";
 import { stripInternalCueText } from "@/lib/transcript/sanitize";
 
 export type Recommendation = "hire" | "maybe" | "no";
@@ -33,6 +34,8 @@ export interface ReportData {
   avatarUrl: string | null;
   status: string | null;
   createdAt: string | null;
+  /** Candidate invite link expiry (ISO), when the session is invite-based. */
+  linkExpiresAt: string | null;
   objective: string | null;
   /** e.g. "Hindi" or "Multi-language (Hindi + English), Hindi chosen"; null when unknown. */
   language: string | null;
@@ -111,17 +114,24 @@ function uniq(list: string[], max: number): string[] {
   return out;
 }
 
-/** Find the candidate's reply to a question in the transcript (best effort). */
+/** Find the candidate's reply to a question in the transcript (or earlier matching turn if skipped). */
 export function findAnswerExcerpt(
   question: string,
   messages: { role: string; content: string }[],
   maxLen = 320,
+  skipIf?: unknown,
 ): string | null {
   const qIdx = findQuestionMessageIndex(question, messages);
-  if (qIdx < 0) return null;
-  const parts: string[] = [];
-  for (let i = qIdx + 1; i < messages.length && messages[i].role === "USER"; i++) parts.push(messages[i].content);
-  const text = parts.join(" ").replace(/\s+/g, " ").trim();
+  if (qIdx >= 0) {
+    const parts: string[] = [];
+    for (let i = qIdx + 1; i < messages.length && messages[i].role.toUpperCase() === "USER"; i++) parts.push(messages[i].content);
+    const text = parts.join(" ").replace(/\s+/g, " ").trim();
+    if (text) return text.length > maxLen ? `${text.slice(0, maxLen).trimEnd()}…` : text;
+  }
+  const userMessages = messages.filter((m) => m.role.toUpperCase() === "USER").map((m) => m.content);
+  const early = findEarlyAnswerForQuestion({ text: question, skipIf }, userMessages);
+  if (!early) return null;
+  const text = early.snippet.replace(/\s+/g, " ").trim();
   if (!text) return null;
   return text.length > maxLen ? `${text.slice(0, maxLen).trimEnd()}…` : text;
 }
@@ -172,19 +182,24 @@ export function buildReportData(d: any): ReportData {
     excludedTexts: (d?.excludedQuestionTexts ?? []) as string[],
     messages,
   }) as any[];
+  const plannedQuestions = (d?.interviewQuestions ?? null) as PlannedQuestion[] | null;
   const questions: ReportQuestion[] = qes.map((q, i) => {
     const excluded = q?.excludeFromScore === true;
     const rawScore = q?.score == null ? NaN : Number(q.score);
     const score = excluded || !Number.isFinite(rawScore) ? null : rawScore;
+    const qText = String(q?.question ?? "");
+    const plannedHit = plannedQuestions?.find(
+      (pq) => normalizeMatchText(pq.text) === normalizeMatchText(qText),
+    );
     return {
       index: i + 1,
-      question: String(q?.question ?? ""),
+      question: qText,
       score,
       excludeFromScore: excluded || score === null,
       evaluation: String(q?.evaluation ?? ""),
       highlights: (q?.highlights ?? []).map(String),
       improvements: (q?.improvements ?? []).map(String),
-      answerExcerpt: findAnswerExcerpt(String(q?.question ?? ""), messages),
+      answerExcerpt: findAnswerExcerpt(qText, messages, 320, plannedHit?.skipIf),
     };
   });
 
@@ -224,6 +239,7 @@ export function buildReportData(d: any): ReportData {
     avatarUrl: screenshots.find((s) => s?.type === "camera" && isSignedFileUrl(s.url))?.url ?? null,
     status: d?.status ?? null,
     createdAt: d?.createdAt ?? null,
+    linkExpiresAt: d?.linkExpiresAt ?? null,
     objective: d?.interviewObjective ?? null,
     language: d?.interviewLanguage ? interviewLanguageLabel(d.interviewLanguage, d?.language) : null,
     durationMinutes: d?.totalDurationSeconds != null ? Math.max(1, Math.round(d.totalDurationSeconds / 60)) : null,

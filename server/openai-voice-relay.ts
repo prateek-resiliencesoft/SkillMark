@@ -33,10 +33,14 @@ import {
   DEFAULT_TTS_BARGE_IN_MIN_AUDIO_MS,
   shouldAllowTtsBargeIn,
 } from "./openai-voice-relay-helpers";
-import { nextAskableQuestionIndex } from "../src/lib/question-conditions";
-import { candidateAskedToGoBack, findReopenIndex, nextOpenQuestion } from "../src/lib/voice/question-progress";
+import { findEarlyAnswerForQuestion, nextAskableQuestionIndex } from "../src/lib/question-conditions";
+import { buildPostMoveInstruction, candidateAskedToGoBack, findReopenIndex, nextOpenQuestion } from "../src/lib/voice/question-progress";
 import {
+  candidateFactsCue,
+  candidateFactsPromptBlock,
   emptyLedger,
+  extractCandidateFacts,
+  findDirectEarlyTopicAnswer,
   isLocked,
   earlyAnsweredQuestions,
   isMetaReply,
@@ -50,6 +54,8 @@ import {
   noReaskBehaviorRules,
   reaskCorrectionCue,
   recordAnswer,
+  relocationGuidanceForQuestion,
+  relocationTransitionInstruction,
   reopenQuestion,
   reopenQuestionCue,
   type AnsweredLedger,
@@ -301,6 +307,7 @@ function buildSystemPrompt(
   ctx: InterviewContext,
   startIdx: number,
   ledger: AnsweredLedger = emptyLedger(),
+  factsBlock = "",
 ): string {
   const isZh = isChineseInterview(ctx);
   // Hindi interviews translate the (English) question list: "VERBATIM" made the
@@ -353,11 +360,11 @@ ${ctx.objective ? `- 目标: ${ctx.objective}` : ""}
 
 ## 问题列表
 ${questionList}
-${lockedBlock ? `\n${lockedBlock}` : ""}
+${lockedBlock ? `\n${lockedBlock}` : ""}${factsBlock ? `\n${factsBlock}` : ""}
 ## 你的行为准则
 1. 从第${currentQ}个问题开始。先用温暖友好的方式自我介绍（提到你的名字、面试主题和问题数量）。然后说一句过渡语，比如"我们开始吧，这是第一个问题。"之后再提出问题。问候、过渡语和问题必须是三个独立的句子，不要合并。
-2. 提问脚本问题时，必须逐字朗读题目原文——不要改写、软化或替换列表中的问题文本。
-3. 如果某题有 SKIP IF 标注，且受访者早前（例如自我介绍）已覆盖这些话题，则跳过：调用 signal_question_change 进入下一题，不要提问。
+2. 提问脚本问题时，必须逐字朗读题目原文——不要改写、软化或替换列表中的问题文本（例外：如果受访者前面已经说过自己住在某个城市，而题目问是否愿意搬迁/调动到同一个城市，不要逐字照读问他们愿不愿意搬迁，改为确认："我注意到你之前提到过你住在[城市]，既然你已经在当地了，搬迁应该不是问题——对吗？"）。
+3. 如果某题有 SKIP IF 标注，或者受访者早前（例如自我介绍）已经明确回答过该问题涉及的信息（如现居城市、当前/期望薪资、到岗时间等，即使没有 SKIP IF 标注的手动题目也是如此），则跳过该题：调用 signal_question_change 进入下一题，不要重复提问。
 4. 对每个问题，根据受访者的回答进行${maxFollowUps}次以内的追问。语气要像友好、耐心的真人面试官，而不是冷冰冰地连珠发问。
 5. 当一个问题讨论充分后，调用 signal_question_change 函数来进入下一个问题。"讨论充分"是指受访者给出了详细、具体的回答——不是模糊的表述如"我遇到过很多挑战"。如果回答模糊，应追问以获取更多细节。
 6. 切换后，自然地过渡到新问题。通常先用一句简短的认可或感谢来承接上一段回答，再逐字提出下一题。
@@ -409,11 +416,11 @@ ${ctx.objective ? `- Objective: ${ctx.objective}` : ""}
 
 ## Questions
 ${questionList}
-${lockedBlock ? `\n${lockedBlock}` : ""}
+${lockedBlock ? `\n${lockedBlock}` : ""}${factsBlock ? `\n${factsBlock}` : ""}
 ## Your Behavior
 1. Start at question ${currentQ}. First, give a warm greeting — introduce yourself by name, mention the topic "${ctx.title}" and that there are ${sorted.length} questions. Then say a transition phrase like "Let's get started. Here is the first question." ONLY AFTER that, ask the question. The greeting, the transition phrase, and the question MUST be three separate sentences — NEVER combine them into one.
-2. When asking a scripted question, ${askRule}.
-3. If a question has a SKIP IF note and the participant already covered those topics earlier (e.g. in their introduction), skip it: call signal_question_change to the next index without asking it.
+2. When asking a scripted question, ${askRule} — EXCEPT when the participant already told you where they live and the question asks about relocating to that same city: NEVER ask if they are willing to relocate there as if they live elsewhere; instead acknowledge their city and confirm briefly (e.g., "I see you mentioned earlier that you live in <City>, so relocation won't be an issue since you're already here — is that correct?").
+3. If a question has a SKIP IF note — OR if it asks for a factual detail the participant already clearly answered earlier (such as where they live / current city, current CTC, expected CTC, or notice period, even on manual questions without SKIP IF) — skip it: call signal_question_change to the next unanswered index without asking it.
 4. For each question, follow up based on the participant's answers (up to ${maxFollowUps} follow-ups). Sound like a warm, patient human interviewer, not a rapid-fire questionnaire.
 5. When a question is sufficiently discussed, call the signal_question_change function to move forward. "Sufficiently discussed" means the participant has given a detailed, specific answer — NOT a vague statement like "I had many challenges" or "that's a good question." If their answer is vague, ask them to elaborate before moving on.
 6. After transitioning, naturally introduce the next question. Usually start with a short acknowledgement or appreciation of the participant's last answer before asking the next question. Ask the next scripted question (see rule 2).
@@ -829,7 +836,14 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
   let pendingAsrUpdate: ReturnType<typeof setTimeout> | null = null;
 
   // Track pending function calls that need responses
-  let pendingFunctionCalls: Array<{ callId: string; name: string; args: string; accepted?: boolean }> = [];
+  let pendingFunctionCalls: Array<{
+    callId: string;
+    name: string;
+    args: string;
+    accepted?: boolean;
+    endedInterview?: boolean;
+    movedTo?: { number: number; total: number; text: string; reloc: string | null; lock: string };
+  }> = [];
 
   function flushUserInput() {
     if (pendingInputFlush) { clearTimeout(pendingInputFlush); pendingInputFlush = null; }
@@ -871,6 +885,14 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
 
   const conversationHistory: Array<{ role: "user" | "assistant"; text: string }> = [];
   const MAX_HISTORY_ENTRIES = 30;
+  /** All non-meta candidate answers across the entire session (never truncated out). */
+  const priorCandidateAnswers: string[] = [];
+  let lastFactsBlock = "";
+
+  function currentFactsBlock(): string {
+    const assistantLines = conversationHistory.filter((h) => h.role === "assistant").map((h) => h.text);
+    return candidateFactsPromptBlock(extractCandidateFacts(priorCandidateAnswers, assistantLines), isZh);
+  }
 
   function lockAnswer(index: number, answerText: string | null | undefined, refresh = true) {
     answeredLedger = recordAnswer(answeredLedger, index, sortedQuestions[index]?.text ?? "", answerText);
@@ -898,7 +920,11 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
       const qText = sortedQuestions[currentQuestionIndex]?.text ?? "";
       // Only real speech that follows the question counts. Meta replies ("wait",
       // "I haven't answered") and words spoken before it was asked never do.
-      if (!isMetaReply(text)) lockEarlyAnswers(text);
+      if (!isMetaReply(text)) {
+        priorCandidateAnswers.push(text.trim());
+        if (priorCandidateAnswers.length > 200) priorCandidateAnswers.shift();
+        lockEarlyAnswers(text);
+      }
       if (questionPosed && !isMetaReply(text)) {
         answerAccum = `${answerAccum} ${text.trim()}`.trim();
         userCommittedWordsThisQuestion += text.trim().split(/\s+/).length;
@@ -1083,13 +1109,42 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
     const later = earlyAnsweredQuestions(t, sortedQuestions, currentQuestionIndex, (i) => completed.has(i) || isLocked(answeredLedger, i));
     for (const i of later) {
       completed.add(i);
-      lockAnswer(i, t, false);
+      const snippet = findDirectEarlyTopicAnswer(sortedQuestions[i]?.text, [t])?.snippet ?? t;
+      lockAnswer(i, snippet, false);
       log.info(`Q${i + 1} already answered early — locked, will not be asked`);
     }
     if (later.length) {
       const cue = ledgerRefreshCue(answeredLedger, isZh);
       if (cue) injectSystemCue(cue);
     }
+    const assistantLines = conversationHistory.filter((h) => h.role === "assistant").map((h) => h.text);
+    const facts = extractCandidateFacts(priorCandidateAnswers, assistantLines);
+    const block = candidateFactsPromptBlock(facts, isZh);
+    if (block && block !== lastFactsBlock) {
+      lastFactsBlock = block;
+      const cue = candidateFactsCue(facts, isZh);
+      if (cue) injectSystemCue(cue);
+    }
+  }
+
+  function transitionInstructionFor(idx: number): string | null {
+    const q = sortedQuestions[idx];
+    if (!q) return null;
+    const assistantLines = conversationHistory.filter((h) => h.role === "assistant").map((h) => h.text);
+    const guidance = relocationGuidanceForQuestion(
+      q,
+      priorCandidateAnswers,
+      { title: ctx.title, objective: ctx.objective },
+      assistantLines,
+    );
+    if (!guidance) return null;
+    return relocationTransitionInstruction(
+      guidance,
+      idx + 1,
+      sortedQuestions.length,
+      q.text,
+      { isZh, isHindi: resolveInterviewLanguage(ctx.language) === "hi" },
+    );
   }
 
   /** "You skipped / I haven't answered": go back to that question (only it), then carry on in order. */
@@ -1713,10 +1768,21 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
                 if (base !== newIdx) log.info(`Clamped question change Q${newIdx + 1} → next unasked Q${Math.min(base, sortedQuestions.length) + 1}`);
                 newIdx = base;
                 if (newIdx < sortedQuestions.length) {
-                  const priorUser = conversationHistory
-                    .filter((h) => h.role === "user" && !isMetaReply(h.text))
-                    .map((h) => h.text);
+                  const priorUser = priorCandidateAnswers.length
+                    ? priorCandidateAnswers
+                    : conversationHistory
+                        .filter((h) => h.role === "user" && !h.text.startsWith("[") && !isMetaReply(h.text))
+                        .map((h) => h.text);
                   const resolved = nextOpenQuestion(nextAskableQuestionIndex(sortedQuestions, newIdx, priorUser), sortedQuestions.length, completed);
+                  for (let k = newIdx; k < resolved && k < sortedQuestions.length; k++) {
+                    if (!completed.has(k)) {
+                      completed.add(k);
+                      const early = findEarlyAnswerForQuestion(sortedQuestions[k], priorUser);
+                      if (early && !isLocked(answeredLedger, k)) {
+                        lockAnswer(k, early.snippet, false);
+                      }
+                    }
+                  }
                   if (resolved !== newIdx) {
                     log.info(`Skipped covered Qs → Q${resolved + 1} (was Q${newIdx + 1})`);
                     newIdx = resolved;
@@ -1795,11 +1861,14 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
               clearPendingTransition();
 
               let result: string;
+              const lock = ledgerPromptBlock(answeredLedger, isZh).trim();
+              const reloc = newIdx < sortedQuestions.length ? transitionInstructionFor(newIdx) : null;
               if (newIdx >= sortedQuestions.length) {
                 result = "Interview is now complete. Please give a brief farewell.";
               } else {
-                const lock = ledgerPromptBlock(answeredLedger, isZh).trim();
-                result = `Moved to question ${newIdx + 1}: "${sortedQuestions[newIdx]?.text}". Please naturally transition and ask this question ${resolveInterviewLanguage(ctx.language) === "hi" ? "once, in Hinglish (never also in English)" : "VERBATIM"}. Do not repeat earlier questions.${lock ? ` ${lock}` : ""}`;
+                result = reloc
+                  ? `${reloc} Do not repeat earlier questions.${lock ? ` ${lock}` : ""}`
+                  : `Moved to question ${newIdx + 1}: "${sortedQuestions[newIdx]?.text}". Please naturally transition and ask this question ${resolveInterviewLanguage(ctx.language) === "hi" ? "once, in Hinglish (never also in English)" : "VERBATIM"}. Do not repeat earlier questions.${lock ? ` ${lock}` : ""}`;
               }
 
               if (newIdx >= sortedQuestions.length) {
@@ -1838,12 +1907,22 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
                 log.info(`${arrow} Q${currentQuestionIndex + 1}/${sortedQuestions.length}`);
               }
 
-              // Store for batch response after response.done
+              // Store for batch response after response.done (which inspects what was already spoken aloud)
               pendingFunctionCalls.push({
                 callId: msg.call_id,
                 name: msg.name,
                 args: result,
                 accepted: true,
+                endedInterview: newIdx >= sortedQuestions.length,
+                movedTo: newIdx < sortedQuestions.length
+                  ? {
+                      number: currentQuestionIndex + 1,
+                      total: sortedQuestions.length,
+                      text: sortedQuestions[currentQuestionIndex]?.text ?? "",
+                      reloc,
+                      lock,
+                    }
+                  : undefined,
               });
             }
             break;
@@ -1876,6 +1955,7 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
 
             const hadTts = !!(outputTranscriptBuffer || modelIsSpeaking);
             const capturedModelText = outputTranscriptBuffer;
+            const spokenOutLoud = hadTts && responseTtsBytes > 0 ? capturedModelText.trim() : "";
             const completedFarewellTurn = pendingInterviewComplete && hadTts && responseTtsBytes > 0;
             outputTranscriptBuffer = "";
             modelIsSpeaking = false;
@@ -1903,12 +1983,11 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
                 questionPosed = true;
                 pushHistory("assistant", capturedModelText);
                 if (Date.now() >= reaskCorrectedUntil && looksLikeReask(capturedModelText, answeredLedger, currentQuestionIndex)) {
-                  log.warn(`Verbal re-ask of locked topic on Q${currentQuestionIndex + 1} — correcting`);
-                  send({ type: "interrupt" });
+                  // Turn already played out loud: steer silently so we never speak twice back-to-back.
+                  log.warn(`Verbal re-ask of locked topic on Q${currentQuestionIndex + 1} — correcting silently (no second turn)`);
                   reaskCorrectedUntil = Date.now() + 8_000;
                   const q = sortedQuestions[currentQuestionIndex];
                   injectSystemCue(reaskCorrectionCue(answeredLedger, currentQuestionIndex, q?.text ?? "", isZh));
-                  requestAssistantResponse("reask correction");
                 }
               }
               send({ type: "tts_ended" });
@@ -1939,27 +2018,54 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
               emptyResponseRetries = 0;
             }
 
-            // Send function call results and trigger follow-up response
+            // Send function call results and trigger follow-up ONLY when the model
+            // hasn't already asked the question out loud in this same response.
             if (pendingFunctionCalls.length > 0) {
               if (queuedResponse) {
                 queuedAssistantResponse = queuedResponse;
               }
               const calls = [...pendingFunctionCalls];
               pendingFunctionCalls = [];
+              let allowFollowUp = false;
               for (const fc of calls) {
+                let output = fc.args;
+                if (fc.accepted && fc.movedTo) {
+                  const postMove = buildPostMoveInstruction({
+                    alreadySpoken: spokenOutLoud,
+                    questionNumber: fc.movedTo.number,
+                    totalQuestions: fc.movedTo.total,
+                    questionText: fc.movedTo.text,
+                    relocInstruction: fc.movedTo.reloc,
+                    lockBlock: fc.movedTo.lock,
+                    isHindi: resolveInterviewLanguage(ctx.language) === "hi",
+                    verbatimInEnglish: resolveInterviewLanguage(ctx.language) !== "hi",
+                  });
+                  output = postMove.instruction;
+                  if (postMove.needsFollowUp) allowFollowUp = true;
+                  else questionPosed = true;
+                } else if (fc.accepted && fc.endedInterview) {
+                  if (spokenOutLoud && looksLikeFarewell(spokenOutLoud, isZh)) {
+                    output = "Interview is now complete. You already gave your farewell out loud — do NOT speak again.";
+                  } else {
+                    if (spokenOutLoud) {
+                      output = "You already acknowledged the participant out loud — do NOT repeat it. Give only a brief farewell now.";
+                    }
+                    allowFollowUp = true;
+                  }
+                } else if (fc.accepted) {
+                  allowFollowUp = true;
+                }
                 ws.send(JSON.stringify({
                   type: "conversation.item.create",
                   item: {
                     type: "function_call_output",
                     call_id: fc.callId,
-                    output: fc.args,
+                    output,
                   },
                 }));
               }
-              // A rejected / no-op call must not make the interviewer speak again with no
-              // candidate answer in between; only an accepted move asks the next question.
-              if (calls.some((c) => c.accepted)) requestAssistantResponse("function call follow-up");
-              else log.info("Question change not accepted — no follow-up response (waiting for the participant)");
+              if (allowFollowUp) requestAssistantResponse("function call follow-up");
+              else log.info("Question change suppressed / already asked aloud — waiting silently for participant");
             } else if (queuedResponse) {
               requestAssistantResponse(`queued after ${queuedResponse.reason}`, queuedResponse.response);
             }
@@ -2048,7 +2154,7 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
     });
 
     const systemPrompt =
-      buildSystemPrompt(ctx, currentQuestionIndex, answeredLedger) +
+      buildSystemPrompt(ctx, currentQuestionIndex, answeredLedger, currentFactsBlock()) +
       buildIntegrityProbingSection(ctx.integrityProbing, isChineseInterview(ctx));
 
     ws.send(JSON.stringify({
@@ -2286,11 +2392,32 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
         }
         return;
       }
-      const dir = targetIdx > currentQuestionIndex ? "→" : "←";
+      let resolved = targetIdx;
       if (targetIdx > currentQuestionIndex) {
         completed.add(currentQuestionIndex);
+        const priorUser = priorCandidateAnswers.length
+          ? priorCandidateAnswers
+          : conversationHistory
+              .filter((h) => h.role === "user" && !h.text.startsWith("[") && !isMetaReply(h.text))
+              .map((h) => h.text);
+        resolved = nextOpenQuestion(nextAskableQuestionIndex(sortedQuestions, targetIdx, priorUser), sortedQuestions.length, completed);
+        if (resolved >= sortedQuestions.length) {
+          isTransitioning = false;
+          if (!interviewDone) {
+            interviewDone = true;
+            pendingInterviewComplete = true;
+            log.info("Interview ending (covered remaining Qs) — waiting for farewell");
+            interviewCompleteTimer = setTimeout(() => {
+              if (pendingInterviewComplete) {
+                markInterviewComplete("timeout fallback");
+              }
+            }, 15_000);
+          }
+          return;
+        }
       }
-      currentQuestionIndex = targetIdx;
+      const dir = resolved > currentQuestionIndex ? "→" : "←";
+      currentQuestionIndex = resolved;
       questionEnteredAt = Date.now();
       userCommittedWordsThisQuestion = 0;
       userAnsweredThisQuestion = false;
@@ -2307,9 +2434,12 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
       log.info(`${dir} Q${currentQuestionIndex + 1}/${sortedQuestions.length}`);
 
       const lock = ledgerPromptBlock(answeredLedger, isZh).trim();
-      const prompt = reason === "user_request"
-        ? `[SYSTEM] The participant explicitly asked to go ${directionLabel.toLowerCase()}. We are now on question ${currentQuestionIndex + 1}: "${sortedQuestions[currentQuestionIndex]?.text}". Briefly acknowledge the transition and introduce this question now. Do not re-ask LOCKED answers.${lock ? `\n${lock}` : ""}`
-        : `[SYSTEM] The participant clicked "${directionLabel}". We are now on question ${currentQuestionIndex + 1}: "${sortedQuestions[currentQuestionIndex]?.text}". Briefly introduce this question now. Do not re-ask LOCKED answers.${lock ? `\n${lock}` : ""}`;
+      const reloc = transitionInstructionFor(currentQuestionIndex);
+      const prompt = reloc
+        ? `[SYSTEM] ${reloc} Do not re-ask LOCKED answers.${lock ? `\n${lock}` : ""}`
+        : reason === "user_request"
+          ? `[SYSTEM] The participant explicitly asked to go ${directionLabel.toLowerCase()}. We are now on question ${currentQuestionIndex + 1}: "${sortedQuestions[currentQuestionIndex]?.text}". Briefly acknowledge the transition and introduce this question now. Do not re-ask LOCKED answers.${lock ? `\n${lock}` : ""}`
+          : `[SYSTEM] The participant clicked "${directionLabel}". We are now on question ${currentQuestionIndex + 1}: "${sortedQuestions[currentQuestionIndex]?.text}". Briefly introduce this question now. Do not re-ask LOCKED answers.${lock ? `\n${lock}` : ""}`;
       sendQuestionPrompt(prompt);
     }, 500);
   }

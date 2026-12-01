@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ensureIntroQuestion, orderGeneralFirst } from "@/lib/question-order";
+import { findDirectEarlyTopicAnswer } from "@/lib/voice/answered-ledger";
 
 /**
  * Conditional skip rules for interview / bank questions.
@@ -62,14 +63,58 @@ export function shouldSkipQuestion(
   });
 }
 
-/** Next index >= from that is not skipped (or length if none). */
+/**
+ * Find an earlier candidate answer snippet that directly covers `question`
+ * (via explicit `skipIf` keyword match OR built-in screening/location topics
+ * such as current city, current/expected CTC, notice period, explicit relocation).
+ */
+export function findEarlyAnswerForQuestion(
+  question: { text?: string | null; skipIf?: unknown } | null | undefined,
+  priorUserAnswers: ReadonlyArray<string | null | undefined>,
+): { source: "topic" | "skipIf"; snippet: string } | null {
+  const answers = priorUserAnswers.filter((x): x is string => typeof x === "string" && !!x.trim());
+  if (!answers.length || !question) return null;
+
+  const topicHit = findDirectEarlyTopicAnswer(question.text, answers);
+  if (topicHit) return { source: "topic", snippet: topicHit.snippet };
+
+  const rule = parseSkipIf(question.skipIf);
+  if (rule?.answerContainsAny?.length) {
+    for (let i = answers.length - 1; i >= 0; i--) {
+      const sentences = answers[i].split(/(?<=[.!?।])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+      for (const s of sentences) {
+        const ns = normalizeMatchText(s);
+        if (rule.answerContainsAny.some((kw) => {
+          const needle = normalizeMatchText(kw);
+          return needle.length > 0 && ns.includes(needle);
+        })) {
+          return { source: "skipIf", snippet: s.length > 200 ? `${s.slice(0, 200)}…` : s };
+        }
+      }
+      const na = normalizeMatchText(answers[i]);
+      if (rule.answerContainsAny.some((kw) => {
+        const needle = normalizeMatchText(kw);
+        return needle.length > 0 && na.includes(needle);
+      })) {
+        return { source: "skipIf", snippet: answers[i].length > 200 ? `${answers[i].slice(0, 200)}…` : answers[i] };
+      }
+    }
+  }
+  return null;
+}
+
+/** Next index >= from that is not skipped / already directly answered (or length if none). */
 export function nextAskableQuestionIndex(
-  questions: { skipIf?: unknown }[],
+  questions: { text?: string | null; skipIf?: unknown }[],
   fromIndex: number,
   priorUserAnswers: string[],
 ): number {
   let i = Math.max(0, fromIndex);
-  while (i < questions.length && shouldSkipQuestion(questions[i]?.skipIf, priorUserAnswers)) {
+  while (
+    i < questions.length &&
+    (shouldSkipQuestion(questions[i]?.skipIf, priorUserAnswers) ||
+      findDirectEarlyTopicAnswer(questions[i]?.text, priorUserAnswers) !== null)
+  ) {
     i += 1;
   }
   return i;

@@ -67,7 +67,7 @@ import { useToast } from "@/hooks/use-toast";
 import { summarizeDelivery } from "@/lib/messaging/delivery-toast";
 import { exportToXlsx } from "@/lib/export-xlsx";
 import { isLinkExpired, needsFreshInviteLink } from "@/lib/session-link";
-import { ExtendExpiryDialog } from "@/components/candidates/extend-expiry-dialog";
+import { ExpiredBadge, ExtendExpiryDialog } from "@/components/candidates/extend-expiry-dialog";
 import { LeftFollowupAction } from "@/components/candidates/left-followup-action";
 import { ScoreWithBreakdown } from "@/components/session/score-with-breakdown";
 import { trpc } from "@/lib/trpc/client";
@@ -152,6 +152,7 @@ const COLUMNS: ColumnDef[] = [
   { key: "status", label: "Status", sortKey: "status", defaultVisible: true },
   { key: "round2", label: "Round", sortKey: "round2", defaultVisible: true },
   { key: "decision", label: "Decision", sortKey: "decision", defaultVisible: true },
+  { key: "link", label: "Link expiry", sortKey: "link", defaultVisible: true },
   { key: "phone", label: "Phone", sortKey: "phone", defaultVisible: false },
   { key: "gender", label: "Gender", sortKey: "gender", defaultVisible: false },
   {
@@ -712,6 +713,15 @@ export function CandidateManager({
             record[col.label] = [r2?.label, rep?.label].filter(Boolean).join(" · ");
             break;
           }
+          case "link": {
+            const exp = row.type === "candidate" ? row.expiresAt : null;
+            record[col.label] = exp
+              ? (isLinkExpired({ session: row.session, expiresAt: exp })
+                  ? `Expired ${formatDate(exp)}`
+                  : formatDate(exp))
+              : "";
+            break;
+          }
         }
       }
       return record;
@@ -1223,6 +1233,38 @@ export function CandidateManager({
                           round2Href={row.type === "candidate" && row.round2?.id ? `/round-two/${row.round2.id}` : null}
                         />
                       ),
+                      link: (() => {
+                        if (row.type !== "candidate" || !row.expiresAt) {
+                          return <span className="text-muted-foreground">-</span>;
+                        }
+                        const when = formatDate(row.expiresAt);
+                        if (isLinkExpired({ session: row.session, expiresAt: row.expiresAt })) {
+                          return (
+                            <div className="flex flex-col items-start gap-0.5">
+                              <ExpiredBadge />
+                              <span className="whitespace-nowrap text-[10px] text-muted-foreground">
+                                Expired {when}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExtendFor({ id: row.id, name: row.name, expiresAt: row.expiresAt });
+                                }}
+                                className="inline-flex items-center gap-1 text-[10px] font-medium text-primary hover:underline"
+                              >
+                                <CalendarClock className="h-3 w-3" />
+                                Extend expiry
+                              </button>
+                            </div>
+                          );
+                        }
+                        return (
+                          <span className="whitespace-nowrap text-muted-foreground" title={when}>
+                            {when}
+                          </span>
+                        );
+                      })(),
                     };
 
                     return (
