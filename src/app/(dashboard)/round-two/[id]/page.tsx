@@ -153,7 +153,12 @@ export default function RoundTwoDetailPage() {
               End interview
             </Button>
           )}
-          <RescheduleRoundTwoButton roundId={round.id} status={round.status} canManage={canManage} />
+          <RescheduleRoundTwoButton
+            roundId={round.id}
+            status={round.status}
+            canManage={canManage}
+            variant={round.status === "ended" || round.status === "cancelled" || round.status === "no_show" ? "default" : "outline"}
+          />
           {canManage && open && round.status !== "live" && (
             <Button variant="outline" onClick={() => setConfirm("cancel")}>
               Cancel
@@ -425,7 +430,7 @@ export default function RoundTwoDetailPage() {
             <AlertDialogTitle>{confirm === "end" ? "End the interview for everyone?" : "Cancel this round 2?"}</AlertDialogTitle>
             <AlertDialogDescription>
               {confirm === "end"
-                ? "Everyone is disconnected and the report starts generating in the background."
+                ? "Everyone is disconnected and the report starts generating in the background. After this, use Reschedule Round 2 for a fresh attempt with new room links."
                 : "The candidate and panel links stop working."}
             </AlertDialogDescription>
           </AlertDialogHeader>

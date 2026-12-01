@@ -208,7 +208,8 @@ function buildGraph() {
     .addConditionalEdges(
       "load",
       (s: S) => {
-        if (!s.segments.length && s.trigger === "turn") return END;
+        // No live lines yet: skip LLM (avoids timeout noise). Ask with a question may still use round-1 context.
+        if (!s.segments.length && (s.trigger === "turn" || s.trigger === "manual")) return END;
         // One LLM hop: suggest already sees interviewer + candidate transcript and round 1 context.
         return "suggest";
       },

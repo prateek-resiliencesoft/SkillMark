@@ -44,6 +44,7 @@ import {
 } from "../round-two/boards";
 import { buildRound1Context } from "../round-two/context";
 import type { ReasoningStep } from "@/lib/ai/graph/types";
+import { liveTranscriptEmptyHint } from "../round-two/agent-seen";
 import { runCopilot } from "../round-two/copilot";
 import { liveScoringEnabled, runLiveScoring } from "../round-two/live-score";
 import { scheduleLine, sendRoundTwoEmail, type MailOutcome } from "../round-two/email";
@@ -687,11 +688,9 @@ export const roundTwoRouter = router({
       liveSummary: r.liveSummary,
       coveredQuestionIds: r.coveredQuestionIds ?? [],
       transcript,
-      /** Temporary debug for empty live transcript (agent / STT). */
+      /** Why live transcript is empty (agent down / STT / waiting for speech). */
       transcriptEmptyHint:
-        r.status === "live" && transcript.length === 0
-          ? "No lines yet. Live text needs the round2-agent service + STT keys (Settings → AI → Round 2 transcript). Check app logs: api/round-two/agent/rooms and api/round-two/agent/transcript; agent logs: poll / joined / audio / segment saved."
-          : null,
+        r.status === "live" && transcript.length === 0 ? await liveTranscriptEmptyHint(r.organizationId) : null,
       copilot,
       flags: copilot.flatMap((c) => c.flags ?? []),
       liveScores: latestScores ? { ...(latestScores.payload as LiveScoring), at: latestScores.createdAt as string } : null,

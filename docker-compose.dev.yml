@@ -147,13 +147,14 @@ services:
     <<: *log
 
   # Hidden transcriber for live round-2 rooms. Needs ROUND2_AGENT_SECRET (16+ chars)
-  # and ROUND2_STT_API_KEY or OPENAI_API_KEY in .env.dev.
+  # and org Settings → AI → Round 2 transcript keys (or ROUND2_STT_* / OPENAI / GROQ / GEMINI).
   round2-agent:
     image: skillmark-voice:dev
     profiles: ["video"]
-    restart: "no"
-    mem_limit: 192m
-    memswap_limit: 192m
+    # Crash-loop recover during a live call; waker `stop` still stops it when idle.
+    restart: unless-stopped
+    mem_limit: 256m
+    memswap_limit: 256m
     cpus: "0.40"
     oom_score_adj: 800
     depends_on:

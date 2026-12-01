@@ -319,6 +319,9 @@ class RoomWorker {
       const sid = publication.sid;
       if (sid) this.tracks.get(sid)?.abort();
     });
+    this.room.on(RoomEvent.ParticipantConnected, () => {
+      this.attachExisting();
+    });
     this.room.on(RoomEvent.Disconnected, () => {
       log("disconnected", this.live.room);
       workers.delete(this.live.roundTwoId);
@@ -342,6 +345,8 @@ class RoomWorker {
       `vadRms=${SPEECH_RMS}`,
     );
     this.attachExisting();
+    // setSubscribed(true) can land before pub.track; one delayed rescan catches that race.
+    setTimeout(() => this.attachExisting(), 1500).unref?.();
   }
 
   private abortAll() {

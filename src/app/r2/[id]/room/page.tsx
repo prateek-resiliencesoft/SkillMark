@@ -8,6 +8,7 @@ import { TaskAnswers, TaskHistory } from "@/components/round-two/room/task-histo
 import { PanelSidebar, ScorecardTab } from "@/components/round-two/room/panel-sidebar";
 import { RoomControls } from "@/components/round-two/room/controls";
 import { RoomShareLinks } from "@/components/round-two/room/share-links";
+import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dialog";
 import { VideoStage } from "@/components/round-two/room/stage";
 import { FillResizableSplit } from "@/components/ui/resizable-split";
 import {
@@ -38,7 +39,7 @@ import {
 } from "@livekit/components-react";
 import { Loader2, UserCheck } from "lucide-react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 function mmss(s: number) {
@@ -67,6 +68,7 @@ function ElapsedBadge({ startedAt, durationMin }: { startedAt: string | null | u
 
 export default function PanelRoomPage() {
   const { id } = useParams<{ id: string }>();
+  const router = useRouter();
   const { toast } = useToast();
   const info = trpc.roundTwo.get.useQuery({ id }, { refetchOnWindowFocus: false });
   const [conn, setConn] = useState<{ url: string; token: string; choices: LocalUserChoices } | null>(null);
@@ -92,9 +94,11 @@ export default function PanelRoomPage() {
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 overflow-auto p-6 text-center">
         <p className="text-lg font-semibold">{left === "ended" ? "The interview has ended" : "You left the interview"}</p>
         <p className="max-w-md text-sm text-muted-foreground">
-          {left === "ended" ? "The report is being generated in the background." : "You can rejoin while the interview is still running."}
+          {left === "ended"
+            ? "The report for this attempt is being generated in the background. To retry with a fresh room and links, reschedule a new attempt."
+            : "You can rejoin while the interview is still running."}
         </p>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center justify-center gap-2">
           {left === "left" && (
             <Button
               onClick={() => {
@@ -104,6 +108,16 @@ export default function PanelRoomPage() {
             >
               Rejoin
             </Button>
+          )}
+          {left === "ended" && canManage && (
+            <RescheduleRoundTwoButton
+              roundId={id}
+              status="ended"
+              canManage
+              size="default"
+              variant="default"
+              onDone={(nextId) => router.push(`/round-two/${nextId}`)}
+            />
           )}
           {canManage && (
             <Button variant="outline" asChild>
@@ -362,7 +376,8 @@ function PanelRoom({ id }: { id: string }) {
             <AlertDialogTitle>End the interview for everyone?</AlertDialogTitle>
             <AlertDialogDescription>
               Everyone is disconnected. The report is generated in the background from the transcript, notes and scorecards
-              (panelists can still submit scorecards afterwards).
+              (panelists can still submit scorecards afterwards). After ending, you can reschedule a new attempt with a fresh
+              room and invite links if this round had issues.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

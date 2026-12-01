@@ -95,6 +95,15 @@ jobs:
               echo "Missing /opt/skillmark-dev/.env.dev" >&2
               exit 1
             fi
+            # Live Round 2 transcript dies without this (agent exits; rooms API rejects).
+            secret="$(grep -E '^ROUND2_AGENT_SECRET=' /opt/skillmark-dev/.env.dev | cut -d= -f2- | tr -d '\r' || true)"
+            if [ "${#secret}" -lt 16 ]; then
+              echo "ROUND2_AGENT_SECRET missing or shorter than 16 chars in /opt/skillmark-dev/.env.dev — live transcript will stay empty." >&2
+              exit 1
+            fi
+            if ! grep -qE '^(OPENAI_API_KEY|GROQ_API_KEY|GEMINI_API_KEY|ROUND2_STT_API_KEY)=.+' /opt/skillmark-dev/.env.dev; then
+              echo "Warn: no env STT fallback key in .env.dev (OPENAI/GROQ/GEMINI/ROUND2_STT). Org Settings → AI keys can still work." >&2
+            fi
 
             origin="$(git -C /opt/skillmark remote get-url origin)"
             if [ ! -d /opt/skillmark-dev/src/.git ]; then
