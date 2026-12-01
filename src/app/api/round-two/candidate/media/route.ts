@@ -14,6 +14,7 @@ import { isStorageCapError, reserveSessionUpload } from "@/lib/storage-cap";
 import { matchesMediaSignature } from "@/lib/storage-paths";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { hashRoundToken } from "@/server/round-two/access";
+import { scheduleLivePartStt } from "@/server/round-two/live-part-stt";
 import { roundTwoMediaDirs, type RoundMediaRow } from "@/server/round-two/media";
 
 export const dynamic = "force-dynamic";
@@ -71,6 +72,7 @@ export async function POST(req: Request) {
   let bucket: "recordings" | "images";
   let key: string;
   let contentType: string;
+  let liveStt: { track: "cand" | "panel"; ext: string; runId: number; seq: number; elapsedSec: number } | null = null;
   if (type === "audio_part") {
     const track = form.get("track");
     const runId = Number(form.get("runId"));
@@ -83,6 +85,7 @@ export async function POST(req: Request) {
     bucket = "recordings";
     key = `${dirs.recordings}/${r2PartFileName({ track, roundTwoId: round.id, runId, seq, elapsedSec, ext })}`;
     contentType = mimeForRecordingExt(ext);
+    if (track === "cand" || track === "panel") liveStt = { track, ext, runId, seq, elapsedSec };
   } else {
     if (!matchesMediaSignature(buf, "snapshot.jpg")) return NextResponse.json({ error: "Not an image" }, { status: 415 });
     bucket = "images";
@@ -90,7 +93,13 @@ export async function POST(req: Request) {
     contentType = "image/jpeg";
   }
   const { error } = await supabaseAdmin.storage.from(bucket).upload(key, buf, { contentType, upsert: false, liveSession: true });
-  if (error && error.message === "The resource already exists") return NextResponse.json({ ok: true, duplicate: true });
-  if (error) return NextResponse.json({ error: error.message }, { status: isStorageCapError(error.message) ? 507 : 500 });
-  return NextResponse.json({ ok: true });
+  const duplicate = !!(error && error.message === "The resource already exists");
+  if (error && !duplicate) return NextResponse.json({ error: error.message }, { status: isStorageCapError(error.message) ? 507 : 500 });
+
+  // Near-live STT from cand/panel parts (Round 1 style) — agent path can still add LiveKit lines.
+  // Also on duplicate upload: first store may have landed without STT finishing.
+  if (liveStt) {
+    scheduleLivePartStt({ round, storageKey: key, buf, ...liveStt });
+  }
+  return NextResponse.json({ ok: true, ...(duplicate ? { duplicate: true } : {}) });
 }
