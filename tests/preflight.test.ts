@@ -169,6 +169,14 @@ describe("shouldDedupePreflightEvent", () => {
       true,
     );
     assert.equal(shouldDedupePreflightEvent("camera_permission", "granted", null, NOW), false);
+    assert.equal(
+      shouldDedupePreflightEvent("screen_share", "started", { status: "stopped", createdAt: ago(1_000) }, NOW),
+      false,
+    );
+    assert.equal(
+      shouldDedupePreflightEvent("screen_share", "started", { status: "started", createdAt: ago(1_000) }, NOW),
+      true,
+    );
   });
 });
 
@@ -180,6 +188,9 @@ describe("buildPreflightTimeline", () => {
     { type: "mic_check", status: "failed", createdAt: ago(80_000), inviteToken: "tok-a" },
     { type: "mic_check", status: "failed", createdAt: ago(70_000), inviteToken: "tok-a" },
     { type: "mic_check", status: "passed", createdAt: ago(60_000), inviteToken: "tok-a" },
+    { type: "screen_share", status: "started", createdAt: ago(50_000), inviteToken: "tok-a" },
+    { type: "screen_share", status: "stopped", createdAt: ago(40_000), inviteToken: "tok-a" },
+    { type: "screen_share", status: "started", createdAt: ago(30_000), inviteToken: "tok-a" },
     { type: "link_opened", status: "done", createdAt: ago(999_000), inviteToken: "tok-old" },
   ];
 
@@ -189,7 +200,8 @@ describe("buildPreflightTimeline", () => {
     assert.equal(items[0].at, ago(120_000));
     assert.equal(items.find((i) => i.type === "mic_check")?.ok, true);
     assert.equal(items.find((i) => i.type === "mic_check")?.retries, 2);
-    assert.equal(items.find((i) => i.type === "screen_share")?.pending, true);
+    assert.equal(items.find((i) => i.type === "screen_share")?.status, "started");
+    assert.equal(items.find((i) => i.type === "screen_share")?.at, ago(30_000));
     assert.ok(!items.some((i) => i.at === ago(999_000)));
   });
 

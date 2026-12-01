@@ -44,7 +44,7 @@ export async function recordPreflightEvent(
     return { ok: true, deduped: true };
   }
 
-  const last = await findLastSame(input.type, input.status, { candidateId, sessionId, inviteToken });
+  const last = await findLatestForType(input.type, { candidateId, sessionId, inviteToken });
   if (shouldDedupePreflightEvent(input.type, input.status, last)) {
     if (sessionId) await touchSession(sessionId, input.type, input.device);
     return { ok: true, deduped: true };
@@ -74,21 +74,24 @@ export async function recordPreflightEvent(
   return { ok: true, deduped: false };
 }
 
-async function findLastSame(
+/**
+ * Latest recorded event for `type` (any status) scoped to the active session
+ * first, so a `started -> stopped -> started` recovery or a new attempt under
+ * the same invite token is never blocked by an earlier matching-status row.
+ */
+async function findLatestForType(
   type: string,
-  status: string,
   ids: { candidateId: string | null; sessionId: string | null; inviteToken: string | null },
 ): Promise<{ status: string; createdAt: string } | null> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let q = (supabaseAdmin.from(eventsTable) as any)
     .select("status, createdAt")
     .eq("type", type)
-    .eq("status", status)
     .order("createdAt", { ascending: false })
     .limit(1);
 
-  if (ids.inviteToken) q = q.eq("inviteToken", ids.inviteToken);
-  else if (ids.sessionId) q = q.eq("sessionId", ids.sessionId);
+  if (ids.sessionId) q = q.eq("sessionId", ids.sessionId);
+  else if (ids.inviteToken) q = q.eq("inviteToken", ids.inviteToken);
   else if (ids.candidateId) q = q.eq("candidateId", ids.candidateId);
 
   const { data } = await q.maybeSingle();

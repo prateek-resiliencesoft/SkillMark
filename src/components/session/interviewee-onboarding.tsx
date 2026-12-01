@@ -16,10 +16,15 @@ import {
   MIC_TEST_CHECK,
   micTestAudioSrc,
 } from "@/lib/voice/mic-test-check";
-import { getStoredScreenStream, setCameraSkipped, setStoredScreenStream } from "@/lib/media-stream-store";
+import {
+  getStoredScreenStream,
+  setCameraSkipped,
+  setStoredScreenStream,
+  subscribeScreenStream,
+} from "@/lib/media-stream-store";
 import { requestInterviewScreenShare } from "@/lib/screen-share-request";
 import { canUseDisplayMedia, screenShareErrorHelp } from "@/lib/screen-share";
-import { ScreenSharePrompt } from "@/components/session/screen-share-gate";
+import { ScreenSharePrompt, bindScreenStreamStop } from "@/components/session/screen-share-gate";
 import { cn } from "@/lib/utils";
 import {
     AlertCircle,
@@ -1148,26 +1153,12 @@ function ScreenCheck({
   const [thumbnail, setThumbnail] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [isSupported, setIsSupported] = useState(true);
+  const onDoneRef = useRef(onDone);
+  const onLostRef = useRef(onLost);
+  useEffect(() => { onDoneRef.current = onDone; }, [onDone]);
+  useEffect(() => { onLostRef.current = onLost; }, [onLost]);
 
-  useEffect(() => {
-    setIsSupported(typeof navigator !== "undefined" && canUseDisplayMedia(navigator.mediaDevices));
-  }, []);
-
-  const requestShare = useCallback(async () => {
-    setBusy(true);
-    setErrorKind(null);
-    const result = await requestInterviewScreenShare();
-    if (!result.ok) {
-      setBusy(false);
-      setErrorKind(result.kind);
-      if (result.kind === "denied" || result.kind === "failed") {
-        void report("screen_share", "denied");
-        void report("error", "error", { code: result.kind, source: "screen" });
-      }
-      return;
-    }
-
-    const stream = result.stream;
+  const captureThumbnail = useCallback(async (stream: MediaStream) => {
     const videoEl = document.createElement("video");
     videoEl.srcObject = stream;
     videoEl.muted = true;
@@ -1180,19 +1171,92 @@ function ScreenCheck({
     canvas.getContext("2d")?.drawImage(videoEl, 0, 0);
     if (canvas.width > 0 && canvas.height > 0) setThumbnail(canvas.toDataURL("image/jpeg", 0.7));
     videoEl.srcObject = null;
+  }, []);
 
+  useEffect(() => {
+    setIsSupported(typeof navigator !== "undefined" && canUseDisplayMedia(navigator.mediaDevices));
+  }, []);
+
+  useEffect(() => {
+    return subscribeScreenStream(() => {
+      if (!getStoredScreenStream()) {
+        setThumbnail(null);
+        onLostRef.current?.();
+      }
+    });
+  }, []);
+
+  // Re-sync if an entire-screen share is already live (e.g. returning via "Back to device checks").
+  useEffect(() => {
+    if (done) return;
+    const existing = getStoredScreenStream();
+    if (!existing) return;
+    let cancelled = false;
+    void (async () => {
+      bindScreenStreamStop(existing, () => {
+        void report("screen_share", "stopped");
+      });
+      await captureThumbnail(existing);
+      const saved = await report("screen_share", "started");
+      if (!cancelled && saved && getStoredScreenStream() === existing) {
+        onDoneRef.current();
+      } else if (!cancelled && !saved) {
+        setErrorKind("failed");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [done, captureThumbnail, report]);
+
+  const requestShare = useCallback(async () => {
+    setBusy(true);
+    setErrorKind(null);
+    // If Chrome is already sharing from an earlier attempt and only the server
+    // report failed, re-sync without forcing a second screen-share picker.
+    const existing = getStoredScreenStream();
+    if (errorKind === "failed" && existing) {
+      bindScreenStreamStop(existing, () => {
+        void report("screen_share", "stopped");
+      });
+      const saved = await report("screen_share", "started");
+      setBusy(false);
+      if (!saved) {
+        setErrorKind("failed");
+        return;
+      }
+      onDone();
+      return;
+    }
+
+    const result = await requestInterviewScreenShare();
+    if (!result.ok) {
+      setBusy(false);
+      setErrorKind(result.kind);
+      if (result.kind === "denied" || result.kind === "failed") {
+        void report("screen_share", "denied");
+        void report("error", "error", { code: result.kind, source: "screen" });
+      }
+      return;
+    }
+
+    const stream = result.stream;
+    const prev = getStoredScreenStream();
+    await captureThumbnail(stream);
     setStoredScreenStream(stream);
-    stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+    if (prev && prev !== stream) prev.getTracks().forEach((t) => t.stop());
+    bindScreenStreamStop(stream, () => {
       void report("screen_share", "stopped");
-      if (getStoredScreenStream() === stream) setStoredScreenStream(null);
-      setThumbnail(null);
-      onLost?.();
     });
     // Await so /api/session/start can see screen_share/started (avoids race → "Could not start").
-    await report("screen_share", "started");
+    const saved = await report("screen_share", "started");
     setBusy(false);
+    if (!saved) {
+      setErrorKind("failed");
+      return;
+    }
     onDone();
-  }, [onDone, onLost, report]);
+  }, [errorKind, captureThumbnail, onDone, report]);
 
   if (!isSupported) {
     return <ScreenSharePrompt />;
@@ -1303,10 +1367,17 @@ function OnboardingBody({
   const [micDone, setMicDone] = useState(false);
   const [screenDone, setScreenDone] = useState(false);
   const [starting, setStarting] = useState(false);
+  const completingRef = useRef(false);
+
+  useEffect(() => {
+    return subscribeScreenStream(() => {
+      if (!getStoredScreenStream()) setScreenDone(false);
+    });
+  }, []);
 
   const allChecksDone = cameraDone && micDone && screenDone && (!multiLanguage || !onLanguageChange || !!candidateLanguage);
 
-  const handleComplete = useCallback(() => {
+  const handleComplete = useCallback(async () => {
     if (!cameraDone || !micDone || !screenDone) {
       setStep("checklist");
       return;
@@ -1316,10 +1387,25 @@ function OnboardingBody({
       setStep("checklist");
       return;
     }
-    void report("interview_started", "done");
+    if (completingRef.current) return;
+    completingRef.current = true;
     setStarting(true);
+    // Re-confirm screen_share/started right before /api/session/start so any earlier
+    // transient failure or Tour delay cannot leave the server seeing a stale stop.
+    await report("screen_share", "started");
+    if (!getStoredScreenStream()) {
+      completingRef.current = false;
+      setStarting(false);
+      setScreenDone(false);
+      setStep("checklist");
+      return;
+    }
+    // Invite links record interview_started server-side after /api/session/start passes preflight.
+    if (!oneTimeLink) {
+      void report("interview_started", "done");
+    }
     onComplete();
-  }, [cameraDone, micDone, screenDone, onComplete, report]);
+  }, [cameraDone, micDone, screenDone, onComplete, report, oneTimeLink]);
 
   const header = (
     <header className="sticky top-0 z-50 flex h-14 items-center border-b bg-card px-4 sm:px-6">

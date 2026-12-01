@@ -209,6 +209,7 @@ export function useInterviewRecording({
       setScreenStream(storedScreen);
       screenStreamRef.current = storedScreen;
       storedScreen.getVideoTracks()[0]?.addEventListener("ended", () => {
+        if (getStoredScreenStream() !== storedScreen) return;
         setScreenStream(null);
         screenStreamRef.current = null;
         setStoredScreenStream(null);

@@ -11,13 +11,15 @@ type ReportFn = (
   type: PreflightEventType,
   status: PreflightEventStatus,
   detail?: Record<string, unknown>,
-) => Promise<void>;
+) => Promise<boolean>;
 
-const PreflightContext = createContext<ReportFn>(async () => {});
+const PreflightContext = createContext<ReportFn>(async () => true);
 
 export function usePreflightReport(): ReportFn {
   return useContext(PreflightContext);
 }
+
+const SLEEP = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export function PreflightProvider({
   token,
@@ -30,25 +32,40 @@ export function PreflightProvider({
 }) {
   const report = useCallback<ReportFn>(
     async (type, status, detail) => {
-      if (!token && !sessionId) return;
-      const body = {
+      if (!token && !sessionId) return true;
+      const body = JSON.stringify({
         token,
         sessionId,
         type,
         status,
         detail,
         device: collectDeviceInfo(),
-      };
-      try {
-        await fetch("/api/session/preflight", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-          keepalive: true,
-        });
-      } catch {
-        // Best-effort; start gate still verifies recorded events when available.
+      });
+      // Step completions (especially screen_share/started, photo_captured, mic_check)
+      // gate /api/session/start, so retry transient network/429/5xx failures briefly.
+      const maxAttempts = type === "heartbeat" || type === "error" ? 1 : 3;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          const res = await fetch("/api/session/preflight", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body,
+            keepalive: true,
+          });
+          if (res.ok) return true;
+          if (res.status !== 429 && res.status < 500) return false;
+          if (attempt + 1 < maxAttempts) {
+            const retryAfter = Number(res.headers.get("Retry-After"));
+            const waitMs = res.status === 429 && retryAfter > 0
+              ? Math.min(retryAfter * 1_000, 3_000)
+              : 400 * (attempt + 1);
+            await SLEEP(waitMs);
+          }
+        } catch {
+          if (attempt + 1 < maxAttempts) await SLEEP(400 * (attempt + 1));
+        }
       }
+      return false;
     },
     [token, sessionId],
   );

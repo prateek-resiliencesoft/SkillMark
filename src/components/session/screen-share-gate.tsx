@@ -20,6 +20,28 @@ import {
 import { AlertCircle, Check, Copy, Monitor, RefreshCw, ScreenShare } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
+const boundScreenStreams = new WeakSet<MediaStream>();
+
+/**
+ * Listen once for a screen-share track ending. Only clears the shared store
+ * and fires `onStopped` when `stream` is still the active screen share, so
+ * replacing an older stream never emits a stale `"stopped"` event.
+ */
+export function bindScreenStreamStop(
+  stream: MediaStream,
+  onStopped: () => void,
+): void {
+  if (boundScreenStreams.has(stream)) return;
+  const track = stream.getVideoTracks()[0];
+  if (!track) return;
+  boundScreenStreams.add(stream);
+  track.addEventListener("ended", () => {
+    if (getStoredScreenStream() !== stream) return;
+    setStoredScreenStream(null);
+    onStopped();
+  });
+}
+
 function interviewUrl(): string {
   return typeof window !== "undefined" ? window.location.href : "";
 }
@@ -77,12 +99,13 @@ export function ScreenSharePrompt({
       return;
     }
     const stream = result.stream;
+    const prev = getStoredScreenStream();
     setStoredScreenStream(stream);
-    stream.getVideoTracks()[0]?.addEventListener("ended", () => {
-      report("screen_share", "stopped");
-      if (getStoredScreenStream() === stream) setStoredScreenStream(null);
+    if (prev && prev !== stream) prev.getTracks().forEach((t) => t.stop());
+    bindScreenStreamStop(stream, () => {
+      void report("screen_share", "stopped");
     });
-    report("screen_share", "started");
+    await report("screen_share", "started");
     onShared?.();
   }, [onShared, report, reportSource]);
 
