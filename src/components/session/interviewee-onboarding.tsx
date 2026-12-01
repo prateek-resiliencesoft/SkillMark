@@ -1,22 +1,13 @@
 "use client";
 
 import { PreparingScreen } from "@/components/session/preparing-screen";
-import {
-    AlertDialog,
-    AlertDialogAction,
-    AlertDialogCancel,
-    AlertDialogContent,
-    AlertDialogDescription,
-    AlertDialogFooter,
-    AlertDialogHeader,
-    AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { ProductLogo } from "@/components/ui/product-logo";
 import { BrandWordmark } from "@/components/ui/brand-wordmark";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { InterviewContext } from "@/hooks/use-voice";
+import { assessCameraFrame, photoQualityMessage } from "@/lib/camera-photo-quality";
 import { getMicTestSamplePhrase } from "@/lib/i18n";
 import { isMultiLanguage, type CandidateLanguage } from "@/lib/interview-language";
 import { startInterviewVad, type InterviewVad } from "@/lib/voice/silero-vad-client";
@@ -275,20 +266,18 @@ function StepIndicator({ current }: { current: OnboardingStep }) {
 function CameraCheck({
   done,
   onDone,
-  allowSkip = true,
 }: {
   done: boolean;
   onDone: () => void;
-  allowSkip?: boolean;
 }) {
   const report = usePreflightReport();
-  const [showSkipDialog, setShowSkipDialog] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [photo, setPhoto] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [capturing, setCapturing] = useState(false);
 
   useEffect(() => {
     if (streaming && videoRef.current && streamRef.current) {
@@ -305,11 +294,11 @@ function CameraCheck({
       streamRef.current = stream;
       setPhoto(null);
       setStreaming(true);
-      report("camera_permission", "granted");
+      void report("camera_permission", "granted");
     } catch (err) {
       const code = mediaErrorCode(err);
-      report("camera_permission", "denied");
-      report("error", "error", { code, source: "camera" });
+      void report("camera_permission", "denied");
+      void report("error", "error", { code, source: "camera" });
       setError(
         code === "permission_denied"
           ? "Camera permission was denied. Allow camera access for this site, then retry."
@@ -326,27 +315,38 @@ function CameraCheck({
     setStreaming(false);
   }, []);
 
-  const capture = useCallback(() => {
+  const capture = useCallback(async () => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
-    if (!video || !canvas) return;
+    if (!video || !canvas || capturing) return;
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
     ctx.translate(canvas.width, 0);
     ctx.scale(-1, 1);
     ctx.drawImage(video, 0, 0);
+    const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const quality = assessCameraFrame(image.data);
+    if (!quality.ok) {
+      setError(photoQualityMessage(quality.reason));
+      return;
+    }
+    setCapturing(true);
     const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
     stopCamera();
     setPhoto(dataUrl);
-    report("photo_captured", "done");
+    setCameraSkipped(false);
+    setError(null);
+    await report("photo_captured", "done");
+    setCapturing(false);
     onDone();
-  }, [stopCamera, onDone, report]);
+  }, [capturing, stopCamera, onDone, report]);
 
   const retake = useCallback(() => {
     setPhoto(null);
-    startCamera();
+    setError(null);
+    void startCamera();
   }, [startCamera]);
 
   useEffect(() => {
@@ -385,14 +385,14 @@ function CameraCheck({
             )}
           </div>
           {!photo && !streaming && !done && (
-            <Button size="sm" onClick={startCamera} className="w-full">
+            <Button size="sm" onClick={() => void startCamera()} className="w-full">
               <Camera className="mr-1.5 h-3.5 w-3.5" />
               Start Collecting
             </Button>
           )}
           {streaming && (
-            <Button size="sm" onClick={capture} className="w-full">
-              Capture
+            <Button size="sm" onClick={() => void capture()} className="w-full" disabled={capturing}>
+              {capturing ? "Saving…" : "Capture"}
             </Button>
           )}
           {photo && (
@@ -405,33 +405,25 @@ function CameraCheck({
 
         <div className="flex-1 space-y-2">
           <p className="text-sm font-medium">
-            The photo will be compared with snapshots during the interview, so
-            please keep your face visible.
+            Capture a clear face photo. Do not cover the camera or submit a black
+            image — this step is required and cannot be skipped.
           </p>
           <p className="text-xs text-muted-foreground">
-            Photo collection requires authorization, please operate according to
-            browser prompts.
+            Allow camera access when the browser asks, face the lens in good light,
+            then capture.
           </p>
           {error && (
             <div className="flex items-center gap-1.5 rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
               <span>{error}</span>
-              <button type="button" className="ml-auto font-medium underline" onClick={startCamera}>
+              <button type="button" className="ml-auto font-medium underline" onClick={() => void startCamera()}>
                 Retry
               </button>
             </div>
           )}
-          {allowSkip && !error && !photo && !streaming && !done && (
-            <p className="text-xs text-muted-foreground">
-              No camera?{" "}
-              <button type="button" className="font-medium text-primary hover:underline" onClick={() => setShowSkipDialog(true)}>
-                Skip
-              </button>
-            </p>
-          )}
-          {!allowSkip && !error && !photo && !streaming && !done && (
+          {!error && !photo && !streaming && !done && (
             <p className="text-xs text-amber-600 dark:text-amber-400">
-              Camera is required for this interview.
+              Camera photo is required for this interview. There is no skip option.
             </p>
           )}
         </div>
@@ -451,24 +443,6 @@ function CameraCheck({
         </div>
       </CardContent>
       <canvas ref={canvasRef} className="hidden" />
-      <AlertDialog open={showSkipDialog} onOpenChange={setShowSkipDialog}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Skip photo collection?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Skipping photo collection is not recommended. The photo is used to
-              verify your identity during the interview. Skipping may affect your
-              interview results.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Go back</AlertDialogCancel>
-            <AlertDialogAction onClick={() => { setCameraSkipped(true); report("photo_captured", "skipped"); onDone(); }}>
-              Skip anyway
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </Card>
   );
 }
@@ -570,19 +544,15 @@ function MicCheck({
   done,
   onDone,
   language,
-  allowSkip = true,
   sessionId,
 }: {
   done: boolean;
   onDone: () => void;
   language?: string;
-  allowSkip?: boolean;
   sessionId?: string;
 }) {
   const [phase, setPhase] = useState<MicPhase>("idle");
   const [error, setError] = useState<string | null>(null);
-  const [showSkipDialog, setShowSkipDialog] = useState(false);
-  const [skipped, setSkipped] = useState(false);
   const [level, setLevel] = useState(0);
   const [speakerOk, setSpeakerOk] = useState(false);
   const [failMessage, setFailMessage] = useState<string | null>(null);
@@ -699,7 +669,7 @@ function MicCheck({
     stopMicCapture();
     await playRecordingPreview();
     setPhase("idle");
-    report("mic_check", "passed");
+    await report("mic_check", "passed");
     onDoneRef.current();
   }, [playRecordingPreview, stopMicCapture, report]);
 
@@ -709,7 +679,7 @@ function MicCheck({
       setFailMessage(message);
       setError(null);
       setPhase("confirm");
-      report("mic_check", "failed", { message });
+      void report("mic_check", "failed", { message });
     },
     [stopMicCapture, report],
   );
@@ -990,7 +960,6 @@ function MicCheck({
 
   // Unused sessionId kept for API parity with callers / future ASR.
   void sessionId;
-  void skipped;
 
   const isBusy =
     phase === "requesting" ||
@@ -1088,28 +1057,12 @@ function MicCheck({
               Retry
             </Button>
           )}
-          {phase === "confirm" && !done && allowSkip && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                stopAll();
-                setPhase("idle");
-                setSkipped(true);
-                report("mic_check", "skipped");
-                onDoneRef.current();
-              }}
-              className="w-full"
-            >
-              Continue anyway
-            </Button>
-          )}
         </div>
 
         <div className="flex-1 space-y-2">
           <p className="text-sm font-medium">
-            Test your speaker and microphone to ensure audio is working
-            properly.
+            Test your speaker and microphone. This check is required and cannot
+            be skipped.
           </p>
           <p className="text-xs text-muted-foreground">
             {phase === "idle" && !done && (
@@ -1153,21 +1106,9 @@ function MicCheck({
               </button>
             </div>
           )}
-          {allowSkip && !error && phase === "idle" && !done && (
-            <p className="text-xs text-muted-foreground">
-              No microphone?{" "}
-              <button
-                type="button"
-                className="font-medium text-primary hover:underline"
-                onClick={() => setShowSkipDialog(true)}
-              >
-                Skip
-              </button>
-            </p>
-          )}
-          {!allowSkip && !error && phase === "idle" && !done && (
+          {!error && phase === "idle" && !done && (
             <p className="text-xs text-amber-600 dark:text-amber-400">
-              Microphone is required for this interview.
+              Microphone test is required for this interview. There is no skip option.
             </p>
           )}
           {speakerOk && !done && phase === "listening" && (
@@ -1189,31 +1130,6 @@ function MicCheck({
           )}
         </div>
       </CardContent>
-      <AlertDialog open={showSkipDialog} onOpenChange={setShowSkipDialog}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Skip microphone test?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Skipping the microphone test is not recommended. If your speaker or
-              microphone is not working properly, it may affect your interview
-              experience and results.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Go back</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setPhase("idle");
-                setSkipped(true);
-                report("mic_check", "skipped");
-                onDone();
-              }}
-            >
-              Skip anyway
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </Card>
   );
 }
@@ -1241,12 +1157,12 @@ function ScreenCheck({
     setBusy(true);
     setErrorKind(null);
     const result = await requestInterviewScreenShare();
-    setBusy(false);
     if (!result.ok) {
+      setBusy(false);
       setErrorKind(result.kind);
       if (result.kind === "denied" || result.kind === "failed") {
-        report("screen_share", "denied");
-        report("error", "error", { code: result.kind, source: "screen" });
+        void report("screen_share", "denied");
+        void report("error", "error", { code: result.kind, source: "screen" });
       }
       return;
     }
@@ -1267,12 +1183,14 @@ function ScreenCheck({
 
     setStoredScreenStream(stream);
     stream.getVideoTracks()[0]?.addEventListener("ended", () => {
-      report("screen_share", "stopped");
+      void report("screen_share", "stopped");
       if (getStoredScreenStream() === stream) setStoredScreenStream(null);
       setThumbnail(null);
       onLost?.();
     });
-    report("screen_share", "started");
+    // Await so /api/session/start can see screen_share/started (avoids race → "Could not start").
+    await report("screen_share", "started");
+    setBusy(false);
     onDone();
   }, [onDone, onLost, report]);
 
@@ -1311,14 +1229,15 @@ function ScreenCheck({
 
         <div className="flex-1 space-y-2">
           <p className="text-sm font-medium">
-            Screen sharing is required for this interview.
+            Entire-screen sharing is required and cannot be skipped.
           </p>
           <p className="text-xs text-muted-foreground">
-            After clicking &quot;Share Screen&quot;, please select{" "}
+            After clicking &quot;Share Screen&quot;, select{" "}
             <span className="font-medium text-foreground">
               &quot;Entire Screen&quot;
             </span>{" "}
-            in the pop-up window and click &quot;Share&quot;. You cannot continue without it.
+            (not a window or tab) and click &quot;Share&quot;. Canceling the prompt or
+            stopping share blocks the interview until you share again.
           </p>
           {errorKind && (
             <div className="flex items-start gap-1.5 rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
@@ -1388,15 +1307,19 @@ function OnboardingBody({
   const allChecksDone = cameraDone && micDone && screenDone && (!multiLanguage || !onLanguageChange || !!candidateLanguage);
 
   const handleComplete = useCallback(() => {
+    if (!cameraDone || !micDone || !screenDone) {
+      setStep("checklist");
+      return;
+    }
     if (!getStoredScreenStream()) {
       setScreenDone(false);
       setStep("checklist");
       return;
     }
-    report("interview_started", "done");
+    void report("interview_started", "done");
     setStarting(true);
     onComplete();
-  }, [onComplete, report]);
+  }, [cameraDone, micDone, screenDone, onComplete, report]);
 
   const header = (
     <header className="sticky top-0 z-50 flex h-14 items-center border-b bg-card px-4 sm:px-6">
@@ -1483,22 +1406,36 @@ function OnboardingBody({
           <Card className="mt-4">
             <CardContent className="space-y-3 p-4 sm:p-6">
               <h3 className="font-semibold">Integrity Notices</h3>
-              {antiCheatingEnabled ? (
-                <>
-                  <div className="rounded-md bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-                    To ensure fairness, the following integrity measures will be
-                    actively enforced throughout this session.
-                  </div>
-                  <ol className="list-inside list-decimal space-y-2 text-sm text-muted-foreground">
-                    <li>
-                      To ensure that the interview runs properly, please use the
-                      latest version of Chrome.
-                    </li>
-                    <li>
-                      After completing your answers, please make sure that you have
-                      submitted them to all questions. Otherwise it will affect your
-                      results.
-                    </li>
+              <div className="rounded-md bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                Before the interview can start you must complete every device check.
+                There is no skip option — even when anti-cheat monitoring is off.
+              </div>
+              <ol className="list-inside list-decimal space-y-2 text-sm text-muted-foreground">
+                <li>
+                  <span className="font-medium text-foreground">Clear face photo (required):</span>{" "}
+                  Capture a clear photo of your face. Do not cover the camera or
+                  submit a black/blank image.
+                </li>
+                <li>
+                  <span className="font-medium text-foreground">Microphone test (required):</span>{" "}
+                  Pass the speaker and microphone check so we can hear you.
+                </li>
+                <li>
+                  <span className="font-medium text-foreground">Entire screen share (required):</span>{" "}
+                  Share your whole screen (not a window or tab). Canceling or
+                  stopping share blocks the interview until you share again.
+                </li>
+                <li>
+                  To ensure that the interview runs properly, please use the
+                  latest version of Chrome.
+                </li>
+                <li>
+                  After completing your answers, please make sure that you have
+                  submitted them to all questions. Otherwise it will affect your
+                  results.
+                </li>
+                {antiCheatingEnabled ? (
+                  <>
                     <li>
                       <span className="font-medium text-foreground">Tab switching and focus tracking:</span>{" "}
                       Leaving the interview page or switching to another window will
@@ -1517,44 +1454,15 @@ function OnboardingBody({
                       The system will detect if you have multiple monitors connected.
                       Please unplug or turn off additional screens before starting.
                     </li>
-                    <li>
-                      This interview requires a camera to collect your registration
-                      photo and capture your behavior. All photos are privacy
-                      protected.
-                    </li>
-                    <li>
-                      The interview will screen capture throughout. Screen capture
-                      requires authorization.
-                    </li>
-                  </ol>
-                </>
-              ) : (
-                <ol className="list-inside list-decimal space-y-2 text-sm text-muted-foreground">
-                  <li>
-                    To ensure that the interview runs properly, please use the
-                    latest version of Chrome.
-                  </li>
-                  <li>
-                    After completing your answers, please make sure that you have
-                    submitted them to all questions. Otherwise it will affect your
-                    results.
-                  </li>
+                  </>
+                ) : (
                   <li>
                     Before the interview starts, please shut down any software or
                     web page with ads, message pop-ups. Please do not leave the
                     interview page during the whole process.
                   </li>
-                  <li>
-                    This interview requires a camera to collect your registration
-                    photo and capture your behavior. All photos are privacy
-                    protected.
-                  </li>
-                  <li>
-                    The interview will screen capture throughout. Screen capture
-                    requires authorization.
-                  </li>
-                </ol>
-              )}
+                )}
+              </ol>
             </CardContent>
           </Card>
 
@@ -1654,8 +1562,8 @@ function OnboardingBody({
         {multiLanguage && onLanguageChange && (
           <LanguageChoice value={candidateLanguage} onChange={onLanguageChange} />
         )}
-        <CameraCheck done={cameraDone} onDone={() => setCameraDone(true)} allowSkip={!antiCheatingEnabled} />
-        <MicCheck done={micDone} onDone={() => setMicDone(true)} language={effectiveLanguage} allowSkip={!antiCheatingEnabled} sessionId={sessionId} />
+        <CameraCheck done={cameraDone} onDone={() => setCameraDone(true)} />
+        <MicCheck done={micDone} onDone={() => setMicDone(true)} language={effectiveLanguage} sessionId={sessionId} />
         <ScreenCheck done={screenDone} onDone={() => setScreenDone(true)} onLost={() => setScreenDone(false)} />
 
         <div className="sticky bottom-0 -mx-4 flex items-center justify-center gap-3 border-t bg-muted/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:px-0 sm:pb-0 sm:pt-4 sm:backdrop-blur-none">
@@ -1667,7 +1575,7 @@ function OnboardingBody({
           </Button>
         </div>
         <p className="text-center text-xs text-muted-foreground">
-          Chrome is recommended for a better experience.
+          Clear photo, microphone test, and entire-screen share are all required — none can be skipped.
         </p>
       </div>
     </div>

@@ -73,18 +73,39 @@ describe("interview entry cannot be bypassed", () => {
   });
 });
 
-describe("server start requires a recorded screen share", () => {
-  it("rejects skipped, denied, stopped, or missing events", () => {
+describe("server start requires photo + mic + screen share", () => {
+  const ready = {
+    eventsAvailable: true,
+    latestPhoto: { status: "done" },
+    latestMic: { status: "passed" },
+    latestScreenShare: { status: "started" },
+  } as const;
+
+  it("rejects skipped, denied, stopped, or missing screen share", () => {
     for (const status of ["skipped", "denied", "stopped", "failed", "error"]) {
-      const r = canBeginInterviewFromPreflight({ eventsAvailable: true, latestScreenShare: { status } });
+      const r = canBeginInterviewFromPreflight({ ...ready, latestScreenShare: { status } });
       assert.equal(r.ok, false, status);
       if (!r.ok) assert.equal(r.error, SCREEN_SHARE_REQUIRED_START);
     }
-    const missing = canBeginInterviewFromPreflight({ eventsAvailable: true, latestScreenShare: null });
+    const missing = canBeginInterviewFromPreflight({ ...ready, latestScreenShare: null });
     assert.equal(missing.ok, false);
   });
-  it("allows start after screen_share started", () => {
-    const r = canBeginInterviewFromPreflight({ eventsAvailable: true, latestScreenShare: { status: "started" } });
+  it("rejects missing or skipped photo / mic", () => {
+    assert.equal(
+      canBeginInterviewFromPreflight({ ...ready, latestPhoto: { status: "skipped" } }).ok,
+      false,
+    );
+    assert.equal(
+      canBeginInterviewFromPreflight({ ...ready, latestMic: { status: "skipped" } }).ok,
+      false,
+    );
+    assert.equal(
+      canBeginInterviewFromPreflight({ ...ready, latestPhoto: null }).ok,
+      false,
+    );
+  });
+  it("allows start after photo done, mic passed, and screen_share started", () => {
+    const r = canBeginInterviewFromPreflight(ready);
     assert.equal(r.ok, true);
   });
   it("does not block when preflight events cannot be read", () => {
@@ -114,16 +135,20 @@ describe("client and server wiring (source checks)", async () => {
     onboarding.indexOf("export function IntervieweeOnboarding"),
   );
 
-  it("removes the screen-share skip and auto-skip paths", () => {
+  it("removes skip paths for camera, mic, and screen share", () => {
     assert.equal(onboarding.includes("setScreenSkipped"), false);
     assert.equal(screenFn.includes("automatically skipped"), false);
-    assert.equal(screenFn.includes("Skip anyway"), false);
-    assert.equal(screenFn.includes("allowSkip"), false);
+    assert.equal(onboarding.includes("Skip anyway"), false);
+    assert.equal(onboarding.includes("Continue anyway"), false);
+    assert.equal(onboarding.includes("allowSkip"), false);
     assert.match(onboarding, /if \(!getStoredScreenStream\(\)\)/);
+    assert.match(onboarding, /assessCameraFrame/);
   });
 
-  it("checks screen_share on first session start, and wraps both interview pages", () => {
+  it("checks photo + mic + screen_share on first session start, and wraps both interview pages", () => {
     assert.match(start, /latestPreflightEvent\(sessionId, "screen_share"\)/);
+    assert.match(start, /latestPreflightEvent\(sessionId, "photo_captured"\)/);
+    assert.match(start, /latestPreflightEvent\(sessionId, "mic_check"\)/);
     assert.match(start, /canBeginInterviewFromPreflight/);
     assert.match(invite, /<ScreenShareGate/);
     assert.match(slug, /<ScreenShareGate/);

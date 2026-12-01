@@ -180,6 +180,8 @@ export default function InviteSessionPage() {
   }
 
   if (startError) {
+    const needsDeviceChecks =
+      /screen shar|face photo|microphone test|required before the interview/i.test(startError);
     return (
       <div className="flex min-h-[100dvh] items-center justify-center bg-muted/30 p-4">
         <Card className="w-full max-w-md">
@@ -190,9 +192,21 @@ export default function InviteSessionPage() {
               type="button"
               className="mt-4 text-sm font-medium text-primary hover:underline disabled:opacity-60"
               disabled={starting}
-              onClick={() => void startInterview()}
+              onClick={() => {
+                if (needsDeviceChecks) {
+                  setStartError(null);
+                  setStartRequested(false);
+                  setOnboardingDone(false);
+                  return;
+                }
+                void startInterview();
+              }}
             >
-              {starting ? "Retrying…" : "Try again"}
+              {starting
+                ? "Retrying…"
+                : needsDeviceChecks
+                  ? "Back to device checks"
+                  : "Try again"}
             </button>
           </CardContent>
         </Card>

@@ -75,18 +75,28 @@ export function canEnterInterview(opts: { isPreview?: boolean; hasActiveScreenSh
 }
 
 /**
- * Server start hook: a first begin is allowed only when preflight recorded
- * screen_share/started. If the events table cannot be read, do not block.
+ * Server start hook: a first begin needs photo + mic + screen_share preflight
+ * events. If the events table cannot be read, do not block.
  * A later resume (interview already began) is not checked here.
  */
 export function canBeginInterviewFromPreflight(opts: {
   eventsAvailable: boolean;
   latestScreenShare?: ScreenShareStartEvent;
+  latestPhoto?: ScreenShareStartEvent;
+  latestMic?: ScreenShareStartEvent;
 }): { ok: true } | { ok: false; error: string } {
   if (!opts.eventsAvailable) return { ok: true };
-  if (opts.latestScreenShare?.status === "started") return { ok: true };
-  return { ok: false, error: SCREEN_SHARE_REQUIRED_START };
+  if (opts.latestPhoto?.status !== "done") return { ok: false, error: PHOTO_REQUIRED_START };
+  if (opts.latestMic?.status !== "passed") return { ok: false, error: MIC_REQUIRED_START };
+  if (opts.latestScreenShare?.status !== "started") return { ok: false, error: SCREEN_SHARE_REQUIRED_START };
+  return { ok: true };
 }
+
+export const PHOTO_REQUIRED_START =
+  "A clear face photo is required before the interview can start. Capture your photo, then try again.";
+
+export const MIC_REQUIRED_START =
+  "A passed microphone test is required before the interview can start. Complete the speaker and mic test, then try again.";
 
 export const SCREEN_SHARE_REQUIRED_START =
   "Screen sharing is required before the interview can start. Share your entire screen, then try again.";

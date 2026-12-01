@@ -11,9 +11,9 @@ type ReportFn = (
   type: PreflightEventType,
   status: PreflightEventStatus,
   detail?: Record<string, unknown>,
-) => void;
+) => Promise<void>;
 
-const PreflightContext = createContext<ReportFn>(() => {});
+const PreflightContext = createContext<ReportFn>(async () => {});
 
 export function usePreflightReport(): ReportFn {
   return useContext(PreflightContext);
@@ -29,7 +29,7 @@ export function PreflightProvider({
   children: ReactNode;
 }) {
   const report = useCallback<ReportFn>(
-    (type, status, detail) => {
+    async (type, status, detail) => {
       if (!token && !sessionId) return;
       const body = {
         token,
@@ -39,12 +39,16 @@ export function PreflightProvider({
         detail,
         device: collectDeviceInfo(),
       };
-      void fetch("/api/session/preflight", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        keepalive: true,
-      }).catch(() => {});
+      try {
+        await fetch("/api/session/preflight", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          keepalive: true,
+        });
+      } catch {
+        // Best-effort; start gate still verifies recorded events when available.
+      }
     },
     [token, sessionId],
   );

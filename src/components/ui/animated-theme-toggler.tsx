@@ -19,6 +19,13 @@ type ViewTransitionLike = {
   finished: Promise<void>;
 };
 
+/** Sync DOM class so View Transition sees a real change (next-themes setTheme is async). */
+export function applyDocumentTheme(target: "light" | "dark") {
+  const root = document.documentElement;
+  root.classList.toggle("dark", target === "dark");
+  root.style.colorScheme = target;
+}
+
 function circleClipPaths(
   cx: number,
   cy: number,
@@ -54,20 +61,22 @@ export function runThemeCircleTransition(opts: {
     }
   ).startViewTransition;
 
-  if (typeof startVT !== "function") {
+  // No VT API, or a previous wipe still marked active: change theme, never block clicks.
+  if (typeof startVT !== "function" || document.documentElement.dataset.themeVt === "active") {
     applyTheme();
     return;
   }
 
   const root = document.documentElement;
-  if (root.dataset.themeVt === "active") return;
-
   root.dataset.themeVt = "active";
   root.style.setProperty("--theme-vt-duration", `${durationMs}ms`);
   root.style.setProperty("--theme-vt-clip-from", clipPath[0]);
 
+  let cleaned = false;
   let activeAnim: Animation | null = null;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     delete root.dataset.themeVt;
     root.style.removeProperty("--theme-vt-duration");
     root.style.removeProperty("--theme-vt-clip-from");
@@ -75,25 +84,41 @@ export function runThemeCircleTransition(opts: {
     activeAnim = null;
   };
 
-  const transition = startVT(() => {
-    flushSync(applyTheme);
-  });
+  // Always clear the lock even if View Transition promises hang.
+  const safety = window.setTimeout(cleanup, durationMs + 400);
 
-  transition.finished.finally(cleanup).catch(() => cleanup());
+  try {
+    const transition = startVT(() => {
+      flushSync(applyTheme);
+    });
 
-  transition.ready
-    .then(() => {
-      activeAnim = document.documentElement.animate(
-        { clipPath },
-        {
-          duration: durationMs,
-          easing: "ease-in",
-          fill: "forwards",
-          pseudoElement: "::view-transition-new(root)",
-        },
-      );
-    })
-    .catch(() => {});
+    void transition.finished.finally(() => {
+      window.clearTimeout(safety);
+      cleanup();
+    });
+
+    void transition.ready
+      .then(() => {
+        activeAnim = document.documentElement.animate(
+          { clipPath },
+          {
+            duration: durationMs,
+            easing: "ease-in",
+            // Avoid fill forwards — can pin VT layer and freeze later clicks.
+            fill: "none",
+            pseudoElement: "::view-transition-new(root)",
+          },
+        );
+      })
+      .catch(() => {
+        window.clearTimeout(safety);
+        cleanup();
+      });
+  } catch {
+    window.clearTimeout(safety);
+    cleanup();
+    applyTheme();
+  }
 }
 
 export function AnimatedThemeToggler({
@@ -121,7 +146,7 @@ export function AnimatedThemeToggler({
 
   const toggleTheme = useCallback(() => {
     const button = buttonRef.current;
-    if (!button || busyRef.current || document.documentElement.dataset.themeVt === "active") return;
+    if (!button || busyRef.current) return;
 
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
@@ -143,10 +168,10 @@ export function AnimatedThemeToggler({
       y,
       durationMs: duration,
       applyTheme: () => {
+        applyDocumentTheme(next);
         if (isControlled) {
           onThemeChange?.(next);
         } else {
-          document.documentElement.classList.toggle("dark", next === "dark");
           setInternalIsDark(next === "dark");
           localStorage.setItem("theme", next);
         }
@@ -161,7 +186,12 @@ export function AnimatedThemeToggler({
     <button
       type="button"
       ref={buttonRef}
-      onClick={toggleTheme}
+      {...props}
+      onClick={(e) => {
+        props.onClick?.(e);
+        if (e.defaultPrevented) return;
+        toggleTheme();
+      }}
       aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"}
       className={cn(
         "relative inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border/60 bg-background/80 text-foreground transition-colors",
@@ -169,7 +199,6 @@ export function AnimatedThemeToggler({
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1",
         className,
       )}
-      {...props}
     >
       {isDark ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-primary" />}
       <span className="sr-only">Toggle theme</span>
