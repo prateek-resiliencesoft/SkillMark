@@ -12,6 +12,9 @@ import { resolveTaskModels } from "@/lib/ai/registry";
 import type { LLMProvider } from "@/lib/ai/types";
 import { isPlausiblePersonName, prettifyName, resolveCandidateName } from "@/lib/documents/candidate-name";
 import { wrapUntrustedCv } from "@/lib/documents/cv-sanitize";
+import { normalisePhone } from "@/lib/phone";
+
+export { normalisePhone };
 
 /** Cap one profile LLM call so Gemini 503/slow paths fall back to heuristics before parse-cv's budget dies. */
 const PROFILE_CALL_TIMEOUT_MS = Math.min(AI_CALL_TIMEOUT_MS, 12_000);
@@ -282,26 +285,6 @@ function year(v: unknown): number | null {
 
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9@.+]/g, "");
 const digits = (s: string) => s.replace(/\D/g, "");
-
-/**
- * Normalises a phone to `+<country><number>` (WhatsApp needs a country code).
- * Returns null when it isn't a plausible phone number.
- */
-export function normalisePhone(
-  raw: string,
-  defaultCountryCode?: string,
-): { phone: string | null; assumedCountry: boolean } {
-  const hasPlus = raw.trim().startsWith("+") || raw.trim().startsWith("00");
-  let d = digits(raw);
-  if (raw.trim().startsWith("00")) d = d.slice(2);
-  if (d.length < 8 || d.length > 15) return { phone: null, assumedCountry: false };
-  if (hasPlus) return { phone: `+${d}`, assumedCountry: false };
-
-  const cc = digits(defaultCountryCode ?? "");
-  if (cc && d.startsWith(cc) && d.length > cc.length + 7) return { phone: `+${d}`, assumedCountry: false };
-  if (cc) return { phone: `+${cc}${d.replace(/^0+/, "")}`, assumedCountry: true };
-  return { phone: d, assumedCountry: false };
-}
 
 export function validateProfile(
   raw: Record<string, unknown>,
