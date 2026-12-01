@@ -14,6 +14,7 @@
  * it is tried in order with failover. The env endpoint above is the last fallback.
  */
 import { AudioStream, Room, RoomEvent, TrackKind, type RemoteParticipant, type RemoteTrack } from "@livekit/rtc-node";
+import { exportFrom } from "../src/lib/round-two/cjs-export";
 import { resolveSttConfig, segmentTimes, sttShouldFailover, type SttTarget } from "../src/lib/round-two/stt-config";
 
 const APP_URL = (process.env.ROUND2_APP_URL || "http://localhost:3000").replace(/\/$/, "");
@@ -72,8 +73,14 @@ const GEMINI_LIVE_DEADLINE_MS = 20_000;
 
 /** Gemini: same engine as the post-call transcript (gemini-3.5-transcribe, then the general Gemini models). */
 async function transcribeWithGemini(t: SttTarget, pcm: Int16Array): Promise<string> {
-  const { STT_ENGINES } = await import("../src/lib/transcript/stt-engines");
-  const { repairRomanHinglish } = await import("../src/lib/transcript/transliterate");
+  // tsx CJS interop: named destructure of these imports is undefined — use exportFrom.
+  const sttMod = (await import("../src/lib/transcript/stt-engines")) as Record<string, unknown>;
+  const trMod = (await import("../src/lib/transcript/transliterate")) as Record<string, unknown>;
+  const STT_ENGINES = exportFrom<typeof import("../src/lib/transcript/stt-engines").STT_ENGINES>(sttMod, "STT_ENGINES");
+  const repairRomanHinglish = exportFrom<typeof import("../src/lib/transcript/transliterate").repairRomanHinglish>(
+    trMod,
+    "repairRomanHinglish",
+  );
   const languages = t.languages ?? { bcp47: ["en-IN", "hi-IN"], iso: ["en", "hi"], hindi: false };
   const { text } = await STT_ENGINES.gemini.transcribeClip(
     { engine: "gemini", apiKey: t.apiKey, label: "gemini/live" },
@@ -182,7 +189,10 @@ async function consumeTrack(
     chain = chain.then(async () => {
       try {
         const text = await transcribe(pcm, stt());
-        if (!text) return;
+        if (!text) {
+          log("stt empty", participant.identity, `pcm=${pcm.length} samples`);
+          return;
+        }
         await postSegment({ roundTwoId, identity: participant.identity, name: participant.name || participant.identity, text, ...segmentTimes(start, end) });
       } catch (e) {
         log("stt error", participant.identity, e instanceof Error ? e.message : e);
