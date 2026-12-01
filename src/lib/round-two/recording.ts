@@ -186,23 +186,45 @@ const words = (texts: string[]) => texts.reduce((n, t) => n + (t.trim() ? t.trim
 
 /**
  * Use the recording transcript instead of the live one?
- *  - no live transcript at all → yes, whenever the recording has candidate speech;
+ *  - no live transcript at all → yes whenever the recording has any speech (cand or panel);
  *  - otherwise only when most clips were transcribed and it keeps ≥ 60% of the
  *    live candidate words (same rule as round 1's automatic pass).
  */
 export function shouldUseRecordingTranscript(input: {
   liveCandidateTexts: string[];
   recordingCandidateTexts: string[];
+  /** Interviewer / panel track words (optional; used when live is empty). */
+  recordingPanelTexts?: string[];
   clipsTotal: number;
   clipsMissed: number;
 }): { use: boolean; reason: string } {
   const rec = words(input.recordingCandidateTexts);
+  const panel = words(input.recordingPanelTexts ?? []);
   const live = words(input.liveCandidateTexts);
-  if (rec === 0) return { use: false, reason: "no candidate speech in the recording" };
+  if (rec === 0 && panel === 0) return { use: false, reason: "no speech in the recording" };
   if (live === 0) return { use: true, reason: "no live transcript" };
+  // Live already has candidate speech; recording must also have candidate speech to replace it.
+  if (rec === 0) return { use: false, reason: "no candidate speech in the recording" };
   if (input.clipsTotal > 0 && input.clipsMissed / input.clipsTotal > 0.3) {
     return { use: false, reason: `${input.clipsMissed} of ${input.clipsTotal} clips could not be transcribed` };
   }
   if (rec < live * 0.6) return { use: false, reason: `recording kept ${rec} of ${live} live words` };
   return { use: true, reason: `recording ${rec} words vs live ${live}` };
+}
+
+/**
+ * One poll of the post-end upload wait: empty folder is never "stable" (parts may still be in flight).
+ * Done after two consecutive polls with the same non-zero part count.
+ */
+export function finalPartsWaitStep(
+  partCount: number,
+  last: number,
+  stable: number,
+): { last: number; stable: number; done: boolean } {
+  if (partCount <= 0) return { last: 0, stable: 0, done: false };
+  if (partCount === last) {
+    const next = stable + 1;
+    return { last: partCount, stable: next, done: next >= 2 };
+  }
+  return { last: partCount, stable: 0, done: false };
 }

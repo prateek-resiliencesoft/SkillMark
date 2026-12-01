@@ -1260,7 +1260,9 @@ export const roundTwoRouter = router({
         })
         .eq("id", r.id);
       if (liveKitConfig()) await closeRoom(r.livekitRoom);
-      if (wasLive) void runRoundTwoReport(r.id);
+      // Brief delay so the candidate tab can flush its last cand/panel parts before
+      // prepareRoundTwoMedia starts waiting / listing keys (avoids empty transcript).
+      if (wasLive) setTimeout(() => void runRoundTwoReport(r.id), 3_000);
       return { ok: true };
     }),
 

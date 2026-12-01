@@ -606,6 +606,7 @@ async function closeAbandonedRounds(): Promise<void> {
     if (closed?.length) {
       log.info("auto-ended stale round 2", r.id);
       await closeRoom(r.livekitRoom as string).catch(() => {});
+      setTimeout(() => void runRoundTwoReport(r.id as string), 3_000);
     }
   }
 }
