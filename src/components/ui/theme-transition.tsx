@@ -2,7 +2,11 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useTheme } from "next-themes";
-import { AnimatedThemeToggler, runThemeCircleTransition } from "@/components/ui/animated-theme-toggler";
+import {
+  AnimatedThemeToggler,
+  applyDocumentTheme,
+  runThemeCircleTransition,
+} from "@/components/ui/animated-theme-toggler";
 import { cn } from "@/lib/utils";
 
 interface ThemeTransitionContextType {
@@ -30,7 +34,7 @@ export function ThemeTransitionProvider({ children }: { children: React.ReactNod
   const setThemeWithTransition = useCallback(
     (target: "light" | "dark", origin?: { x: number; y: number }) => {
       const current = (resolvedTheme || theme || "light") as "light" | "dark";
-      if (current === target || isTransitioning || document.documentElement.dataset.themeVt === "active") {
+      if (current === target || isTransitioning) {
         return;
       }
 
@@ -42,7 +46,11 @@ export function ThemeTransitionProvider({ children }: { children: React.ReactNod
         x,
         y,
         durationMs: TRANSITION_MS,
-        applyTheme: () => setTheme(target),
+        applyTheme: () => {
+          // Class must flip inside the VT callback; setTheme alone is async.
+          applyDocumentTheme(target);
+          setTheme(target);
+        },
       });
       window.setTimeout(() => setIsTransitioning(false), TRANSITION_MS + 80);
     },

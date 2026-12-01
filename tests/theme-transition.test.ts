@@ -22,6 +22,8 @@ test("Animated theme toggler runs View Transition circle wipe", () => {
   assert.match(content, /view-transition-new\(root\)/);
   assert.match(content, /ease-in/);
   assert.match(content, /clipPath/);
+  assert.match(content, /applyDocumentTheme/);
+  assert.match(content, /fill:\s*["']none["']/);
 });
 
 test("Theme VT CSS blurs old theme and keeps new theme sharp", () => {
