@@ -22,7 +22,7 @@ const CANDIDATES: ProviderCandidate[] = [
 ];
 
 describe("assistant golden evals & security isolation", () => {
-  it("routes entity IDs cleanly from SkillMark URLs", () => {
+  it("routes entity IDs cleanly from ResilienceSoft Interview AI URLs", () => {
     assert.deepEqual(extractRouteEntities("/interviews/11111111-1111-4111-8111-111111111111/edit/sessions", "?session=22222222-2222-4222-8222-222222222222"), {
       interviewId: "11111111-1111-4111-8111-111111111111",
       sessionId: "22222222-2222-4222-8222-222222222222",

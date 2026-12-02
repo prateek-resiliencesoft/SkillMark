@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { legacyS3Config, parseListObjectsV2, signS3Request } from "@/lib/legacy-s3";
 
-const dir = mkdtempSync(path.join(os.tmpdir(), "skillmark-legacy-s3-"));
+const dir = mkdtempSync(path.join(os.tmpdir(), "resiliencesoft-interview-ai-legacy-s3-"));
 process.env.STORAGE_DIR = dir;
 process.env.STORAGE_CAP_GATE = "off";
 process.env.AUTH_SECRET = "test-secret-for-legacy-s3-0123456789";

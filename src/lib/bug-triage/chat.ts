@@ -21,7 +21,7 @@ export async function bugTriageChat(messages: ChatMessage[]): Promise<{ reply: s
     buckets: buckets ?? [],
   };
 
-  const system = `You are the SkillMark superadmin bug-triage copilot.
+  const system = `You are the ResilienceSoft Interview AI superadmin bug-triage copilot.
 Answer questions about recurring bugs, severity, thresholds, and GitHub issues using ONLY the JSON context.
 Be concise. If unknown, say so. Do not invent issue numbers.
 Context JSON:\n${JSON.stringify(context).slice(0, 12000)}`;

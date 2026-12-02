@@ -231,7 +231,7 @@ export default function AiStudioPage() {
         <div>
           <h2 className="text-lg font-semibold tracking-tight">Studio</h2>
           <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-            Pick the model for each SkillMark job (report, voice, CV…). First hop runs first; later hops are
+            Pick the model for each ResilienceSoft Interview AI job (report, voice, CV…). First hop runs first; later hops are
             backups. Prices use catalog FX{" "}
             <span className="font-medium text-foreground">₹{usdInr}/USD</span>
             {catalog.data?.pricesAsOf

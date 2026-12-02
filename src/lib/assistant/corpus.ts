@@ -95,7 +95,7 @@ function loadInAppDocs(): KbDocInput[] {
 function loadApiDocs(): KbDocInput[] {
   const out: KbDocInput[] = [];
   try {
-    const spec = buildOpenApiSpec("https://skillmark.local");
+    const spec = buildOpenApiSpec("https://resiliencesoft-interview-ai.local");
     for (const op of listOperations(spec)) {
       const paramsText = op.params.map((p) => `${p.name} (${p.in})`).join(", ");
       const content = [

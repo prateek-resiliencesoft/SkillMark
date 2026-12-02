@@ -1,13 +1,13 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
-const g = globalThis as typeof globalThis & { __skillmarkAssistantDevSecret?: string };
+const g = globalThis as typeof globalThis & { __resiliencesoftInterviewAiAssistantDevSecret?: string };
 
 export function getAssistantInternalSecret(): string | null {
   const s = process.env.ASSISTANT_INTERNAL_SECRET?.trim();
   if (s) return s;
   if (process.env.NODE_ENV !== "production") {
-    g.__skillmarkAssistantDevSecret ??= randomBytes(32).toString("hex");
-    return g.__skillmarkAssistantDevSecret;
+    g.__resiliencesoftInterviewAiAssistantDevSecret ??= randomBytes(32).toString("hex");
+    return g.__resiliencesoftInterviewAiAssistantDevSecret;
   }
   return null;
 }

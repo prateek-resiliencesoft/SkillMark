@@ -1083,7 +1083,7 @@ function SessionDetail({
       {rounds.hasRound2 && <RoundSwitcher state={rounds} className="mb-4 rounded-xl border" />}
       <ResizableSplit
         open={cvOpen && !!candidateId}
-        storageKey="skillmark:session-cv-panel-pct:v2"
+        storageKey="resiliencesoft-interview-ai:session-cv-panel-pct:v2"
         defaultPanelPct={42}
         minPanelPct={28}
         maxPanelPct={75}

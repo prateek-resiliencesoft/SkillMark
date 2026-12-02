@@ -16,7 +16,7 @@ describe("assistant bridge auth & multi-provider BYOK resolver", () => {
     assert.equal(verifyBridgeSignature(body, String(Date.now() - 10 * 60_000), sig), false);
   });
 
-  it("resolves all 6 SkillMark BYOK providers for live switching without exposing raw keys in model list", () => {
+  it("resolves all 6 ResilienceSoft Interview AI BYOK providers for live switching without exposing raw keys in model list", () => {
     const creds: ResolvedAiCredentials = {
       openai: { apiKeys: ["sk-oa-secret"], from: "org" },
       gemini: { apiKeys: ["AIza-gm-secret"], baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", from: "org" },

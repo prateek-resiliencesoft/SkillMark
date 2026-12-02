@@ -42,7 +42,7 @@ async function handle(req: Request): Promise<Response> {
     logApiUsage(req, auth.status, null);
     return withCors(new Response(body, {
       status: auth.status,
-      headers: { "content-type": "application/json", ...(auth.status === 401 ? { "WWW-Authenticate": 'Bearer realm="skillmark-mcp", error="invalid_token"' } : {}) },
+      headers: { "content-type": "application/json", ...(auth.status === 401 ? { "WWW-Authenticate": 'Bearer realm="resiliencesoft-interview-ai-mcp", error="invalid_token"' } : {}) },
     }));
   }
   if (req.method === "GET" || req.method === "DELETE") {

@@ -1,5 +1,5 @@
 /**
- * W4 recheck: SKILLMARK-AUTH-CLIENTIP-CF-HEADER-SPOOFING (trusted client IP +
+ * W4 recheck: RESILIENCESOFT-INTERVIEW-AI-AUTH-CLIENTIP-CF-HEADER-SPOOFING (trusted client IP +
  * per-account throttling on login / invite-join).
  */
 import assert from "node:assert/strict";

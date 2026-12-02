@@ -110,7 +110,7 @@ export default function AdminErrorLogsPage() {
         actions={
           <AskAiButton
             label="Diagnose with AI"
-            prompt="Inspect the top open error log signatures across SkillMark from the last 7 days and summarize root causes."
+            prompt="Inspect the top open error log signatures across ResilienceSoft Interview AI from the last 7 days and summarize root causes."
           />
         }
       />

@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 
 import { w3Db } from "./sec-w3-db";
 
-const dir = mkdtempSync(path.join(os.tmpdir(), "skillmark-w3-forms-"));
+const dir = mkdtempSync(path.join(os.tmpdir(), "resiliencesoft-interview-ai-w3-forms-"));
 process.env.STORAGE_DIR = dir;
 process.env.STORAGE_CAP_GATE = "off";
 process.env.AUTH_SECRET = "test-secret-for-w3-forms-0123456789";
@@ -31,7 +31,7 @@ async function serve(key: string, body: Buffer, contentType: string) {
   return { get: await GET(new Request(url), { params }), head: await HEAD(new Request(url, { method: "HEAD" }), { params }) };
 }
 
-describe("SKILLMARK-FILES-INLINE-MIME-XSS", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-FILES-INLINE-MIME-XSS", () => {
   it("serves stored HTML/SVG as a sandboxed, non-sniffed attachment", async () => {
     for (const [name, type] of [
       ["x.html", "text/html"],
@@ -62,7 +62,7 @@ describe("SKILLMARK-FILES-INLINE-MIME-XSS", () => {
   });
 });
 
-describe("SKILLMARK-FORMS-UNVALIDATED-FILE-TYPE", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-FORMS-UNVALIDATED-FILE-TYPE", () => {
   const field = (p: Partial<FormField>): FormField => ({ id: "f", key: "doc", type: "document", label: "Doc", required: false, ...p });
   const info = (name: string, bytes: Uint8Array, type = "") => ({
     name,
@@ -121,7 +121,7 @@ function multipartRequest(form: FormData) {
   return new Request("http://app.test/api/public/forms/frm_abcdefgh", { method: "POST", body: form });
 }
 
-describe("SKILLMARK-FORMS-MULTIPART-DOS", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-FORMS-MULTIPART-DOS", () => {
   it("caps chunked bodies without Content-Length while streaming", async () => {
     const { parseSubmissionRequest, MAX_REQUEST_BYTES } = await import("@/server/integrations/applications");
     const chunk = new Uint8Array(1024 * 1024);
@@ -188,7 +188,7 @@ describe("SKILLMARK-FORMS-MULTIPART-DOS", () => {
   });
 });
 
-describe("SKILLMARK-FORMS-UPLOAD-COLLISION-ORPHAN", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-FORMS-UPLOAD-COLLISION-ORPHAN", () => {
   const ORG = "org-forms";
   const fields: FormField[] = [
     { id: "1", key: "full_name", type: "short_text", label: "Name", required: true },
@@ -265,7 +265,7 @@ describe("SKILLMARK-FORMS-UPLOAD-COLLISION-ORPHAN", () => {
   });
 });
 
-describe("SKILLMARK-AUTH-CLIENTIP-CF-HEADER-SPOOFING (applications / public forms)", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-AUTH-CLIENTIP-CF-HEADER-SPOOFING (applications / public forms)", () => {
   it("applications.clientIp ignores a client-supplied CF-Connecting-IP", async () => {
     const { clientIp } = await import("@/server/integrations/applications");
     delete process.env.TRUST_CF_CONNECTING_IP;

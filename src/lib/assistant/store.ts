@@ -744,12 +744,12 @@ export class AssistantStore {
   }
 }
 
-const g = globalThis as typeof globalThis & { __skillmarkAssistantStore?: AssistantStore };
+const g = globalThis as typeof globalThis & { __resiliencesoftInterviewAiAssistantStore?: AssistantStore };
 
 export function getAssistantStore(): AssistantStore {
-  if (!g.__skillmarkAssistantStore) {
-    const dbPath = process.env.ASSISTANT_DB_PATH?.trim() || path.join(os.tmpdir(), "skillmark-assistant.db");
-    g.__skillmarkAssistantStore = new AssistantStore(dbPath);
+  if (!g.__resiliencesoftInterviewAiAssistantStore) {
+    const dbPath = process.env.ASSISTANT_DB_PATH?.trim() || path.join(os.tmpdir(), "resiliencesoft-interview-ai-assistant.db");
+    g.__resiliencesoftInterviewAiAssistantStore = new AssistantStore(dbPath);
   }
-  return g.__skillmarkAssistantStore;
+  return g.__resiliencesoftInterviewAiAssistantStore;
 }

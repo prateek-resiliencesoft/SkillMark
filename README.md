@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://resiliencesoftinterview.com">
-    <img src="public/images/skillmark-logo.png" alt="Resiliencesoft Interview AI" width="80" height="80" />
+    <img src="public/images/resiliencesoft-interview-ai-logo.png" alt="Resiliencesoft Interview AI" width="80" height="80" />
   </a>
 </p>
 

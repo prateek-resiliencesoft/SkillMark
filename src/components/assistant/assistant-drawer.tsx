@@ -593,7 +593,7 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
           <div className="flex flex-col items-center justify-center py-6 text-center">
             <DottedThinkingOrb state="idle" size={76} className="mb-3" />
             <p className="text-sm font-semibold text-foreground">
-              {audience === "admin" ? "Platform Ops Co-pilot" : "How can I help in SkillMark?"}
+              {audience === "admin" ? "Platform Ops Co-pilot" : "How can I help in ResilienceSoft Interview AI?"}
             </p>
             <p className="mt-1 max-w-xs text-xs text-muted-foreground">
               Ask docs & API questions, drop CV PDFs to build a hiring batch, switch Groq/Gemini/ChatGPT live, or inspect errors.

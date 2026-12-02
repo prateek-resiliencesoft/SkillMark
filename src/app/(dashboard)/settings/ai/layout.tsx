@@ -37,7 +37,7 @@ export default function AiSettingsLayout({ children }: { children: React.ReactNo
       <div>
         <h1 className="text-2xl font-bold tracking-tight">AI Settings</h1>
         <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-          One place for keys and which model each part of SkillMark uses.
+          One place for keys and which model each part of ResilienceSoft Interview AI uses.
         </p>
       </div>
 

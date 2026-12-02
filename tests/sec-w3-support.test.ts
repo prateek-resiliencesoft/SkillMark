@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 
 import { w3Db } from "./sec-w3-db";
 
-const dir = mkdtempSync(path.join(os.tmpdir(), "skillmark-w3-support-"));
+const dir = mkdtempSync(path.join(os.tmpdir(), "resiliencesoft-interview-ai-w3-support-"));
 process.env.STORAGE_DIR = dir;
 process.env.STORAGE_CAP_GATE = "off";
 process.env.AUTH_SECRET = "test-secret-for-w3-support-0123456789";
@@ -54,7 +54,7 @@ async function ticket(files: { name: string; bytes: number; type?: string }[]) {
   });
 }
 
-describe("SKILLMARK-STORAGE-UNBOUNDED-SUPPORT-QUOTA-EXHAUSTION", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-STORAGE-UNBOUNDED-SUPPORT-QUOTA-EXHAUSTION", () => {
   it("rejects too many attachments, oversized files and oversized bodies", async () => {
     const { POST, db } = await setup();
     assert.equal((await POST(await ticket(Array.from({ length: 6 }, (_, i) => ({ name: `${i}.png`, bytes: 10 }))))).status, 400);
