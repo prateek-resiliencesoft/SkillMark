@@ -10,6 +10,7 @@
 import { ProductLogo } from "@/components/ui/product-logo";
 import { BrandWordmark } from "@/components/ui/brand-wordmark";
 import { Button } from "@/components/ui/button";
+import { ThemeSwitcherButton } from "@/components/ui/theme-transition";
 import { AssistantProvider, useAssistant } from "@/components/assistant/assistant-provider";
 import { AssistantDrawer } from "@/components/assistant/assistant-drawer";
 import { AssistantCommandPalette } from "@/components/assistant/command-palette";
@@ -92,30 +93,40 @@ function navActive(pathname: string, href: string, exact?: boolean) {
   return pathname === href || pathname.startsWith(href + "/");
 }
 
-function AdminAssistantActions() {
+function AdminAssistantActions({ compact = false }: { compact?: boolean }) {
   const { open, setOpen, setCommandOpen } = useAssistant();
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex shrink-0 items-center gap-1.5">
+      {!compact ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setCommandOpen(true)}
+          className="h-8 gap-1.5 px-2.5 text-[11px] text-muted-foreground"
+          title="Command Palette (Ctrl+K)"
+        >
+          <Search className="h-3 w-3" />
+          <kbd className="font-sans">⌘K</kbd>
+        </Button>
+      ) : null}
+      <ThemeSwitcherButton className="h-8 w-8" />
       <Button
         type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => setCommandOpen(true)}
-        className="h-7 gap-1.5 px-2 text-[11px] text-muted-foreground"
-        title="Command Palette (Ctrl+K)"
-      >
-        <Search className="h-3 w-3" />
-        <kbd className="font-sans">⌘K</kbd>
-      </Button>
-      <Button
-        type="button"
-        variant={open ? "default" : "secondary"}
+        variant={open ? "default" : "outline"}
         size="sm"
         onClick={() => setOpen(!open)}
-        className="h-7 gap-1 px-2.5 text-[11px]"
-        title="Toggle Admin AI Co-pilot (Ctrl+/)"
+        aria-pressed={open}
+        aria-label="Toggle Admin AI Co-pilot"
+        className={cn(
+          "h-8 gap-1.5 px-2.5 text-[11px] font-medium transition-colors",
+          open
+            ? "bg-primary text-primary-foreground shadow-sm"
+            : "border-primary/30 bg-primary/10 text-primary hover:bg-primary/15",
+        )}
+        title="Toggle Admin AI Co-pilot (Ctrl+/ · Ctrl+. · Alt+A)"
       >
-        <Sparkles className={open ? "h-3 w-3" : "h-3 w-3 text-primary"} />
+        <Sparkles className="h-3.5 w-3.5 shrink-0" />
         <span>Ask AI</span>
       </Button>
     </div>
@@ -345,7 +356,10 @@ function AdminShellInner({
         </header>
 
         {/* Mobile Horizontal Navigation */}
-        <div className="flex gap-1.5 overflow-x-auto border-b border-border/70 bg-card/80 p-2 backdrop-blur-md dark:border-white/[0.08] dark:bg-zinc-950/80 lg:hidden custom-scrollbar">
+        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-border/70 bg-card/80 p-2 backdrop-blur-md dark:border-white/[0.08] dark:bg-zinc-950/80 lg:hidden custom-scrollbar">
+          <div className="shrink-0 sm:hidden">
+            <AdminAssistantActions compact />
+          </div>
           {ALL_ITEMS.map((item) => {
             const active = navActive(pathname, item.href, item.exact);
             return (

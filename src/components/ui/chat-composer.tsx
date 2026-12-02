@@ -524,9 +524,10 @@ export function ChatComposer({
         </div>
       </div>
       <p className="mt-1.5 text-center text-[11px] text-zinc-400 dark:text-zinc-500">
-        <kbd className="font-sans font-medium text-zinc-500 dark:text-zinc-400">Enter</kbd> to send ·{" "}
-        <kbd className="font-sans font-medium text-zinc-500 dark:text-zinc-400">Shift + Enter</kbd> new line ·{" "}
-        <kbd className="font-sans font-medium text-zinc-500 dark:text-zinc-400">Ctrl + K</kbd> commands
+        <kbd className="font-sans font-medium text-zinc-500 dark:text-zinc-400">Enter</kbd> send ·{" "}
+        <kbd className="font-sans font-medium text-zinc-500 dark:text-zinc-400">Ctrl+/</kbd> or{" "}
+        <kbd className="font-sans font-medium text-zinc-500 dark:text-zinc-400">Alt+A</kbd> toggle ·{" "}
+        <kbd className="font-sans font-medium text-zinc-500 dark:text-zinc-400">Ctrl+K</kbd> commands
       </p>
     </div>
   );
