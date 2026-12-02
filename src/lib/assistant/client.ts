@@ -119,6 +119,14 @@ export async function proxyOrRunChatStream(opts: {
         controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
       };
       emit({ type: "thread", thread });
+      // SSE comment frames keep proxies/browsers from dropping the stream while a slow model call is in flight.
+      const heartbeat = setInterval(() => {
+        try {
+          controller.enqueue(encoder.encode(": ping\n\n"));
+        } catch {
+          clearInterval(heartbeat);
+        }
+      }, 10_000);
       try {
         await runAssistantGraph({
           store,
@@ -136,6 +144,7 @@ export async function proxyOrRunChatStream(opts: {
       } catch (err) {
         emit({ type: "error", error: err instanceof Error ? err.message : "Assistant error" });
       } finally {
+        clearInterval(heartbeat);
         controller.close();
       }
     },

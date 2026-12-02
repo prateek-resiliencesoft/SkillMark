@@ -11,7 +11,7 @@ import {
 import { normalizeGeminiModel } from "@/lib/ai/gemini-models";
 import type { AvailableModelOption, ProviderCandidate } from "./types";
 
-const PROVIDER_LABELS: Record<AiProviderId, string> = {
+export const PROVIDER_LABELS: Record<AiProviderId, string> = {
   openai: "OpenAI",
   gemini: "Gemini",
   nvidia: "NVIDIA",

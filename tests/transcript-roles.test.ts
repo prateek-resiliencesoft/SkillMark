@@ -6,11 +6,13 @@ import {
   alignCandidateTurns,
   buildEchoIndex,
   isInterviewerEcho,
+  micClipsToTurns,
   planTranscriptReplacement,
   stripInterviewerEcho,
   type StoredMessage,
   type TranscribedTurn,
 } from "@/lib/transcript/align";
+import { mergeSpeechSegments } from "@/lib/transcript/stt-pipeline";
 
 const Q1 = "Welcome Neeraj! Could you briefly introduce yourself and your work at MindPath Technologies?";
 const Q2 = "On the Ebotify platform you rebuilt the frontend using a micro frontend architecture. What challenges did you face?";
@@ -186,6 +188,50 @@ test("summary prompt: resume and notes are delimited as untrusted data", () => {
   assert.match(sys, /<<<BEGIN_CANDIDATE_NOTES>>>/);
   assert.match(sys, /<<<BEGIN_RESUME_CV>>>/);
   assert.match(sys, /<<<END_UNTRUSTED_CANDIDATE_DATA>>>/);
+});
+
+test("micClipsToTurns: candidate intro starting slightly before assistant[0] end still lands AFTER intro", () => {
+  const t0 = Date.parse("2026-12-01T10:00:00.000Z");
+  const assistantRowsSeq: StoredMessage[] = [
+    { id: "a1", role: "ASSISTANT", content: Q1, timestamp: new Date(t0 + 14_200).toISOString(), questionId: "q1", transcription: null },
+    { id: "a2", role: "ASSISTANT", content: Q2, timestamp: new Date(t0 + 40_000).toISOString(), questionId: "q2", transcription: null },
+  ];
+  const assistantMs = assistantRowsSeq.map((r) => Date.parse(r.timestamp));
+  const turns = micClipsToTurns(
+    [
+      // Leading breath / barge-in / padMs pulls startMs to 11.15s (< 14.2s - 1s),
+      // while the candidate actually speaks through 26.0s (after the intro).
+      { startMs: t0 + 11_150, endMs: t0 + 26_000, text: "Hi, I am Neeraj, working as a software engineer." },
+      // Quick reply starting 1.5s before Q2 tts_ended (38.5s..52.0s).
+      { startMs: t0 + 38_500, endMs: t0 + 52_000, text: "The main challenge was micro frontend state sharing." },
+    ],
+    assistantMs,
+  );
+  assert.deepEqual(
+    turns.map((t) => t.afterLine),
+    [1, 2],
+  );
+  const plan = planTranscriptReplacement(assistantRowsSeq, turns);
+  const merged = [...assistantRowsSeq, ...plan.insert].sort(
+    (a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp),
+  );
+  assert.deepEqual(
+    merged.map((m) => m.role),
+    ["ASSISTANT", "USER", "ASSISTANT", "USER"],
+  );
+});
+
+test("mergeSpeechSegments: never merges candidate segments across an interviewer turn boundary", () => {
+  const raw = [
+    { startSec: 15, endSec: 25 },
+    { startSec: 26.5, endSec: 32 }, // same answer (1.5s pause, no interviewer line between)
+    { startSec: 34.5, endSec: 45 }, // next answer (2.5s gap, but interviewer spoke at 33.2s)
+  ];
+  const merged = mergeSpeechSegments(raw, 3, 55, [14, 33.2]);
+  assert.deepEqual(merged, [
+    { startSec: 15, endSec: 32 },
+    { startSec: 34.5, endSec: 45 },
+  ]);
 });
 
 test("summary prompt: code snippets include stable id for evaluation matching", () => {

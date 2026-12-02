@@ -17,7 +17,8 @@ import { tailorCandidates } from "@/server/candidate-tailoring";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { getUserById } from "@/lib/users";
 import type { SessionUser } from "@/lib/auth-session";
-import { buildCandidatesFromResolved, toAvailableModels } from "./byok";
+import { buildCandidatesFromResolved } from "./byok";
+import { listConnectedProviderModels } from "./model-catalog";
 import { canCallerUseTool, findToolDef, validateToolArgs } from "./tools/catalog";
 import type {
   AssistantAudience,
@@ -120,7 +121,7 @@ export async function listSafeAssistantModels(
   audience: AssistantAudience,
 ): Promise<AvailableModelOption[]> {
   const candidates = await resolveAssistantCandidates(orgId, audience);
-  return toAvailableModels(candidates);
+  return listConnectedProviderModels(candidates);
 }
 
 export async function executeAssistantTool(

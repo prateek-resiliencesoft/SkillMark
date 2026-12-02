@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowUp,
@@ -210,6 +210,7 @@ export function ChatComposer({
   const currentModel = models.find((m) => m.id === selectedModelId) ?? models[0];
   const canSend = (text.trim().length > 0 || attachments.length > 0) && !sending && !uploadingFiles;
   const nearLimit = text.length > maxLength * 0.9;
+  const showCounter = text.length >= maxLength * 0.75;
 
   return (
     <div className={cn("w-full", className)}>
@@ -433,28 +434,36 @@ export function ChatComposer({
                     {...popoverMotion}
                     role="listbox"
                     aria-label="Choose BYOK model"
-                    className={cn(POPOVER, "left-0 max-h-64 w-64 overflow-y-auto")}
+                    className={cn(POPOVER, "left-0 max-h-80 w-72 overflow-y-auto")}
                   >
-                    {models.map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        role="option"
-                        aria-selected={m.id === currentModel.id}
-                        onClick={() => {
-                          onSelectModel?.(m);
-                          modelPop.setOpen(false);
-                          textareaRef.current?.focus();
-                        }}
-                        className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                      >
-                        <LevelBars level={m.level} className="mt-1 shrink-0" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-xs font-medium text-zinc-800 dark:text-zinc-100">{m.label}</span>
-                          <span className="block truncate text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">{m.description}</span>
-                        </span>
-                        {m.id === currentModel.id && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-500 dark:text-zinc-400" />}
-                      </button>
+                    {models.map((m, idx) => (
+                      <Fragment key={m.id}>
+                        {m.provider && m.provider !== models[idx - 1]?.provider ? (
+                          <div className="sticky top-0 z-10 -mx-1 bg-white/95 px-3 pb-1 dark:bg-zinc-900/95 pt-2 text-[10px] font-semibold uppercase tracking-wide text-zinc-400 backdrop-blur dark:text-zinc-500">
+                            {m.label.split(" · ")[0]}
+                          </div>
+                        ) : null}
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={m.id === currentModel.id}
+                          onClick={() => {
+                            onSelectModel?.(m);
+                            modelPop.setOpen(false);
+                            textareaRef.current?.focus();
+                          }}
+                          className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        >
+                          <LevelBars level={m.level} className="mt-1 shrink-0" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-medium text-zinc-800 dark:text-zinc-100">
+                              {m.provider ? (m.model ?? m.label) : m.label}
+                            </span>
+                            <span className="block truncate text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">{m.description}</span>
+                          </span>
+                          {m.id === currentModel.id && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-500 dark:text-zinc-400" />}
+                        </button>
+                      </Fragment>
                     ))}
                   </motion.div>
                 )}
@@ -467,9 +476,10 @@ export function ChatComposer({
               "ml-auto mr-1.5 hidden text-[11px] tabular-nums transition-colors sm:inline",
               nearLimit ? "text-amber-500 dark:text-amber-400" : "text-zinc-400 dark:text-zinc-500",
             )}
-            aria-label={`${text.length} of ${maxLength} characters`}
+            aria-live="polite"
+            aria-label={showCounter ? `${text.length} of ${maxLength} characters` : undefined}
           >
-            {text.length}/{maxLength}
+            {showCounter ? `${text.length}/${maxLength}` : null}
           </span>
 
           <motion.button

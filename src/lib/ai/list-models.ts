@@ -10,6 +10,7 @@ export async function listProviderModels(opts: {
   provider: AiProviderId;
   apiKey: string;
   baseUrl?: string | null;
+  signal?: AbortSignal;
 }): Promise<ListedModel[]> {
   const { provider, apiKey } = opts;
   if (!apiKey?.trim()) return [];
@@ -20,6 +21,7 @@ export async function listProviderModels(opts: {
         "x-api-key": apiKey,
         "anthropic-version": "2023-06-01",
       },
+      signal: opts.signal,
     });
     if (!res.ok) throw new Error(`Anthropic models HTTP ${res.status}`);
     const body = (await res.json()) as { data?: { id?: string; display_name?: string }[] };
@@ -41,6 +43,7 @@ export async function listProviderModels(opts: {
   const url = `${base}/models`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${apiKey}` },
+    signal: opts.signal,
   });
   if (!res.ok) throw new Error(`${provider} models HTTP ${res.status}`);
   const body = (await res.json()) as { data?: { id?: string }[] };

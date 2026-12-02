@@ -245,6 +245,10 @@ export function useVoice({
   const jitterTargetMsRef = useRef<number>(JITTER_BUFFER_TARGET_MS);
   /** True between the first chunk of an AI reply and its end (for gap counting). */
   const aiReplyPlayingRef = useRef(false);
+  /** Epoch ms when the current buffered AI reply began arriving (0 when buffer is empty). */
+  const assistantTurnStartedAtRef = useRef(0);
+  /** Monotonic floor (epoch ms) so tracked messages never sort out of spoken order. */
+  const lastTrackedTsMsRef = useRef(0);
   const underrunsThisReplyRef = useRef(0);
   const playbackReportsRef = useRef(0);
   const bargeInReportsRef = useRef(0);
@@ -697,13 +701,16 @@ export function useVoice({
   );
 
   const trackMessage = useCallback(
-    (msg: Omit<TrackedMessage, "timestamp" | "seq" | "id">) => {
+    (msg: Omit<TrackedMessage, "timestamp" | "seq" | "id">, timestampMs?: number) => {
       msgSeqRef.current += 1;
       recentLinesRef.current = [...recentLinesRef.current, { role: msg.role, text: msg.content }].slice(-12);
+      const rawMs = typeof timestampMs === "number" && Number.isFinite(timestampMs) && timestampMs > 0 ? timestampMs : Date.now();
+      const tsMs = Math.max(rawMs, lastTrackedTsMsRef.current + 1);
+      lastTrackedTsMsRef.current = tsMs;
       trackedMessagesRef.current.push({
         ...msg,
         id: newMessageId(),
-        timestamp: new Date().toISOString(),
+        timestamp: new Date(tsMs).toISOString(),
         seq: msgSeqRef.current,
       });
     },
@@ -855,7 +862,7 @@ export function useVoice({
    * so a reload or reconnect can resume from the server.
    */
   const saveAssistantLine = useCallback(
-    (raw: string, partial = false): string => {
+    (raw: string, partial = false, startedAtMs?: number): string => {
       const text = partial ? interviewerPartial(raw) : interviewerText(raw);
       if (!text) return "";
       const normalized = text.replace(/\s+/g, " ").trim();
@@ -868,7 +875,7 @@ export function useVoice({
       lastAssistantLineRef.current = text;
       userSpokeSinceAssistantRef.current = false;
       onAIResponse?.(text);
-      trackMessage({ role: "assistant", content: text });
+      trackMessage({ role: "assistant", content: text }, startedAtMs);
       if (incrementalSaveTimerRef.current) clearTimeout(incrementalSaveTimerRef.current);
       incrementalSaveTimerRef.current = setTimeout(() => {
         incrementalSaveTimerRef.current = null;
@@ -881,9 +888,11 @@ export function useVoice({
 
   const commitAssistantBuffer = useCallback((partial = false) => {
     const raw = chatBufferRef.current;
+    const startedAt = assistantTurnStartedAtRef.current;
     chatBufferRef.current = "";
+    assistantTurnStartedAtRef.current = 0;
     if (!raw.trim()) return "";
-    return saveAssistantLine(raw, partial);
+    return saveAssistantLine(raw, partial, startedAt || undefined);
   }, [saveAssistantLine]);
 
   /** Handle JSON messages from relay */
@@ -1031,6 +1040,7 @@ export function useVoice({
         case "chat": {
           const text = extractText(msg.data);
           if (text) {
+            if (!chatBufferRef.current) assistantTurnStartedAtRef.current = Date.now();
             chatBufferRef.current = joinTranscriptChunk(chatBufferRef.current, text);
             setState((s) => ({
               ...s,
@@ -1045,6 +1055,7 @@ export function useVoice({
         case "tts_text": {
           const text = extractText(msg.data);
           if (text) {
+            if (!chatBufferRef.current) assistantTurnStartedAtRef.current = Date.now();
             chatBufferRef.current += (chatBufferRef.current ? " " : "") + text;
             setState((s) => ({
               ...s,
@@ -1085,8 +1096,10 @@ export function useVoice({
             }
           }
           const partialTurn = msg.partial === true;
+          const startedAt = assistantTurnStartedAtRef.current;
           const fullResponse = (partialTurn ? interviewerPartial : interviewerText)(chatBufferRef.current);
           chatBufferRef.current = "";
+          assistantTurnStartedAtRef.current = 0;
           // Keep last transcript visible until next AI speech (replaced by tts_text/chat)
           setState((s) => ({
             ...s,
@@ -1097,7 +1110,7 @@ export function useVoice({
           }));
           // chat_ended and tts_ended often both fire for the same response:
           // saveAssistantLine skips the second one and repeated questions.
-          if (fullResponse) saveAssistantLine(fullResponse);
+          if (fullResponse) saveAssistantLine(fullResponse, partialTurn, startedAt || undefined);
           break;
         }
 

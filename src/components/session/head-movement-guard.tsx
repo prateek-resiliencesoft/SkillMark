@@ -1,6 +1,6 @@
 "use client";
 
-import { Card, CardContent } from "@/components/ui/card";
+import { CandidateDisqualifiedScreen } from "@/components/session/candidate-end-screens";
 import { useHeadMovementDetection } from "@/hooks/use-head-movement-detection";
 import {
   HEAD_STATE_LABEL,
@@ -213,18 +213,5 @@ export function HeadMovementGuard({ enabled, sessionId, onDisqualified }: Props)
 }
 
 export function DisqualifiedScreen() {
-  return (
-    <div className="flex min-h-[100dvh] items-center justify-center bg-muted/30 p-4">
-      <Card className="w-full max-w-md">
-        <CardContent className="py-12 text-center">
-          <Ban className="mx-auto h-16 w-16 text-red-600" />
-          <h2 className="mt-4 text-2xl font-bold">Interview ended — disqualified</h2>
-          <p className="mt-2 text-muted-foreground">
-            Interview ended — disqualified after repeated anti-cheating violations
-            (leaving the page, looking away, or similar). This session cannot be resumed.
-          </p>
-        </CardContent>
-      </Card>
-    </div>
-  );
+  return <CandidateDisqualifiedScreen />;
 }
