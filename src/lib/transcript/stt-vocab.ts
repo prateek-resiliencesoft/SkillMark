@@ -8,9 +8,9 @@
 export const BASE_VOCABULARY: readonly string[] = [
   "CTC", "LPA", "lakh", "lakhs", "crore", "in-hand", "fixed", "variable", "notice period", "serving notice",
   "B.Tech", "M.Tech", "MCA", "BCA", "MBA", "ESOP", "relocation", "work from home", "hybrid",
-  "JavaScript", "TypeScript", "React", "Next.js", "Node.js", "Express", "MongoDB", "PostgreSQL", "MySQL", "Redis",
+  "JavaScript", "TypeScript", "React", "Next.js", "Node.js", "Express", "Express.js", "MongoDB", "Mongoose", "PostgreSQL", "MySQL", "Redis",
   "Python", "Django", "Flask", "FastAPI", "Java", "Spring Boot", "Kotlin", "Swift", "Flutter", "Dart", "Firebase",
-  "AWS", "Azure", "GCP", "Docker", "Kubernetes", "Git", "GitHub", "CI/CD", "REST API", "GraphQL", "SQL",
+  "AWS", "Azure", "GCP", "Docker", "Kubernetes", "Git", "GitHub", "CI/CD", "REST API", "GraphQL", "SQL", "Groq", "OpenAI", "Gemini",
   "Android", "iOS", "Angular", "Vue", "HTML", "CSS", "Tailwind", "Redux", "microservices", "machine learning",
 ];
 

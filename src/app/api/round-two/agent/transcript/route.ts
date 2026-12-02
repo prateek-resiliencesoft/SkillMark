@@ -2,7 +2,13 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { listRoomIdentities, sendToIdentities } from "@/lib/livekit";
 import { createLogger } from "@/lib/logger";
+import {
+  findOverlappingTranscriptSegment,
+  isPartParticipant,
+  type ExistingTranscriptSegment,
+} from "@/lib/round-two/recording";
 import { DATA_TOPICS, USER_IDENTITY_PREFIX, speakerRoleForIdentity } from "@/lib/round-two/types";
+import { compareUserLines } from "@/lib/transcript/dedupe";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { isAgentRequest } from "@/server/round-two/agent-auth";
 import { scheduleTurnCopilot } from "@/server/round-two/copilot";
@@ -52,18 +58,58 @@ export async function POST(req: Request) {
   const origin = round.startedAt ? new Date(round.startedAt as string).getTime() : s.startedAt;
   const startMs = Math.max(0, s.startedAt - origin);
   const endMs = Math.max(startMs, s.endedAt - origin);
-  const { error } = await supabaseAdmin.from("round_two_transcript").insert({
-    roundTwoId: s.roundTwoId,
-    speakerRole,
-    participantId: s.identity,
-    speakerName: speakerRole === "candidate" ? "Candidate" : s.name ?? null,
-    text: s.text,
-    startMs,
-    endMs,
-  });
-  if (error) {
-    log.error("insert failed", s.roundTwoId, s.identity, error.message);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  const speakerName = speakerRole === "candidate" ? "Candidate" : s.name ?? null;
+
+  const { data: nearby } = await supabaseAdmin
+    .from("round_two_transcript")
+    .select('id, "participantId", text, "startMs", "endMs"')
+    .eq("roundTwoId", s.roundTwoId)
+    .eq("speakerRole", speakerRole)
+    .gte("endMs", Math.max(0, startMs - 6_500))
+    .lte("startMs", endMs + 6_500)
+    .limit(50);
+
+  const overlap = findOverlappingTranscriptSegment(
+    { text: s.text, startMs, endMs },
+    (nearby ?? []) as ExistingTranscriptSegment[],
+  );
+
+  if (overlap) {
+    const canUpgradePartRow =
+      isPartParticipant(overlap.participantId) &&
+      compareUserLines(overlap.text, s.text) !== "contained" &&
+      s.text.length >= overlap.text.length;
+    if (!canUpgradePartRow) {
+      return NextResponse.json({ ok: true, deduped: true });
+    }
+    const { error: upErr } = await supabaseAdmin
+      .from("round_two_transcript")
+      .update({
+        participantId: s.identity,
+        speakerName,
+        text: s.text,
+        startMs: Math.min(overlap.startMs, startMs),
+        endMs: Math.max(overlap.endMs, endMs),
+      })
+      .eq("id", overlap.id);
+    if (upErr) {
+      log.error("upgrade overlapping part row failed", s.roundTwoId, s.identity, upErr.message);
+      return NextResponse.json({ error: upErr.message }, { status: 500 });
+    }
+  } else {
+    const { error } = await supabaseAdmin.from("round_two_transcript").insert({
+      roundTwoId: s.roundTwoId,
+      speakerRole,
+      participantId: s.identity,
+      speakerName,
+      text: s.text,
+      startMs,
+      endMs,
+    });
+    if (error) {
+      log.error("insert failed", s.roundTwoId, s.identity, error.message);
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
   }
 
   log.info(
@@ -73,6 +119,7 @@ export async function POST(req: Request) {
     s.identity,
     `${s.text.length} chars`,
     `t=${startMs}-${endMs}ms`,
+    overlap ? "(upgraded live part)" : "",
     s.text.slice(0, 80).replace(/\s+/g, " "),
   );
 

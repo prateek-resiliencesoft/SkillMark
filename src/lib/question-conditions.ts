@@ -120,7 +120,62 @@ export function nextAskableQuestionIndex(
   return i;
 }
 
-/** Soft overlap: generated text is a rewording of premade → replace with exact. */
+const QUESTION_STOP_WORDS = new Set([
+  "the", "and", "for", "that", "this", "with", "from", "your", "you", "are", "was", "were",
+  "have", "has", "had", "will", "would", "could", "should", "can", "did", "does", "what",
+  "when", "where", "which", "who", "whom", "whose", "why", "how", "into", "about", "please",
+  "tell", "walk", "explain", "describe", "share", "give", "briefly", "also", "then",
+  "more", "some", "any", "all", "our", "their", "they", "them", "its",
+]);
+
+function boundedEditDistance(a: string, b: string, maxDist: number): number {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const curr = [i];
+    let rowMin = curr[0];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const v = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr.push(v);
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    prev = curr;
+  }
+  return prev[b.length];
+}
+
+function fuzzyTokensMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) < 6) return false;
+  return boundedEditDistance(a, b, 2) <= 2;
+}
+
+function fuzzyTokenIntersection(a: Set<string>, b: Set<string>): number {
+  const remaining = new Set(b);
+  let hits = 0;
+  for (const t of a) {
+    if (remaining.has(t)) {
+      remaining.delete(t);
+      hits += 1;
+    }
+  }
+  for (const t of a) {
+    if (b.has(t)) continue;
+    for (const r of remaining) {
+      if (fuzzyTokensMatch(t, r)) {
+        remaining.delete(r);
+        hits += 1;
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+/** Soft overlap: generated/evaluated text is a rewording, typo-variant, or shortened form of a question. */
 export function textsOverlap(a: string, b: string): boolean {
   const na = normalizeMatchText(a);
   const nb = normalizeMatchText(b);
@@ -129,14 +184,22 @@ export function textsOverlap(a: string, b: string): boolean {
   const shorter = na.length <= nb.length ? na : nb;
   const longer = na.length <= nb.length ? nb : na;
   if (shorter.length >= 24 && longer.includes(shorter)) return true;
-  // token Jaccard
   const ta = new Set(na.split(" ").filter((w) => w.length > 2));
   const tb = new Set(nb.split(" ").filter((w) => w.length > 2));
   if (ta.size === 0 || tb.size === 0) return false;
-  let inter = 0;
-  for (const t of ta) if (tb.has(t)) inter += 1;
+  const inter = fuzzyTokenIntersection(ta, tb);
   const union = ta.size + tb.size - inter;
-  return union > 0 && inter / union >= 0.72;
+  if (union > 0 && inter / union >= 0.72) return true;
+
+  // Shortened summary of a long multi-sentence question (e.g. trimmed intro/follow-up clauses).
+  const ca = new Set([...ta].filter((w) => !QUESTION_STOP_WORDS.has(w)));
+  const cb = new Set([...tb].filter((w) => !QUESTION_STOP_WORDS.has(w)));
+  const minContent = Math.min(ca.size, cb.size);
+  if (minContent >= 4) {
+    const contentInter = fuzzyTokenIntersection(ca, cb);
+    if (contentInter / minContent >= 0.8) return true;
+  }
+  return false;
 }
 
 export type PremadeExact = {

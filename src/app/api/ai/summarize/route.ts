@@ -2,6 +2,7 @@ import { createLogger } from "@/lib/logger";
 import { recordAiCallErrors } from "@/lib/session-error-log-server";
 import { getAuthUser } from "@/lib/auth";
 import { reportAccess } from "@/lib/report-access";
+import { isLockHeld } from "@/lib/session-report-policy";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { runReportWithTimeout, setReportStatus } from "@/lib/session-report-server";
 import { hasProjectAccess } from "@/server/trpc";
@@ -38,7 +39,7 @@ export async function POST(req: Request) {
 
   const { data: row, error: loadError } = await supabaseAdmin
     .from("sessions")
-    .select("id, interview:interviews!inner(userId, projectId, project:projects(organizationId))")
+    .select('id, status, "reportStatus", "reportStartedAt", interview:interviews!inner(userId, projectId, project:projects(organizationId))')
     .eq("id", sessionId)
     .maybeSingle();
   if (loadError) {
@@ -74,6 +75,10 @@ export async function POST(req: Request) {
   }
 
   try {
+    // Don't race an active background report (which runs recording re-transcription first).
+    if (isLockHeld(row as { status: string; reportStatus?: string | null; reportStartedAt?: string | null }, Date.now())) {
+      return NextResponse.json({ ok: true, pending: true }, { status: 202 });
+    }
     await setReportStatus(sessionId, "GENERATING", { reportStartedAt: new Date().toISOString(), reportError: null });
     const outcome = await runReportWithTimeout(sessionId);
 

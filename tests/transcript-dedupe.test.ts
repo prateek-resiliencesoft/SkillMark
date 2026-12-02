@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { handleVoiceSave } from "@/app/api/voice/save/logic";
-import { compareUserLines, dropRepeatedUserLines, joinTranscriptChunk } from "@/lib/transcript/dedupe";
+import { compareUserLines, dedupeStackedRecordingRows, dropRepeatedUserLines, joinTranscriptChunk } from "@/lib/transcript/dedupe";
 import { shouldResumeAfterClose, silentPcmBase64 } from "@/lib/voice/relay-keepalive";
 
 const ANSWER =
@@ -86,3 +86,30 @@ test("relay keepalive helpers", () => {
   assert.equal(shouldResumeAfterClose(1011, "Internal error encountered."), false);
   assert.equal(shouldResumeAfterClose(1001, ""), true);
 });
+
+test("dedupeStackedRecordingRows collapses concurrent retranscribe duplicates at the same timestamp", () => {
+  const rows = [
+    { id: "a0", role: "ASSISTANT", content: "Tell me about ChatNova.", timestamp: "2026-12-02T10:04:16.000Z", transcription: null },
+    { id: "u1", role: "USER", content: "I am connected API for Gorg API and I can using HTML, CSS, JavaScript, React, for front-end and back-end. I can use Node.js.", timestamp: "2026-12-02T10:04:35.000Z", transcription: "recording" },
+    { id: "u2", role: "USER", content: "I am connected API for Ghosh API and I can using HTML, CSS, JavaScript, React, JS for front-end and back-end. I can use Node.js.", timestamp: "2026-12-02T10:04:35.000Z", transcription: "recording" },
+    { id: "a1", role: "ASSISTANT", content: "How did you handle async responses?", timestamp: "2026-12-02T10:04:54.000Z", transcription: null },
+    { id: "u3", role: "USER", content: "I am using Ghosh API. This is open source free API so I can use", timestamp: "2026-12-02T10:05:02.000Z", transcription: "recording" },
+    { id: "u4", role: "USER", content: "I am using Gorg API. This is open source free API so I can use", timestamp: "2026-12-02T10:05:02.000Z", transcription: "recording" },
+    { id: "u5", role: "USER", content: "No, no, that's not it.", timestamp: "2026-12-02T10:05:09.000Z", transcription: "recording" },
+    { id: "u6", role: "USER", content: "No, no, that's not it.", timestamp: "2026-12-02T10:05:09.000Z", transcription: "recording" },
+  ];
+  const deduped = dedupeStackedRecordingRows(rows);
+  assert.equal(deduped.length, 5);
+  assert.deepEqual(deduped.map((r) => r.role), ["ASSISTANT", "USER", "ASSISTANT", "USER", "USER"]);
+});
+
+test("dedupeStackedRecordingRows keeps legitimate repeated lines at different timestamps and chat lines", () => {
+  const rows = [
+    { id: "u1", role: "USER", content: "Yes ma'am.", timestamp: "2026-12-02T10:07:54.000Z", transcription: "recording" },
+    { id: "u2", role: "USER", content: "Yes, ma'am, I'm here.", timestamp: "2026-12-02T10:07:58.000Z", transcription: "recording" },
+    { id: "u3", role: "USER", content: "Yes ma'am.", timestamp: "2026-12-02T10:08:20.000Z", transcription: null },
+    { id: "u4", role: "USER", content: "Yes ma'am.", timestamp: "2026-12-02T10:08:20.000Z", transcription: "chat" },
+  ];
+  assert.equal(dedupeStackedRecordingRows(rows).length, 4);
+});
+

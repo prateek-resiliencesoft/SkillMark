@@ -5,6 +5,7 @@ import { AiRunHistory } from "@/components/ai/reasoning-timeline";
 import { QuitEarlyBadge } from "@/components/candidates/quit-early-badge";
 import { sessionStatusNote } from "@/lib/session-activity";
 import { LIVE_POLL_MS } from "@/lib/live-poll";
+import { dedupeStackedRecordingRows } from "@/lib/transcript/dedupe";
 import { stripInternalCueText } from "@/lib/transcript/sanitize";
 import { getLanguage as getCodeLanguage } from "@/lib/code-languages";
 import { CodeBlock } from "@/components/code-editor/code-block";
@@ -1277,13 +1278,14 @@ function SessionDetailBody({
       summary.data &&
       summary.data.status === "COMPLETED" &&
       !summary.data.summary &&
+      !reportPending &&
       !(summary.data.insights as { captureFailure?: unknown } | null)?.captureFailure &&
       summary.data.messages.length > 0
     ) {
       autoTriggered.current = true;
       handleGenerateSummary();
     }
-  }, [summary.isLoading, summary.data, handleGenerateSummary]);
+  }, [summary.isLoading, summary.data, reportPending, handleGenerateSummary]);
 
   const handleExportPDF = useCallback(async () => {
     if (!reportRef.current) return;
@@ -1498,7 +1500,7 @@ function SessionDetailBody({
       transcription?: string | null;
       timestamp?: string;
     }[];
-    return msgs
+    const sorted = msgs
       .filter((m) => m.contentType !== "WHITEBOARD" && m.contentType !== "CODE")
       // Hide relay-internal cues ([CODE_UPDATE] …) that older sessions stored as chat lines.
       .map((m) => ({ ...m, content: stripInternalCueText(String(m.content ?? "")) }))
@@ -1510,6 +1512,7 @@ function SessionDetailBody({
         if (ta !== tb) return ta - tb;
         return String(a.id ?? "").localeCompare(String(b.id ?? ""));
       });
+    return dedupeStackedRecordingRows(sorted);
   }, [summary.data?.messages]);
   const [pdfBuilderOpen, setPdfBuilderOpen] = useState(false);
 

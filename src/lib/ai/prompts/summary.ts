@@ -196,7 +196,7 @@ ${candidateContext!.workExperience ? `- Stated experience: ${candidateContext!.w
   // ── Per-question evaluation section ────────────────────────────
   const questionEvalInstruction =
     questions && questions.length > 0
-      ? `6. For EACH interview question, evaluate the participant's response: how well they addressed the question, key strengths, areas for improvement, and a score (1-10). For any [PRESET / NOT SCORED] / Round Preset / bank / screening / logistics question (including Technical Round presets or fixed bank wording), still write a brief evaluation, highlights, and improvements, but set "score" to null. Only assign numeric scores (1-10) to AI-generated complementary technical questions, and do NOT factor [PRESET / NOT SCORED] answers into overall performance.\n`
+      ? `6. For EACH interview question, evaluate the participant's response: how well they addressed the question, key strengths, areas for improvement, and a score (1-10). Copy the exact "question" text verbatim from the numbered Interview Questions list above (do not shorten, reword, or correct typos) and include its 1-based "questionIndex". For any [PRESET / NOT SCORED] / Round Preset / bank / screening / logistics question (including Technical Round presets or fixed bank wording), still write a brief evaluation, highlights, and improvements, but set "score" to null. Only assign numeric scores (1-10) to AI-generated complementary technical questions, and do NOT factor [PRESET / NOT SCORED] answers into overall performance.\n`
       : "";
 
   const questionEvalJsonField =
@@ -204,7 +204,8 @@ ${candidateContext!.workExperience ? `- Stated experience: ${candidateContext!.w
       ? `,
   "questionEvaluations": [
     {
-      "question": "the interview question text",
+      "questionIndex": 1,
+      "question": "exact question text copied verbatim from Interview Questions",
       "score": 8,
       "evaluation": "detailed evaluation of the participant's response to this question",
       "highlights": ["specific strength or notable point"],

@@ -553,6 +553,15 @@ function splitSentences(text: string): string[] {
     .filter(Boolean);
 }
 
+const ADMIN_PLACE_WORD_RE = /^(?:district|distt?|tehsil|taluka|block|division|subdivision|state|city)$/i;
+
+function stripAdminPlaceWords(part: string): string {
+  const words = part.replace(/^[\s\-:]+|[\s\-:.,!?]+$/g, "").split(/\s+/).filter(Boolean);
+  while (words.length > 1 && ADMIN_PLACE_WORD_RE.test(words[0])) words.shift();
+  while (words.length > 1 && ADMIN_PLACE_WORD_RE.test(words[words.length - 1])) words.pop();
+  return words.join(" ");
+}
+
 function cleanPlaceCandidate(raw: string): { city: string; full: string } | null {
   const beforeClause = raw.split(CLAUSE_STOP_RE)[0] ?? "";
   const commaParts = beforeClause
@@ -561,7 +570,7 @@ function cleanPlaceCandidate(raw: string): { city: string; full: string } | null
     .filter(Boolean);
   if (!commaParts.length) return null;
 
-  const firstWords = commaParts[0].split(/\s+/).filter(Boolean).slice(0, 3);
+  const firstWords = stripAdminPlaceWords(commaParts[0]).split(/\s+/).filter(Boolean).slice(0, 3);
   if (!firstWords.length) return null;
 
   const firstLower = firstWords[0].toLowerCase();
@@ -572,23 +581,25 @@ function cleanPlaceCandidate(raw: string): { city: string; full: string } | null
   const cityLower = city.toLowerCase();
   if (city.length < 2 || NON_PLACE_PHRASES.has(cityLower)) return null;
 
-  let full = city;
-  if (commaParts.length > 1) {
-    const regionWords = commaParts[1].split(/\s+/).filter(Boolean).slice(0, 2);
+  const partsOut = [city];
+  for (const rawPart of commaParts.slice(1, 3)) {
+    const regionWords = rawPart.split(/\s+/).filter(Boolean).slice(0, 3);
     const region = regionWords.join(" ");
     const regionLower = region.toLowerCase();
+    const strippedLower = stripAdminPlaceWords(region).toLowerCase();
     if (
       region &&
       region.length >= 2 &&
       !regionWords.some((w) => REGION_STOP_WORDS.has(w.toLowerCase())) &&
       !NON_PLACE_PHRASES.has(regionLower) &&
+      !NON_PLACE_PHRASES.has(strippedLower) &&
       regionLower !== "india" &&
       !/^\d+$/.test(regionLower)
     ) {
-      full = `${city}, ${region}`;
+      partsOut.push(region);
     }
   }
-  return { city, full };
+  return { city, full: partsOut.join(", ") };
 }
 
 function matchPlacePatterns(
@@ -599,6 +610,11 @@ function matchPlacePatterns(
   for (const re of patterns) {
     const m = re.exec(sentence);
     if (!m?.[1]) continue;
+    // Ignore negated mentions like "I am not from Lathpur, Chhattisgarh."
+    const prefixEnd = m[0].indexOf(m[1]);
+    const matchedPrefix = prefixEnd >= 0 ? m[0].slice(0, prefixEnd) : m[0];
+    const priorWindow = `${sentence.slice(Math.max(0, m.index - 16), m.index)}${matchedPrefix}`;
+    if (/\b(?:not|never|nahi+n?)\b/i.test(priorWindow)) continue;
     const place = cleanPlaceCandidate(m[1]);
     if (place) {
       return {
@@ -793,6 +809,17 @@ function extractTargetCityFromQuestionText(text: string): string | null {
   return null;
 }
 
+function candidatePlaceCandidates(loc: CandidateLocation): string[] {
+  const out: string[] = [];
+  const add = (raw: string) => {
+    const cleaned = stripAdminPlaceWords(raw);
+    if (cleaned.length >= 3 && !out.some((x) => x.toLowerCase() === cleaned.toLowerCase())) out.push(cleaned);
+  };
+  add(loc.city);
+  for (const part of loc.full.split(",")) add(part);
+  return out;
+}
+
 /**
  * If `question` asks about relocation and the candidate already told where they live,
  * determine whether the target city matches their current city, differs, or is unspecified.
@@ -813,26 +840,29 @@ export function relocationGuidanceForQuestion(
   // If the candidate already explicitly answered relocation willingness, skip-logic handles it.
   if (facts.relocation) return null;
 
+  const locPlaces = candidatePlaceCandidates(loc);
   const qCombined = [qText, question?.description].filter(Boolean).join(" ");
-  if (textMentionsCity(qCombined, loc.city)) {
+  const directCityHit = locPlaces.find((p) => textMentionsCity(qCombined, p));
+  if (directCityHit) {
     return {
       kind: "same_city",
-      candidateCity: loc.city,
+      candidateCity: directCityHit,
       candidateFull: loc.full,
       candidateSnippet: loc.snippet,
-      targetCity: loc.city,
+      targetCity: directCityHit,
     };
   }
 
   const explicitTarget = extractTargetCityFromQuestionText(qCombined);
   if (explicitTarget) {
-    return textMentionsCity(loc.full, explicitTarget)
+    const targetHit = locPlaces.find((p) => textMentionsCity(explicitTarget, p) || textMentionsCity(loc.full, explicitTarget));
+    return targetHit
       ? {
           kind: "same_city",
-          candidateCity: loc.city,
+          candidateCity: targetHit,
           candidateFull: loc.full,
           candidateSnippet: loc.snippet,
-          targetCity: loc.city,
+          targetCity: targetHit,
         }
       : {
           kind: "different_city",
@@ -847,13 +877,15 @@ export function relocationGuidanceForQuestion(
   const metaCombined = [interviewMeta?.title, interviewMeta?.objective, interviewMeta?.description]
     .filter(Boolean)
     .join(" ");
-  if (textMentionsCity(metaCombined, loc.city) || (facts.jobCity && textMentionsCity(loc.full, facts.jobCity))) {
+  const metaCityHit = locPlaces.find((p) => textMentionsCity(metaCombined, p));
+  if (metaCityHit || (facts.jobCity && textMentionsCity(loc.full, facts.jobCity))) {
+    const matched = metaCityHit ?? loc.city;
     return {
       kind: "same_city",
-      candidateCity: loc.city,
+      candidateCity: matched,
       candidateFull: loc.full,
       candidateSnippet: loc.snippet,
-      targetCity: loc.city,
+      targetCity: matched,
     };
   }
 

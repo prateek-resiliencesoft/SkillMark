@@ -32,6 +32,7 @@ import { mergeQuestionEvaluations } from "@/lib/question-report";
 import { applyQuestionScoreExclusions } from "@/lib/session-score";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { assessCandidateCapture, buildCaptureFailure } from "@/lib/transcript/capture-check";
+import { dedupeStackedRecordingRows } from "@/lib/transcript/dedupe";
 
 const log = createLogger("session-summary");
 
@@ -229,9 +230,11 @@ function buildSummaryGraph() {
       .eq("id", st.sessionId)
       .maybeSingle();
     const organizationId = (sessionMeta?.interview as { project?: { organizationId?: string } } | null)?.project?.organizationId;
-    const textMessages = (allMessages as Msg[])
-      .filter((m) => m.contentType === "TEXT")
-      .map((m) => ({ role: m.role === "USER" ? "user" : "assistant", content: m.content }));
+    const textMessages = dedupeStackedRecordingRows(
+      (allMessages as Msg[]).filter((m) => m.contentType === "TEXT") as Array<
+        Msg & { timestamp?: string; transcription?: string | null }
+      >,
+    ).map((m) => ({ role: m.role === "USER" ? "user" : "assistant", content: m.content }));
     const userTurns = textMessages.filter((m) => m.role === "user").length;
     ctx.note(`${allMessages.length} message(s) · ${userTurns} candidate answer(s)`);
     return { messages: allMessages as Msg[], textMessages, organizationId };

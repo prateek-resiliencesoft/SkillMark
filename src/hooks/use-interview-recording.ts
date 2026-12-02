@@ -589,7 +589,7 @@ export function useInterviewRecording({
 
     // Finish the candidate-only mic track alongside the main recorder (bounded, never throws).
     // Awaited before the recording is finalized, so the transcript rebuild finds the mic parts.
-    const micTrackDone: Promise<void> = micTrackRef.current?.stop(5_000) ?? Promise.resolve();
+    const micTrackDone: Promise<void> = micTrackRef.current?.stop(10_000) ?? Promise.resolve();
 
     // Stop MediaRecorder and collect audio
     let audioUrl: string | undefined;

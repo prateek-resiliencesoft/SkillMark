@@ -23,6 +23,7 @@
  * - The report is regenerated afterwards.
  */
 import { GEMINI_FALLBACK_MODELS, normalizeGeminiModel } from "@/lib/ai/gemini-models";
+import { randomUUID } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdtemp, readFile as readLocalFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -342,7 +343,9 @@ export async function transcribeAudio(
   throw lastErr instanceof Error ? lastErr : new Error("Transcription failed");
 }
 
-const running = new Set<string>();
+// Shared across Next.js route server chunks in the same Node process.
+const g = globalThis as unknown as { __retranscribeRunning?: Set<string> };
+const running = (g.__retranscribeRunning ??= new Set<string>());
 
 /**
  * `auto`: run by the automatic report. Skips sessions already transcribed from
@@ -611,21 +614,15 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
   }
   const model = `${source}: ${usageLabel(usage) || "unknown"}`;
 
-  // Re-read right before writing so a run started meanwhile can't leave stacked rows.
-  const { data: freshRows } = await supabaseAdmin
-    .from("messages")
-    .select("id, role, content, contentType, timestamp, questionId, transcription")
-    .eq("sessionId", sessionId)
-    .eq("contentType", "TEXT")
-    .order("timestamp", { ascending: true });
-  const plan = planTranscriptReplacement((freshRows ?? messages) as StoredMessage[], turns);
-  const aligned = plan.insert;
-  const replaceable = plan.replaced;
+  // Compute aligned timestamps and run clean-up before taking the final DB snapshot,
+  // so long LLM clean-up calls don't widen a concurrent insert race window.
+  const initialPlan = planTranscriptReplacement(messages as StoredMessage[], turns);
+  const aligned = initialPlan.insert;
   if (aligned.length === 0) {
     throw new RetranscribeError("No candidate speech was found in the recording. Nothing was changed.", 422);
   }
   const rawWords = aligned.reduce((n, t) => n + t.text.split(/\s+/).length, 0);
-  if (opts.auto && !recordingTranscriptKeepsWords(replaceable.map((m) => m.content), aligned.map((t) => t.text))) {
+  if (opts.auto && !recordingTranscriptKeepsWords(initialPlan.replaced.map((m) => m.content), aligned.map((t) => t.text))) {
     throw new RetranscribeError(`Recording transcript has only ${rawWords} words; kept the live transcript.`, 422);
   }
 
@@ -655,6 +652,23 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
   const finalTexts = cleanup.texts;
   const candidateWords = finalTexts.reduce((n, t) => n + t.split(/\s+/).length, 0);
 
+  // Re-read right before writing so a run that landed meanwhile is replaced (or skips auto) instead of stacking.
+  const { data: freshRows } = await supabaseAdmin
+    .from("messages")
+    .select("id, role, content, contentType, timestamp, questionId, transcription")
+    .eq("sessionId", sessionId)
+    .eq("contentType", "TEXT")
+    .order("timestamp", { ascending: true });
+  const freshList = (freshRows ?? messages) as StoredMessage[];
+  if (opts.auto && freshList.some((m) => m.role === "USER" && m.transcription === "recording")) {
+    throw new RetranscribeError("Already transcribed from the recording.", 409);
+  }
+  const plan = planTranscriptReplacement(freshList, turns);
+  const replaceable = plan.replaced;
+  if (opts.auto && !recordingTranscriptKeepsWords(replaceable.map((m) => m.content), aligned.map((t) => t.text))) {
+    throw new RetranscribeError(`Recording transcript has only ${rawWords} words; kept the live transcript.`, 422);
+  }
+
   // Back up the rows we are about to replace (none for a session with zero answers).
   let backupPath: string | null = null;
   if (replaceable.length > 0) {
@@ -681,28 +695,42 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
     if (error) throw new RetranscribeError(`Could not back up the old transcript: ${error.message}`, 500);
   }
 
-  // Insert the new candidate lines first, then remove the old ones by id, so a
-  // failed insert never loses the old transcript and a re-run never stacks lines.
-  const { error: insErr } = await supabaseAdmin.from("messages").insert(
-    aligned.map((t, i) => ({
-      sessionId,
-      role: "USER" as const,
-      content: finalTexts[i],
-      contentType: "TEXT" as const,
-      questionId: t.questionId,
-      wordCount: finalTexts[i].split(/\s+/).length,
-      transcription: "recording",
-      timestamp: t.timestamp,
-    })),
-  );
+  // Insert with explicit ids first, then remove every replaceable USER row except our newly inserted ids,
+  // so a failed insert never loses the old transcript and overlapping runs can't stack rows.
+  const insertRows = aligned.map((t, i) => ({
+    id: randomUUID(),
+    sessionId,
+    role: "USER" as const,
+    content: finalTexts[i],
+    contentType: "TEXT" as const,
+    questionId: t.questionId,
+    wordCount: finalTexts[i].split(/\s+/).length,
+    transcription: "recording",
+    timestamp: t.timestamp,
+  }));
+  const insertedIds = new Set<string>(insertRows.map((r) => r.id));
+  const { error: insErr } = await supabaseAdmin.from("messages").insert(insertRows);
   if (insErr) throw new RetranscribeError(`Could not save the new transcript: ${insErr.message}`, 500);
-  if (plan.deleteIds.length > 0) {
+
+  const { data: postRows } = await supabaseAdmin
+    .from("messages")
+    .select("id, role, transcription")
+    .eq("sessionId", sessionId)
+    .eq("role", "USER")
+    .eq("contentType", "TEXT");
+  const deleteIds = new Set<string>(plan.deleteIds);
+  for (const r of (postRows ?? []) as Array<{ id: string; transcription: string | null }>) {
+    if (!insertedIds.has(r.id) && (r.transcription == null || r.transcription === "recording")) {
+      deleteIds.add(r.id);
+    }
+  }
+  if (deleteIds.size > 0) {
     const { error: delErr } = await supabaseAdmin
       .from("messages")
       .delete()
       .eq("sessionId", sessionId)
       .eq("role", "USER")
-      .in("id", plan.deleteIds);
+      .in("id", Array.from(deleteIds));
     if (delErr) throw new RetranscribeError(`Could not replace the old transcript: ${delErr.message}`, 500);
   }
 

@@ -13,6 +13,7 @@
  *   r2snap-{roundTwoId}-{epochMs}.jpg
  */
 import type { RecordingPart, RecordingPartExt, RecordingRun } from "@/lib/recording-parts";
+import { compareUserLines, tokenOverlapRatio } from "@/lib/transcript/dedupe";
 
 export const R2_AUDIO_TRACKS = ["mix", "cand", "panel"] as const;
 export type R2AudioTrack = (typeof R2_AUDIO_TRACKS)[number];
@@ -227,4 +228,136 @@ export function finalPartsWaitStep(
     return { last: partCount, stable: next, done: next >= 2 };
   }
   return { last: partCount, stable: 0, done: false };
+}
+
+// ── Live part STT: continuation headers & agent/part overlap dedupe ──────────
+
+export const isPartParticipant = (participantId: string | null | undefined) =>
+  String(participantId ?? "").startsWith("part:");
+
+export type TranscriptOverlapCandidate = {
+  text: string;
+  startMs: number;
+  endMs: number;
+};
+
+export type ExistingTranscriptSegment = TranscriptOverlapCandidate & {
+  id: string;
+  participantId: string | null | undefined;
+};
+
+const segmentWords = (s: string) => (s.trim() ? s.trim().split(/\s+/).length : 0);
+
+/**
+ * Finds an already-saved row of the same speakerRole whose time window and words
+ * match an incoming live utterance, so `live-part-stt` and the LiveKit agent
+ * never stack duplicate transcript lines.
+ */
+export function findOverlappingTranscriptSegment<T extends ExistingTranscriptSegment>(
+  incoming: TranscriptOverlapCandidate,
+  existing: readonly T[],
+  toleranceMs = 6_000,
+): T | null {
+  if (!incoming.text.trim()) return null;
+  const inWords = segmentWords(incoming.text);
+  for (const row of existing) {
+    if (!row.text.trim()) continue;
+    // Keep separate 1-2 word confirmations ("Yes", "Okay") unless tightly coincident.
+    const maxGap = Math.min(inWords, segmentWords(row.text)) <= 2 ? Math.min(toleranceMs, 2_500) : toleranceMs;
+    if (row.endMs < incoming.startMs - maxGap || row.startMs > incoming.endMs + maxGap) continue;
+    const cmp = compareUserLines(row.text, incoming.text);
+    if (cmp === "same" || cmp === "contained" || cmp === "extends" || cmp === "similar" || tokenOverlapRatio(row.text, incoming.text) >= 0.6) {
+      return row;
+    }
+  }
+  return null;
+}
+
+const WEBM_EBML = [0x1a, 0x45, 0xdf, 0xa3];
+const WEBM_CLUSTER = [0x1f, 0x43, 0xb6, 0x75];
+const WEBM_SYNTH_CLUSTER = new Uint8Array([0x1f, 0x43, 0xb6, 0x75, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xe7, 0x81, 0x00]);
+const MP4_FTYP = [0x66, 0x74, 0x79, 0x70];
+const MP4_MOOF = [0x6d, 0x6f, 0x6f, 0x66];
+
+function findBytes(haystack: Uint8Array, needle: readonly number[], from = 0): number {
+  const limit = haystack.length - needle.length;
+  outer: for (let i = Math.max(0, from); i <= limit; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function startsWithBytes(haystack: Uint8Array, prefix: readonly number[]): boolean {
+  if (haystack.length < prefix.length) return false;
+  for (let i = 0; i < prefix.length; i++) {
+    if (haystack[i] !== prefix[i]) return false;
+  }
+  return true;
+}
+
+function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+/**
+ * Extracts the container init segment from part seq=0 (EBML + Tracks before the first
+ * WebM Cluster, or ftyp + moov before the first fMP4 moof box) so seq>=1 MediaRecorder
+ * continuation slices can be decoded standalone by ffmpeg.
+ */
+export function extractMediaInitHeader(data: Uint8Array, ext: string): Uint8Array | null {
+  const e = ext.toLowerCase();
+  if (e === "webm" || e === "mkv") {
+    const ebml = findBytes(data.subarray(0, Math.min(data.length, 16)), WEBM_EBML);
+    if (ebml < 0) return null;
+    const clusterIdx = findBytes(data, WEBM_CLUSTER, ebml + 32);
+    return clusterIdx > 32 ? data.subarray(0, clusterIdx) : null;
+  }
+  if (e === "mp4" || e === "m4a") {
+    if (data.length < 16 || findBytes(data.subarray(4, 8), MP4_FTYP) !== 0) return null;
+    const moofIdx = findBytes(data, MP4_MOOF, 12);
+    return moofIdx >= 12 ? data.subarray(0, moofIdx - 4) : null;
+  }
+  return null;
+}
+
+/**
+ * Ensures a MediaRecorder audio part starts with a valid container header before
+ * ffmpeg decodes it. Handles cluster-aligned and mid-cluster block-aligned slices.
+ */
+export function ensureDecodablePartBuffer(
+  data: Uint8Array,
+  ext: string,
+  initHeader: Uint8Array | null,
+): Uint8Array {
+  const e = ext.toLowerCase();
+  if (e === "webm" || e === "mkv") {
+    if (findBytes(data.subarray(0, Math.min(data.length, 16)), WEBM_EBML) >= 0) return data;
+    if (!initHeader?.length || !data.length) return data;
+    if (startsWithBytes(data, WEBM_CLUSTER)) return concatBytes([initHeader, data]);
+    // Mid-cluster slice cut on a Matroska SimpleBlock (0xa3) or BlockGroup (0xa0).
+    if (data[0] === 0xa3 || data[0] === 0xa0) return concatBytes([initHeader, WEBM_SYNTH_CLUSTER, data]);
+    const nextCluster = findBytes(data, WEBM_CLUSTER, 0);
+    return nextCluster >= 0
+      ? concatBytes([initHeader, data.subarray(nextCluster)])
+      : concatBytes([initHeader, WEBM_SYNTH_CLUSTER, data]);
+  }
+  if (e === "mp4" || e === "m4a") {
+    if (data.length >= 8 && findBytes(data.subarray(4, 8), MP4_FTYP) === 0) return data;
+    if (!initHeader?.length || !data.length) return data;
+    if (data.length >= 8 && findBytes(data.subarray(4, 8), MP4_MOOF) === 0) return concatBytes([initHeader, data]);
+    const moofIdx = findBytes(data, MP4_MOOF, 4);
+    return moofIdx >= 4 ? concatBytes([initHeader, data.subarray(moofIdx - 4)]) : concatBytes([initHeader, data]);
+  }
+  return initHeader?.length ? concatBytes([initHeader, data]) : data;
 }

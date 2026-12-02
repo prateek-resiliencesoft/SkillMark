@@ -113,7 +113,13 @@ async function claim(row: Row, nowMs: number): Promise<boolean> {
   return Array.isArray(data) && data.length > 0;
 }
 
-const inFlight = new Set<string>();
+// Share across Next.js route server chunks in the same process.
+const g = globalThis as unknown as {
+  __sessionReportInFlight?: Set<string>;
+  __sessionReportMemAttempts?: Map<string, number>;
+  __sessionReportScheduled?: Map<string, ReturnType<typeof setTimeout>>;
+};
+const inFlight = (g.__sessionReportInFlight ??= new Set<string>());
 /** Reports generated at once by this process (sweeps start them without waiting). */
 export const MAX_CONCURRENT_REPORTS = 3;
 
@@ -129,8 +135,8 @@ export function runReportWithTimeout(sessionId: string, ms = REPORT_RUN_TIMEOUT_
   });
 }
 /** Attempt counts when the status columns are missing (pre-migration). */
-const memAttempts = new Map<string, number>();
-const scheduled = new Map<string, ReturnType<typeof setTimeout>>();
+const memAttempts = (g.__sessionReportMemAttempts ??= new Map<string, number>());
+const scheduled = (g.__sessionReportScheduled ??= new Map<string, ReturnType<typeof setTimeout>>());
 
 export type EnsureResult =
   | "generated"
