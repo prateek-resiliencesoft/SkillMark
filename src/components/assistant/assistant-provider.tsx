@@ -217,20 +217,35 @@ export function AssistantProvider({
     if (open) void loadBootstrap();
   }, [open, loadBootstrap]);
 
-  // Global keyboard shortcuts: Cmd/Ctrl + K (Command Palette) & Cmd/Ctrl + / (Assistant Drawer).
+  // Global keyboard shortcuts (capture phase so child inputs/widgets don't swallow them):
+  // - Cmd/Ctrl + K: Command Palette
+  // - Cmd/Ctrl + /, Cmd/Ctrl + ., or Alt + A: Toggle AI Assistant sidecar
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey)) return;
-      if (e.key.toLowerCase() === "k") {
+      const mod = e.metaKey || e.ctrlKey;
+      const isCmdK = mod && (e.code === "KeyK" || e.key.toLowerCase() === "k");
+      if (isCmdK) {
         e.preventDefault();
+        e.stopPropagation();
         setCommandOpen((v) => !v);
-      } else if (e.key === "/") {
+        return;
+      }
+
+      const isSlashToggle =
+        mod &&
+        !e.altKey &&
+        (e.code === "Slash" || e.code === "NumpadDivide" || e.key === "/" || e.key === "?");
+      const isDotToggle = mod && !e.shiftKey && !e.altKey && e.code === "Period";
+      const isAltAToggle = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "KeyA";
+
+      if (isSlashToggle || isDotToggle || isAltAToggle) {
         e.preventDefault();
+        e.stopPropagation();
         setOpen((v) => !v);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => document.removeEventListener("keydown", onKeyDown, { capture: true });
   }, []);
 
   useEffect(() => () => window.clearTimeout(doneTimerRef.current), []);

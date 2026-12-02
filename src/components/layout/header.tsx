@@ -449,33 +449,39 @@ function HeaderTrailingActions() {
       }`}
     >
       {!dialogOpen && assistant ? (
-        <>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => assistant.setCommandOpen(true)}
-            className="hidden h-8 items-center gap-2 px-2.5 text-xs text-muted-foreground sm:inline-flex"
-            title="Command Palette (Ctrl+K)"
-          >
-            <Search className="h-3.5 w-3.5" />
-            <span>Search</span>
-            <kbd className="rounded border bg-muted px-1 text-[10px] font-sans">⌘K</kbd>
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => assistant.setOpen(!assistant.open)}
-            className={`h-8 gap-1.5 px-2 text-xs text-primary hover:bg-primary/10 ${assistant.open ? "bg-primary/15" : ""}`}
-            title="Toggle SkillMark AI (Ctrl+/)"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Ask AI</span>
-          </Button>
-        </>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => assistant.setCommandOpen(true)}
+          className="hidden h-9 items-center gap-2 px-2.5 text-xs text-muted-foreground sm:inline-flex"
+          title="Command Palette (Ctrl+K)"
+        >
+          <Search className="h-3.5 w-3.5" />
+          <span>Search</span>
+          <kbd className="rounded border bg-muted px-1 text-[10px] font-sans">⌘K</kbd>
+        </Button>
       ) : null}
       {!dialogOpen && <ThemeSwitcherButton />}
+      {!dialogOpen && assistant ? (
+        <Button
+          type="button"
+          variant={assistant.open ? "default" : "outline"}
+          size="sm"
+          onClick={() => assistant.setOpen(!assistant.open)}
+          aria-pressed={assistant.open}
+          aria-label="Toggle SkillMark AI Assistant"
+          className={`h-9 gap-1.5 px-2.5 text-xs font-medium transition-colors ${
+            assistant.open
+              ? "bg-primary text-primary-foreground shadow-sm"
+              : "border-primary/30 bg-primary/5 text-primary hover:bg-primary/15"
+          }`}
+          title="Toggle SkillMark AI (Ctrl+/ · Ctrl+. · Alt+A)"
+        >
+          <Sparkles className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden sm:inline">Ask AI</span>
+        </Button>
+      ) : null}
       <TourHeaderButton dialogOpen={dialogOpen} />
     </div>
   );
