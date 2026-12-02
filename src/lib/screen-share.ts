@@ -8,10 +8,7 @@ export const ENTIRE_SCREEN_SURFACE = "monitor";
 
 export type ScreenShareSupport = "available" | "unsupported";
 
-export type ScreenShareStartEvent = {
-  status: string;
-  detail?: Record<string, unknown> | null;
-} | null;
+export type ScreenShareStartEvent = { status: string } | null;
 
 /** True when this browser exposes getDisplayMedia (secure context + API). */
 export function canUseDisplayMedia(mediaDevices?: { getDisplayMedia?: unknown } | null): boolean {
@@ -69,32 +66,18 @@ export function displayMediaOptions(): Record<string, unknown> {
 }
 
 /**
- * The interview UI may render when a live screen share is in hand, in
- * interviewer preview, or on a mobile/browser where getDisplayMedia is unavailable.
+ * The interview UI may render only when a live screen share is in hand,
+ * except interviewer preview (and tests) which skip the device check.
  */
-export function canEnterInterview(opts: {
-  isPreview?: boolean;
-  hasActiveScreenShare: boolean;
-  displayMediaSupported?: boolean;
-}): boolean {
+export function canEnterInterview(opts: { isPreview?: boolean; hasActiveScreenShare: boolean }): boolean {
   if (opts.isPreview) return true;
-  if (opts.displayMediaSupported === false) return true;
   return opts.hasActiveScreenShare;
 }
 
 /**
- * True when the candidate's browser genuinely does not support getDisplayMedia
- * and preflight recorded `status: "skipped"` with `detail.reason === "unsupported"`.
- */
-export function isScreenShareUnsupportedSkip(event: ScreenShareStartEvent | undefined): boolean {
-  return event?.status === "skipped" && event?.detail?.reason === "unsupported";
-}
-
-/**
  * Server start hook: a first begin needs photo + mic + screen_share preflight
- * events (screen_share may be skipped only when the browser does not support
- * getDisplayMedia, e.g. mobile browsers). If the events table cannot be read,
- * do not block. A later resume (interview already began) is not checked here.
+ * events. If the events table cannot be read, do not block.
+ * A later resume (interview already began) is not checked here.
  */
 export function canBeginInterviewFromPreflight(opts: {
   eventsAvailable: boolean;
@@ -105,12 +88,7 @@ export function canBeginInterviewFromPreflight(opts: {
   if (!opts.eventsAvailable) return { ok: true };
   if (opts.latestPhoto?.status !== "done") return { ok: false, error: PHOTO_REQUIRED_START };
   if (opts.latestMic?.status !== "passed") return { ok: false, error: MIC_REQUIRED_START };
-  if (
-    opts.latestScreenShare?.status !== "started" &&
-    !isScreenShareUnsupportedSkip(opts.latestScreenShare)
-  ) {
-    return { ok: false, error: SCREEN_SHARE_REQUIRED_START };
-  }
+  if (opts.latestScreenShare?.status !== "started") return { ok: false, error: SCREEN_SHARE_REQUIRED_START };
   return { ok: true };
 }
 

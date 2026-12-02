@@ -201,9 +201,7 @@ function ScreenShareGateBody({
   children: ReactNode;
 }) {
   const active = useLiveScreenShare();
-  const displayMediaSupported =
-    typeof navigator === "undefined" || canUseDisplayMedia(navigator.mediaDevices);
-  const blocked = !optional && displayMediaSupported && !active;
+  const blocked = !optional && !active;
 
   return (
     <>
