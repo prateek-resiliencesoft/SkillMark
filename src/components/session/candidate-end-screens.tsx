@@ -1,18 +1,100 @@
 "use client";
 
+import { BrandWordmark } from "@/components/ui/brand-wordmark";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { CheckCircle2, Clock, WifiOff } from "lucide-react";
-import { EXPIRED_INVITE_MESSAGE } from "@/lib/session-link";
 import { CandidateFeedback } from "@/components/session/candidate-feedback";
+import { EXPIRED_INVITE_MESSAGE } from "@/lib/session-link";
+import { cn } from "@/lib/utils";
+import { CheckCircle2, Clock, ShieldAlert, WifiOff } from "lucide-react";
 
 export const PRODUCT_SITE_URL = "https://resiliencesoftinterview.com";
 
-function Shell({ children }: { children: React.ReactNode }) {
+type EndScreenTone = "success" | "danger" | "warning";
+
+const TONE_STYLES: Record<
+  EndScreenTone,
+  { bar: string; badge: string; iconBg: string }
+> = {
+  success: {
+    bar: "bg-emerald-500",
+    badge:
+      "bg-emerald-500/10 text-emerald-700 ring-1 ring-emerald-500/20 dark:text-emerald-400",
+    iconBg:
+      "bg-emerald-500/10 text-emerald-600 ring-1 ring-emerald-500/20 dark:text-emerald-400",
+  },
+  danger: {
+    bar: "bg-rose-500",
+    badge:
+      "bg-rose-500/10 text-rose-700 ring-1 ring-rose-500/20 dark:text-rose-400",
+    iconBg:
+      "bg-rose-500/10 text-rose-600 ring-1 ring-rose-500/20 dark:text-rose-400",
+  },
+  warning: {
+    bar: "bg-amber-500",
+    badge:
+      "bg-amber-500/10 text-amber-700 ring-1 ring-amber-500/20 dark:text-amber-400",
+    iconBg:
+      "bg-amber-500/10 text-amber-600 ring-1 ring-amber-500/20 dark:text-amber-400",
+  },
+};
+
+export function EndScreenShell({
+  tone,
+  statusLabel,
+  icon,
+  title,
+  description,
+  children,
+}: {
+  tone: EndScreenTone;
+  statusLabel: string;
+  icon: React.ReactNode;
+  title: string;
+  description: React.ReactNode;
+  children?: React.ReactNode;
+}) {
+  const styles = TONE_STYLES[tone];
+
   return (
-    <div className="flex min-h-[100dvh] items-center justify-center bg-muted/30 p-4">
-      <Card className="w-full max-w-md">
-        <CardContent className="py-12 text-center">{children}</CardContent>
+    <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-gradient-to-b from-muted/50 via-background to-muted/30 px-4 py-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
+      <div className="mb-6 flex justify-center">
+        <BrandWordmark height={36} priority />
+      </div>
+
+      <Card className="w-full max-w-lg overflow-hidden rounded-2xl border-border/70 shadow-lg">
+        <div className={cn("h-1.5 w-full", styles.bar)} />
+        <CardContent className="px-6 py-8 text-center sm:px-8 sm:py-10">
+          <div
+            className={cn(
+              "mx-auto flex h-16 w-16 items-center justify-center rounded-2xl",
+              styles.iconBg,
+            )}
+          >
+            {icon}
+          </div>
+
+          <div className="mt-5">
+            <span
+              className={cn(
+                "inline-flex items-center rounded-full px-3 py-1 text-xs font-medium",
+                styles.badge,
+              )}
+            >
+              {statusLabel}
+            </span>
+          </div>
+
+          <h1 className="mt-3 text-xl font-bold tracking-tight text-foreground sm:text-2xl">
+            {title}
+          </h1>
+
+          <p className="mx-auto mt-2.5 max-w-md text-sm leading-relaxed text-muted-foreground">
+            {description}
+          </p>
+
+          {children}
+        </CardContent>
       </Card>
     </div>
   );
@@ -30,20 +112,80 @@ export function CandidateThankYou({
   inviteToken?: string | null;
 }) {
   return (
-    <Shell>
-      <CheckCircle2 className="mx-auto h-16 w-16 text-secondary-500" />
-      <h2 className="mt-4 text-2xl font-bold">Thank you!</h2>
+    <EndScreenShell
+      tone="success"
+      statusLabel="Interview Completed"
+      icon={<CheckCircle2 className="h-8 w-8" />}
+      title="Thank you for completing your interview!"
+      description="Your responses have been submitted successfully. Our hiring team will review your interview and follow up with you."
+    >
       {timeLimitReached && (
-        <p className="mt-2 text-sm text-amber-600">
-          The session time limit has been reached and the interview was ended automatically.
-        </p>
+        <div className="mt-5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-left text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+          The session time limit was reached, so your interview was automatically
+          saved and concluded.
+        </div>
       )}
-      <p className="mt-2 text-muted-foreground">
-        Your interview is complete. Our team will review your interview and contact you.
-      </p>
-      <p className="mt-6 text-sm text-muted-foreground">You can now close this tab.</p>
-      {sessionId ? <CandidateFeedback sessionId={sessionId} inviteToken={inviteToken} /> : null}
-    </Shell>
+
+      <div className="mt-6 rounded-xl border border-border/60 bg-muted/40 p-4 text-left">
+        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          What happens next
+        </p>
+        <ul className="mt-2.5 space-y-2 text-xs leading-relaxed text-muted-foreground sm:text-sm">
+          <li className="flex items-start gap-2">
+            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+            <span>Your interview recording and answers are safely stored.</span>
+          </li>
+          <li className="flex items-start gap-2">
+            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+            <span>The hiring team will contact you once your review is complete.</span>
+          </li>
+          <li className="flex items-start gap-2">
+            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+            <span>You may safely close this browser tab now.</span>
+          </li>
+        </ul>
+      </div>
+
+      {sessionId ? (
+        <CandidateFeedback sessionId={sessionId} inviteToken={inviteToken} />
+      ) : null}
+    </EndScreenShell>
+  );
+}
+
+/** Shown when a candidate is disqualified due to integrity / proctoring alerts. */
+export function CandidateDisqualifiedScreen() {
+  return (
+    <EndScreenShell
+      tone="danger"
+      statusLabel="Session Ended"
+      icon={<ShieldAlert className="h-8 w-8" />}
+      title="Interview Ended — Disqualified"
+      description="This session was automatically ended after repeated integrity alerts (such as switching tabs or apps, leaving the page, or looking away from the camera)."
+    >
+      <div className="mt-6 rounded-xl border border-border/60 bg-muted/40 p-4 text-left">
+        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          Important information
+        </p>
+        <ul className="mt-2.5 space-y-2 text-xs leading-relaxed text-muted-foreground sm:text-sm">
+          <li className="flex items-start gap-2">
+            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" />
+            <span>This interview session has been closed and cannot be resumed.</span>
+          </li>
+          <li className="flex items-start gap-2">
+            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" />
+            <span>
+              If you believe this occurred by mistake (for example, an incoming call or
+              system notification), please contact your recruiter or hiring coordinator.
+            </span>
+          </li>
+          <li className="flex items-start gap-2">
+            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" />
+            <span>You can safely close this browser tab now.</span>
+          </li>
+        </ul>
+      </div>
+    </EndScreenShell>
   );
 }
 
@@ -63,35 +205,46 @@ export function LinkExpiredScreen({
 }) {
   if (reason === "interrupted" && onRestart) {
     return (
-      <Shell>
-        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400">
-          <WifiOff className="h-7 w-7" />
-        </div>
-        <h2 className="text-xl font-semibold">Your interview was interrupted</h2>
-        <p className="mt-2 text-sm text-muted-foreground">
-          The connection to this interview was lost. You can start it again from this link.
-        </p>
-        <Button className="mt-6" onClick={onRestart}>
+      <EndScreenShell
+        tone="warning"
+        statusLabel="Connection Interrupted"
+        icon={<WifiOff className="h-8 w-8" />}
+        title="Your interview was interrupted"
+        description="The connection to this interview was lost. You can start a fresh attempt using the button below."
+      >
+        <Button size="lg" className="mt-6 w-full sm:w-auto sm:px-8" onClick={onRestart}>
           Start the interview again
         </Button>
-      </Shell>
+      </EndScreenShell>
     );
   }
+
   return (
-    <Shell>
-      <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400">
-        {reason === "interrupted" ? <WifiOff className="h-7 w-7" /> : <Clock className="h-7 w-7" />}
-      </div>
-      <h2 className="text-xl font-semibold">This link has expired</h2>
-      <p className="mt-2 text-sm text-muted-foreground">
-        {reason === "used"
+    <EndScreenShell
+      tone="warning"
+      statusLabel={reason === "interrupted" ? "Session Interrupted" : "Link Unavailable"}
+      icon={
+        reason === "interrupted" ? (
+          <WifiOff className="h-8 w-8" />
+        ) : (
+          <Clock className="h-8 w-8" />
+        )
+      }
+      title="This link has expired"
+      description={
+        reason === "used"
           ? "This interview link can only be used once, and it has already been used."
-          : EXPIRED_INVITE_MESSAGE}
-      </p>
+          : EXPIRED_INVITE_MESSAGE
+      }
+    >
       {reason === "used" && (
-        <p className="mt-3 text-xs text-muted-foreground">{EXPIRED_INVITE_MESSAGE}</p>
+        <div className="mt-5 rounded-xl border border-border/60 bg-muted/40 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+          {EXPIRED_INVITE_MESSAGE}
+        </div>
       )}
-      {reason === "interrupted" && sessionId ? <CandidateFeedback sessionId={sessionId} inviteToken={inviteToken} /> : null}
-    </Shell>
+      {reason === "interrupted" && sessionId ? (
+        <CandidateFeedback sessionId={sessionId} inviteToken={inviteToken} />
+      ) : null}
+    </EndScreenShell>
   );
 }
