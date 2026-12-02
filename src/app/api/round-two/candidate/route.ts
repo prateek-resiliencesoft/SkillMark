@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { checkRateLimit } from "@/lib/api-rate-limit";
 import { clientIp } from "@/lib/client-ip";
+import { sanitizeDeviceInfo } from "@/lib/device-info";
 import { ensureRoom, liveKitConfig, listRoomIdentities, mintRoomToken, sendToIdentities } from "@/lib/livekit";
 import { DATA_TOPICS, USER_IDENTITY_PREFIX, candidateIdentity } from "@/lib/round-two/types";
 import { rejectCrossSiteRequest } from "@/lib/session-access";
@@ -39,7 +40,11 @@ export async function GET(req: Request) {
   });
 }
 
-const JoinBody = z.object({ token: z.string().min(10).max(200), consent: z.literal(true) });
+const JoinBody = z.object({
+  token: z.string().min(10).max(200),
+  consent: z.literal(true),
+  device: z.record(z.string(), z.unknown()).optional(),
+});
 
 /** Candidate join: records consent, returns a lobby token until the host admits them. */
 export async function POST(req: Request) {
@@ -62,6 +67,16 @@ export async function POST(req: Request) {
     .update({ candidateConsentAt: new Date().toISOString() })
     .eq("id", round.id)
     .is("candidateConsentAt", null);
+  if (parsed.data.device) {
+    const cleanDevice = sanitizeDeviceInfo(parsed.data.device);
+    if (Object.keys(cleanDevice).length > 0) {
+      // Best-effort: tolerate unmigrated DB (migration 57 not yet applied) so join never fails.
+      await supabaseAdmin
+        .from("round_two_interviews")
+        .update({ candidateDevice: cleanDevice })
+        .eq("id", round.id);
+    }
+  }
   await ensureRoom(round.livekitRoom as string);
   const admitted = !!round.candidateAdmittedAt && round.status === "live";
   const name = (round.candidate as unknown as { name: string }).name || "Candidate";

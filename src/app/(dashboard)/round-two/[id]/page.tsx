@@ -7,6 +7,8 @@ import { PlanEditor } from "@/components/round-two/plan-editor";
 import { AiRunHistory } from "@/components/ai/reasoning-timeline";
 import { RoundTwoReportView } from "@/components/round-two/report-view";
 import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dialog";
+import { SessionDeviceCard } from "@/components/session/session-device-card";
+import type { DeviceInfo } from "@/lib/device-info";
 import { RoundTwoMedia } from "@/components/round-two/round-media";
 import { TaskAnswers } from "@/components/round-two/room/task-history";
 import { RoundTwoStatusBadge } from "@/components/round-two/status-badge";
@@ -182,6 +184,12 @@ export default function RoundTwoDetailPage() {
         </p>
       )}
       {candidate?.id && <RoundAttempts candidateId={candidate.id} currentId={round.id} />}
+      {(round as { candidateDevice?: DeviceInfo | null }).candidateDevice && (
+        <SessionDeviceCard
+          device={(round as { candidateDevice?: DeviceInfo | null }).candidateDevice}
+          compact
+        />
+      )}
 
       {!q.data.liveKitConfigured && joinable && (
         <p className="rounded-lg border border-amber-600/40 bg-amber-600/5 p-3 text-sm">

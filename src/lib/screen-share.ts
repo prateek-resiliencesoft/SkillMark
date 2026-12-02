@@ -6,13 +6,47 @@
 
 export const ENTIRE_SCREEN_SURFACE = "monitor";
 
+export type ProctoringMode = "FULL_SCREEN_SHARE" | "MOBILE_BROWSER_PROCTOR";
+
 export type ScreenShareSupport = "available" | "unsupported";
 
-export type ScreenShareStartEvent = { status: string } | null;
+export type ScreenShareStartEvent = {
+  status: string;
+  detail?: Record<string, unknown> | null;
+} | null;
 
 /** True when this browser exposes getDisplayMedia (secure context + API). */
 export function canUseDisplayMedia(mediaDevices?: { getDisplayMedia?: unknown } | null): boolean {
   return typeof mediaDevices?.getDisplayMedia === "function";
+}
+
+/**
+ * Reusable dynamic capability check for screen sharing.
+ * Checks `navigator` + `navigator.mediaDevices.getDisplayMedia` without relying on browser names.
+ */
+export function checkScreenShareSupport(
+  mediaDevices?: { getDisplayMedia?: unknown } | null,
+): boolean {
+  if (mediaDevices !== undefined) return canUseDisplayMedia(mediaDevices);
+  if (typeof navigator === "undefined") return false;
+  return !!navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === "function";
+}
+
+export function resolveProctoringMode(opts: {
+  displayMediaSupported?: boolean;
+  runtimeFallback?: boolean;
+} = {}): ProctoringMode {
+  if (opts.runtimeFallback) return "MOBILE_BROWSER_PROCTOR";
+  const supported = opts.displayMediaSupported ?? checkScreenShareSupport();
+  return supported ? "FULL_SCREEN_SHARE" : "MOBILE_BROWSER_PROCTOR";
+}
+
+export function isMobileProctorSkip(event: ScreenShareStartEvent | undefined): boolean {
+  return (
+    event?.status === "skipped" &&
+    (event?.detail?.proctoringMode === "MOBILE_BROWSER_PROCTOR" ||
+      event?.detail?.reason === "unsupported")
+  );
 }
 
 /**
@@ -66,18 +100,26 @@ export function displayMediaOptions(): Record<string, unknown> {
 }
 
 /**
- * The interview UI may render only when a live screen share is in hand,
- * except interviewer preview (and tests) which skip the device check.
+ * The interview UI may render when a live screen share is in hand, in
+ * interviewer preview, or when running in MOBILE_BROWSER_PROCTOR mode
+ * (browser does not support getDisplayMedia).
  */
-export function canEnterInterview(opts: { isPreview?: boolean; hasActiveScreenShare: boolean }): boolean {
+export function canEnterInterview(opts: {
+  isPreview?: boolean;
+  hasActiveScreenShare: boolean;
+  proctoringMode?: ProctoringMode;
+}): boolean {
   if (opts.isPreview) return true;
+  if (opts.proctoringMode === "MOBILE_BROWSER_PROCTOR") return true;
   return opts.hasActiveScreenShare;
 }
 
 /**
  * Server start hook: a first begin needs photo + mic + screen_share preflight
- * events. If the events table cannot be read, do not block.
- * A later resume (interview already began) is not checked here.
+ * events. Desktop/supported browsers must have screen_share "started";
+ * unsupported mobile browsers may record screen_share "skipped" with
+ * proctoringMode "MOBILE_BROWSER_PROCTOR". If the events table cannot be read,
+ * do not block. A later resume (interview already began) is not checked here.
  */
 export function canBeginInterviewFromPreflight(opts: {
   eventsAvailable: boolean;
@@ -88,7 +130,12 @@ export function canBeginInterviewFromPreflight(opts: {
   if (!opts.eventsAvailable) return { ok: true };
   if (opts.latestPhoto?.status !== "done") return { ok: false, error: PHOTO_REQUIRED_START };
   if (opts.latestMic?.status !== "passed") return { ok: false, error: MIC_REQUIRED_START };
-  if (opts.latestScreenShare?.status !== "started") return { ok: false, error: SCREEN_SHARE_REQUIRED_START };
+  if (
+    opts.latestScreenShare?.status !== "started" &&
+    !isMobileProctorSkip(opts.latestScreenShare)
+  ) {
+    return { ok: false, error: SCREEN_SHARE_REQUIRED_START };
+  }
   return { ok: true };
 }
 

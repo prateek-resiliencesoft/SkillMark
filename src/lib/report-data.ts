@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import type { DeviceInfo } from "@/lib/device-info";
 import { countStrikes, MAX_STRIKES } from "@/lib/head-movement";
 import { getSessionOverallScore, getSessionScoreBreakdown } from "@/lib/session-score";
 import { interviewLanguageLabel } from "@/lib/interview-language";
@@ -66,6 +67,8 @@ export interface ReportData {
   integrityStrikes: number;
   maxStrikes: number;
   disqualified: boolean;
+  /** Candidate device & browser metadata recorded during preflight / start. */
+  device: DeviceInfo | null;
   transcript: { id: string; role: "USER" | "ASSISTANT" | string; content: string; timestamp: string }[];
 }
 
@@ -80,6 +83,11 @@ const INTEGRITY_LABELS: Record<string, string> = {
   head_movement: "Head movement / looking away",
   offscreen_voice: "Another voice detected",
   device_switch: "Camera / mic switched",
+  TAB_OR_APP_SWITCHED: "Tab / app switched (mobile proctor)",
+  WINDOW_FOCUS_LOST: "Window focus lost (mobile proctor)",
+  SPLIT_SCREEN_DETECTED: "Split-screen / floating window",
+  CAMERA_PAUSED_BY_OS: "Camera paused by OS",
+  CLIPBOARD_ACTION_BLOCKED: "Clipboard / context menu blocked",
 };
 
 /** hire ≥ 7, maybe ≥ 5, else no. Disqualified sessions are always "no". */
@@ -268,6 +276,7 @@ export function buildReportData(d: any): ReportData {
     integrityStrikes: countStrikes(log),
     maxStrikes: MAX_STRIKES,
     disqualified,
+    device: (d?.preflightDevice ?? d?.session?.preflightDevice ?? null) as DeviceInfo | null,
     transcript: rawMessages.map((m) => ({
       id: String(m.id),
       role: String(m.role),

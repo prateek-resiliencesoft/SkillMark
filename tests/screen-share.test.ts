@@ -4,16 +4,24 @@ import {
   canBeginInterviewFromPreflight,
   canEnterInterview,
   canUseDisplayMedia,
+  checkScreenShareSupport,
   displayMediaOptions,
   ENTIRE_SCREEN_SURFACE,
   isAcceptableScreenShare,
   isEntireScreenShare,
   isLikelyMobileDevice,
   mustBeEntireScreen,
+  resolveProctoringMode,
   SCREEN_SHARE_REQUIRED_START,
   screenShareErrorHelp,
   screenShareSupport,
 } from "@/lib/screen-share";
+import { classifyDisplayMediaError } from "@/lib/screen-share-request";
+import {
+  isSplitScreenResize,
+  mobileViolationMessage,
+  shouldTerminateForMobileViolations,
+} from "@/lib/mobile-proctor";
 
 describe("getDisplayMedia is feature-detected", () => {
   it("is available only when the function exists", () => {
@@ -23,6 +31,19 @@ describe("getDisplayMedia is feature-detected", () => {
     assert.equal(canUseDisplayMedia({ getDisplayMedia: async () => null }), true);
     assert.equal(screenShareSupport({ getDisplayMedia: async () => null }), "available");
     assert.equal(screenShareSupport({}), "unsupported");
+  });
+  it("classifies NotSupportedError / TypeError / mobile NotAllowedError appropriately", () => {
+    assert.equal(classifyDisplayMediaError({ name: "NotSupportedError" }), "unsupported");
+    assert.equal(classifyDisplayMediaError({ name: "TypeError" }), "unsupported");
+    assert.equal(classifyDisplayMediaError({ name: "NotAllowedError" }, { isMobile: false }), "denied");
+    assert.equal(classifyDisplayMediaError({ name: "NotAllowedError" }, { isMobile: true }), "mobile_fallback");
+    assert.equal(classifyDisplayMediaError({ name: "NotSupportedError" }, { isMobile: true }), "mobile_fallback");
+    assert.equal(classifyDisplayMediaError({ name: "AbortError" }), "failed");
+    assert.equal(checkScreenShareSupport({ getDisplayMedia: async () => null }), true);
+    assert.equal(checkScreenShareSupport({}), false);
+    assert.equal(resolveProctoringMode({ displayMediaSupported: true }), "FULL_SCREEN_SHARE");
+    assert.equal(resolveProctoringMode({ displayMediaSupported: false }), "MOBILE_BROWSER_PROCTOR");
+    assert.equal(resolveProctoringMode({ displayMediaSupported: true, runtimeFallback: true }), "MOBILE_BROWSER_PROCTOR");
   });
 });
 
@@ -67,13 +88,15 @@ describe("interview entry cannot be bypassed", () => {
     assert.equal(canEnterInterview({ hasActiveScreenShare: false }), false);
     assert.equal(canEnterInterview({ hasActiveScreenShare: false, isPreview: false }), false);
   });
-  it("allows entry once a live share is in hand, and in interviewer preview", () => {
+  it("allows entry once a live share is in hand, in interviewer preview, or in MOBILE_BROWSER_PROCTOR mode", () => {
     assert.equal(canEnterInterview({ hasActiveScreenShare: true }), true);
     assert.equal(canEnterInterview({ hasActiveScreenShare: false, isPreview: true }), true);
+    assert.equal(canEnterInterview({ hasActiveScreenShare: false, proctoringMode: "MOBILE_BROWSER_PROCTOR" }), true);
+    assert.equal(canEnterInterview({ hasActiveScreenShare: false, proctoringMode: "FULL_SCREEN_SHARE" }), false);
   });
 });
 
-describe("server start requires photo + mic + screen share", () => {
+describe("server start requires photo + mic + screen share (or MOBILE_BROWSER_PROCTOR skip)", () => {
   const ready = {
     eventsAvailable: true,
     latestPhoto: { status: "done" },
@@ -81,7 +104,7 @@ describe("server start requires photo + mic + screen share", () => {
     latestScreenShare: { status: "started" },
   } as const;
 
-  it("rejects skipped, denied, stopped, or missing screen share", () => {
+  it("rejects skipped (without mobile proctor detail), denied, stopped, or missing screen share", () => {
     for (const status of ["skipped", "denied", "stopped", "failed", "error"]) {
       const r = canBeginInterviewFromPreflight({ ...ready, latestScreenShare: { status } });
       assert.equal(r.ok, false, status);
@@ -89,6 +112,16 @@ describe("server start requires photo + mic + screen share", () => {
     }
     const missing = canBeginInterviewFromPreflight({ ...ready, latestScreenShare: null });
     assert.equal(missing.ok, false);
+  });
+  it("allows start when mobile browser recorded MOBILE_BROWSER_PROCTOR skip", () => {
+    const r = canBeginInterviewFromPreflight({
+      ...ready,
+      latestScreenShare: {
+        status: "skipped",
+        detail: { reason: "unsupported", proctoringMode: "MOBILE_BROWSER_PROCTOR" },
+      },
+    });
+    assert.equal(r.ok, true);
   });
   it("rejects missing or skipped photo / mic", () => {
     assert.equal(
@@ -171,7 +204,24 @@ describe("client and server wiring (source checks)", async () => {
     assert.match(tracker, /if \(res\.ok\) return true/);
     assert.match(gate, /if \(getStoredScreenStream\(\) !== stream\) return/);
     assert.match(onboarding, /bindScreenStreamStop\(/);
-    assert.match(onboarding, /await report\("screen_share", "started"\)/);
+    assert.match(onboarding, /await report\("screen_share", "started"/);
     assert.match(onboarding, /if \(!oneTimeLink\)/);
+  });
+});
+
+describe("mobile browser proctor rules", () => {
+  it("detects split-screen / floating window when width or height drops below 75%", () => {
+    assert.equal(isSplitScreenResize({ width: 400, height: 800 }, { width: 400, height: 550 }), true);
+    assert.equal(isSplitScreenResize({ width: 400, height: 800 }, { width: 280, height: 800 }), true);
+    assert.equal(isSplitScreenResize({ width: 400, height: 800 }, { width: 380, height: 700 }), false);
+    // Portrait -> landscape rotation should not trigger split-screen
+    assert.equal(isSplitScreenResize({ width: 400, height: 800 }, { width: 800, height: 400 }), false);
+  });
+
+  it("terminates when focus/tab violations reach MAX_VIOLATIONS (default 3)", () => {
+    assert.equal(shouldTerminateForMobileViolations(1), false);
+    assert.equal(shouldTerminateForMobileViolations(2), false);
+    assert.equal(shouldTerminateForMobileViolations(3), true);
+    assert.match(mobileViolationMessage("TAB_OR_APP_SWITCHED", 2, 3), /Warning 2\/3/);
   });
 });

@@ -289,52 +289,16 @@ export function emptyDashboardStatusBreakdown(): Record<DashboardStatusBucket, n
   };
 }
 
-export type DeviceInfo = {
-  userAgent?: string;
-  language?: string;
-  platform?: string;
-  vendor?: string;
-  timezone?: string;
-  screen?: { width: number; height: number };
-};
-
-export function collectDeviceInfo(): DeviceInfo | undefined {
-  if (typeof navigator === "undefined") return undefined;
-  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
-  return {
-    userAgent: nav.userAgent,
-    language: nav.language,
-    platform: nav.userAgentData?.platform || nav.platform,
-    vendor: nav.vendor,
-    timezone: typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined,
-    screen:
-      typeof screen !== "undefined"
-        ? { width: screen.width, height: screen.height }
-        : undefined,
-  };
-}
-
-export function formatDeviceInfo(device: DeviceInfo | null | undefined): string | null {
-  if (!device) return null;
-  const parts: string[] = [];
-  const ua = device.userAgent ?? "";
-  const browser =
-    /Edg\//.test(ua) ? "Edge"
-    : /Chrome\//.test(ua) ? "Chrome"
-    : /Firefox\//.test(ua) ? "Firefox"
-    : /Safari\//.test(ua) && !/Chrome\//.test(ua) ? "Safari"
-    : ua ? "Browser" : null;
-  if (browser) parts.push(browser);
-  const os =
-    device.platform ||
-    (/Windows/i.test(ua) ? "Windows" : /Mac/i.test(ua) ? "macOS" : /Linux/i.test(ua) ? "Linux" : /Android/i.test(ua) ? "Android" : /iPhone|iPad/i.test(ua) ? "iOS" : null);
-  if (os) parts.push(os);
-  if (device.screen?.width && device.screen?.height) {
-    parts.push(`${device.screen.width}×${device.screen.height}`);
-  }
-  if (device.timezone) parts.push(device.timezone);
-  return parts.length ? parts.join(" · ") : null;
-}
+export {
+  collectDeviceInfo,
+  formatDeviceInfo,
+  parseDeviceSummary,
+  sanitizeDeviceInfo,
+  type DeviceCapabilities,
+  type DeviceInfo,
+  type DeviceSummary,
+  type DeviceType,
+} from "@/lib/device-info";
 
 export function mediaErrorCode(err: unknown): "permission_denied" | "device_not_found" | "device_in_use" | "unknown" {
   const name = (err as { name?: string })?.name;

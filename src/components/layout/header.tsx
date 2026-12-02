@@ -18,9 +18,11 @@ import { useOrg } from "@/components/org-provider";
 import { useProject } from "@/components/project-provider";
 import { useTourSafe } from "@/components/tour/tour-provider";
 import { TourChecklist } from "@/components/tour/tour-checklist";
+import { useAssistantSafe } from "@/components/assistant/assistant-provider";
 import { ThemeSwitcherButton } from "@/components/ui/theme-transition";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Search, Sparkles } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -262,6 +264,7 @@ function ProjectSwitcher() {
 export function Header({ sidebarToggle }: { sidebarToggle?: React.ReactNode }) {
   const pathname = usePathname();
   const { t } = useAppLocale();
+  const assistant = useAssistantSafe();
   const SEGMENT_LABELS: Record<string, string> = {
     dashboard: t("header.dashboard"),
     interviews: t("header.interviews"),
@@ -364,7 +367,11 @@ export function Header({ sidebarToggle }: { sidebarToggle?: React.ReactNode }) {
 
   return (
     <header className="flex h-14 items-center gap-2 border-b bg-background px-2 sm:px-4 lg:gap-0">
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden lg:flex-none lg:overflow-visible">
+      <div
+        className={`flex min-w-0 flex-1 items-center gap-1 overflow-hidden ${
+          assistant?.open ? "" : "lg:flex-none lg:overflow-visible"
+        }`}
+      >
         {sidebarToggle}
 
         {isOrgLevelPage ? (
@@ -434,13 +441,47 @@ function useOpenDialog() {
 
 function HeaderTrailingActions() {
   const dialogOpen = useOpenDialog();
+  const assistant = useAssistantSafe();
   return (
     <div
       className={`ml-auto flex shrink-0 items-center gap-1 sm:gap-2 relative ${
         dialogOpen ? "" : "z-[10002]"
       }`}
     >
+      {!dialogOpen && assistant ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => assistant.setCommandOpen(true)}
+          className="hidden h-9 items-center gap-2 px-2.5 text-xs text-muted-foreground sm:inline-flex"
+          title="Command Palette (Ctrl+K)"
+        >
+          <Search className="h-3.5 w-3.5" />
+          <span>Search</span>
+          <kbd className="rounded border bg-muted px-1 text-[10px] font-sans">⌘K</kbd>
+        </Button>
+      ) : null}
       {!dialogOpen && <ThemeSwitcherButton />}
+      {!dialogOpen && assistant ? (
+        <Button
+          type="button"
+          variant={assistant.open ? "default" : "outline"}
+          size="sm"
+          onClick={() => assistant.setOpen(!assistant.open)}
+          aria-pressed={assistant.open}
+          aria-label="Toggle SkillMark AI Assistant"
+          className={`h-9 gap-1.5 px-2.5 text-xs font-medium transition-colors ${
+            assistant.open
+              ? "bg-primary text-primary-foreground shadow-sm"
+              : "border-primary/30 bg-primary/5 text-primary hover:bg-primary/15"
+          }`}
+          title="Toggle SkillMark AI (Ctrl+/ · Ctrl+. · Alt+A)"
+        >
+          <Sparkles className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden sm:inline">Ask AI</span>
+        </Button>
+      ) : null}
       <TourHeaderButton dialogOpen={dialogOpen} />
     </div>
   );

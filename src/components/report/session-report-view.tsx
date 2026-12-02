@@ -10,6 +10,7 @@ import {
   ScoreGauge,
   StatTile,
 } from "@/components/report/report-visuals";
+import { SessionDeviceCard } from "@/components/session/session-device-card";
 import { SessionErrorLogButton } from "@/components/session/session-error-log";
 import { ScoreDistributionChips } from "@/components/session/score-with-breakdown";
 import { Badge } from "@/components/ui/badge";
@@ -154,6 +155,11 @@ export function ReportHero({ data }: { data: ReportData }) {
               }
             />
           </div>
+          {data.device && (
+            <div className="px-6 pb-6">
+              <SessionDeviceCard device={data.device} />
+            </div>
+          )}
         </div>
       </Card>
     </Reveal>

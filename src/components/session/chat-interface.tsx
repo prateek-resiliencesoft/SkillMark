@@ -84,6 +84,8 @@ export function ChatInterface({
   const [currentQuestion, setCurrentQuestion] = useState(initialQuestionIndex ?? 0);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
   const [codeEditorOpen, setCodeEditorOpen] = useState(false);
+  const [questionExpanded, setQuestionExpanded] = useState(false);
+  const [mobileWorkspaceTab, setMobileWorkspaceTab] = useState<"problem" | "workspace">("problem");
   const [splitPercent, setSplitPercent] = useState(40);
   const splitDragging = useRef(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
@@ -1043,7 +1045,14 @@ export function ChatInterface({
 
   /** Input bar (shared between layouts) */
   const renderInput = (compact = false) => (
-    <div data-tour="chat-input" className={`border-t bg-card ${compact ? "p-2" : "p-4"}`}>
+    <div
+      data-tour="chat-input"
+      className={`shrink-0 border-t bg-card ${
+        compact
+          ? "px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+          : "px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:p-4"
+      }`}
+    >
       <div className={`flex items-end gap-2 ${compact ? "" : "mx-auto max-w-3xl"}`}>
         <Textarea
           ref={inputRef}
@@ -1051,13 +1060,14 @@ export function ChatInterface({
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder="Type your response..."
-          className={`${compact ? "min-h-[36px] max-h-20 text-xs" : "min-h-[44px] max-h-32"} resize-none`}
+          className={`${compact ? "min-h-[40px] max-h-24 text-base md:min-h-[36px] md:max-h-20 md:text-xs" : "min-h-[44px] max-h-32 text-base md:text-sm"} resize-none`}
           rows={1}
           disabled={preview || sending || aiTyping}
         />
         <Button
           size="icon"
-          className={compact ? "h-9 w-9 shrink-0" : ""}
+          aria-label="Send message"
+          className={compact ? "h-10 w-10 shrink-0 md:h-9 md:w-9" : "h-11 w-11 shrink-0 md:h-10 md:w-10"}
           onClick={handleSend}
           disabled={preview || !input.trim() || sending || aiTyping}
         >
@@ -1082,7 +1092,7 @@ export function ChatInterface({
     return (
       <div className="flex h-[100dvh] flex-col bg-background">
         {/* Compact header */}
-        <div className="flex items-center justify-between border-b bg-card px-3 py-2 md:px-4">
+        <div className="flex shrink-0 items-center justify-between border-b bg-card px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:px-4 md:py-2">
           <div className="mr-2 flex min-w-0 items-center gap-2 md:gap-3">
             <h1 className="truncate text-sm font-semibold">{interview.title}</h1>
             <Badge variant="outline" className="shrink-0 text-xs">
@@ -1093,7 +1103,8 @@ export function ChatInterface({
             <Button
               variant="ghost"
               size="sm"
-              className="h-7 w-7 p-0"
+              aria-label="Return to previous question"
+              className="h-9 w-9 p-0 md:h-7 md:w-7"
               onClick={handlePreviousQuestion}
               disabled={currentQuestion <= 0 || sending || aiTyping}
               title="Return to previous question"
@@ -1104,20 +1115,22 @@ export function ChatInterface({
               <Button
                 variant={whiteboardOpen ? "default" : "outline"}
                 size="sm"
-                className="h-7 text-xs"
+                aria-label="Toggle whiteboard"
+                className="h-9 text-xs md:h-7"
                 onClick={() => setWhiteboardOpen((prev) => !prev)}
               >
-                <PenLine className="h-3 w-3 md:mr-1" />
+                <PenLine className="h-3.5 w-3.5 md:mr-1 md:h-3 md:w-3" />
                 <span className="hidden md:inline">Whiteboard</span>
               </Button>
             ) : (
               <Button
                 variant={codeEditorOpen ? "default" : "outline"}
                 size="sm"
-                className="h-7 text-xs"
+                aria-label="Toggle code editor"
+                className="h-9 text-xs md:h-7"
                 onClick={() => setCodeEditorOpen((prev) => !prev)}
               >
-                <Code2 className="h-3 w-3 md:mr-1" />
+                <Code2 className="h-3.5 w-3.5 md:mr-1 md:h-3 md:w-3" />
                 <span className="hidden md:inline">Code</span>
               </Button>
             )}
@@ -1239,11 +1252,49 @@ export function ChatInterface({
           </div>
         )}
 
-        {/* Split view: side-by-side on desktop, stacked on mobile */}
-        <div ref={splitContainerRef} className={isMobile ? "flex flex-1 flex-col overflow-hidden" : "flex flex-1 overflow-hidden"}>
+        {/* Mobile tab switcher between Problem/Chat and Code/Whiteboard */}
+        {isMobile && (
+          <div className="flex shrink-0 gap-1 border-b bg-muted/30 p-1" role="tablist" aria-label="Workspace view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileWorkspaceTab === "problem"}
+              onClick={() => setMobileWorkspaceTab("problem")}
+              className={`flex-1 rounded-md py-2 text-xs font-medium transition-colors ${
+                mobileWorkspaceTab === "problem"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground"
+              }`}
+            >
+              Problem &amp; Chat
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileWorkspaceTab === "workspace"}
+              onClick={() => setMobileWorkspaceTab("workspace")}
+              className={`flex-1 rounded-md py-2 text-xs font-medium transition-colors ${
+                mobileWorkspaceTab === "workspace"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground"
+              }`}
+            >
+              {isCodingQuestion ? "Code Editor" : "Whiteboard"}
+            </button>
+          </div>
+        )}
+
+        {/* Split view: side-by-side on desktop, tabbed full-height on mobile */}
+        <div ref={splitContainerRef} className={isMobile ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "flex flex-1 overflow-hidden"}>
           {/* Left panel — question description + chat */}
           <div
-            className={`flex min-w-0 shrink-0 flex-col overflow-x-hidden ${isMobile ? "max-h-[45vh] border-b" : ""}`}
+            className={`min-w-0 flex-col overflow-x-hidden ${
+              isMobile
+                ? mobileWorkspaceTab === "problem"
+                  ? "flex min-h-0 flex-1"
+                  : "hidden"
+                : "flex shrink-0"
+            }`}
             style={isMobile ? undefined : { width: `${splitPercent}%`, minWidth: 260 }}
           >
             {/* Question description */}
@@ -1290,7 +1341,7 @@ export function ChatInterface({
           )}
 
           {/* Right panel — code editor (coding) or whiteboard (whiteboard) */}
-          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div className={`min-w-0 flex-1 flex-col overflow-hidden ${isMobile && mobileWorkspaceTab !== "workspace" ? "hidden" : "flex"}`}>
             {isCodingQuestion ? (
               <>
                 {renderCodeSnippetTabs()}
@@ -1407,7 +1458,7 @@ export function ChatInterface({
   return (
     <div className="flex h-[100dvh] flex-col bg-background">
       {/* Header */}
-      <div className="border-b bg-card px-3 py-2 md:px-4 md:py-3">
+      <div className="shrink-0 border-b bg-card px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:px-4 md:py-3">
         <div className="mx-auto flex max-w-3xl items-center justify-between">
           <div className="mr-2 min-w-0 flex-1">
             <h1 className="truncate text-sm font-semibold md:text-base">{interview.title}</h1>
@@ -1419,7 +1470,8 @@ export function ChatInterface({
             <Button
               variant="ghost"
               size="sm"
-              className="h-7 w-7 p-0"
+              aria-label="Return to previous question"
+              className="h-9 w-9 p-0 md:h-7 md:w-7"
               onClick={handlePreviousQuestion}
               disabled={currentQuestion <= 0 || sending || aiTyping}
               title="Return to previous question"
@@ -1433,9 +1485,11 @@ export function ChatInterface({
               <Button
                 variant={whiteboardOpen ? "default" : "outline"}
                 size="sm"
+                aria-label="Toggle whiteboard"
+                className="h-9 md:h-8"
                 onClick={() => setWhiteboardOpen((prev) => !prev)}
               >
-                <PenLine className="h-3 w-3 md:mr-1" />
+                <PenLine className="h-3.5 w-3.5 md:mr-1 md:h-3 md:w-3" />
                 <span className="hidden md:inline">Whiteboard</span>
                 {whiteboardOpen ? (
                   <ChevronUp className="ml-0.5 h-3 w-3 md:ml-1" />
@@ -1446,9 +1500,11 @@ export function ChatInterface({
               <Button
                 variant={codeEditorOpen ? "default" : "outline"}
                 size="sm"
+                aria-label="Toggle code editor"
+                className="h-9 md:h-8"
                 onClick={() => setCodeEditorOpen((prev) => !prev)}
               >
-                <Code2 className="h-3 w-3 md:mr-1" />
+                <Code2 className="h-3.5 w-3.5 md:mr-1 md:h-3 md:w-3" />
                 <span className="hidden md:inline">Code</span>
                 {codeEditorOpen ? (
                   <ChevronUp className="ml-0.5 h-3 w-3 md:ml-1" />
@@ -1462,6 +1518,21 @@ export function ChatInterface({
         </div>
         <div data-tour="chat-progress" className="mx-auto mt-2 max-w-3xl">
           <Progress value={progress} className="h-1" />
+          {currentQ?.text && (
+            <button
+              type="button"
+              aria-expanded={questionExpanded}
+              onClick={() => setQuestionExpanded((v) => !v)}
+              className="mt-1.5 flex w-full items-start gap-1.5 text-left text-xs text-muted-foreground hover:text-foreground"
+            >
+              <span className={questionExpanded ? "flex-1 whitespace-pre-wrap leading-relaxed" : "flex-1 line-clamp-2 md:line-clamp-1"}>
+                {currentQ.text}
+              </span>
+              <span className="mt-0.5 shrink-0 md:hidden">
+                {questionExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 

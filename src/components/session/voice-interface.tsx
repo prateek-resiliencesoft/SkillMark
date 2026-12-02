@@ -426,6 +426,8 @@ export function VoiceInterface({
   const chatEndRef = useRef<HTMLDivElement>(null);
   const [whiteboardActive, setWhiteboardActive] = useState(false);
   const [codeEditorActive, setCodeEditorActive] = useState(false);
+  const [questionExpanded, setQuestionExpanded] = useState(false);
+  const [mobileWorkspaceTab, setMobileWorkspaceTab] = useState<"problem" | "workspace">("workspace");
   const [showEndDialog, setShowEndDialog] = useState(false);
   const [splitPercent, setSplitPercent] = useState(35);
   const splitDragging = useRef(false);
@@ -1609,7 +1611,7 @@ export function VoiceInterface({
       {voice.micCheckPrompt && voice.isConnected && !locallyCompleted && (
         <div
           role="alert"
-          className="fixed bottom-24 left-1/2 z-50 w-[min(92vw,26rem)] -translate-x-1/2 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900 shadow-lg dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+          className="fixed bottom-32 left-1/2 z-50 w-[min(92vw,26rem)] -translate-x-1/2 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900 shadow-lg dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100 md:bottom-24"
         >
           <div className="flex items-start gap-3">
             <MicOff className="mt-0.5 h-5 w-5 shrink-0" />
@@ -1694,11 +1696,21 @@ export function VoiceInterface({
             </div>
           )}
         </div>
-        {/* Current question text */}
+        {/* Current question text — tap to expand on mobile so long questions are never cut off */}
         {voice.isConnected && currentQuestionText && (
-          <p className="mt-1.5 text-xs text-muted-foreground line-clamp-1">
-            {currentQuestionText}
-          </p>
+          <button
+            type="button"
+            aria-expanded={questionExpanded}
+            onClick={() => setQuestionExpanded((v) => !v)}
+            className="mt-1.5 flex w-full items-start gap-1.5 text-left text-xs text-muted-foreground hover:text-foreground"
+          >
+            <span className={questionExpanded ? "flex-1 whitespace-pre-wrap leading-relaxed" : "flex-1 line-clamp-2 md:line-clamp-1"}>
+              {currentQuestionText}
+            </span>
+            <span className="mt-0.5 shrink-0 md:hidden">
+              {questionExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            </span>
+          </button>
         )}
       </div>
 
@@ -1923,14 +1935,48 @@ export function VoiceInterface({
               </div>
               )}
               {/* Canvas — fills remaining space */}
-              <div className="flex-1 min-h-0">
+              <div className="flex-1 min-h-0 flex flex-col">
+                {isMobile &&
+                  ((whiteboardActive && isWhiteboardQuestion && currentQVoice) ||
+                    (codeEditorActive && isCodingQuestion && currentQVoice)) && (
+                  <div className="flex shrink-0 border-b bg-muted/30 p-1 gap-1" role="tablist" aria-label="Workspace view">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mobileWorkspaceTab === "problem"}
+                      onClick={() => setMobileWorkspaceTab("problem")}
+                      className={`flex-1 rounded-md py-2 text-xs font-medium transition-colors ${
+                        mobileWorkspaceTab === "problem"
+                          ? "bg-background text-foreground shadow-sm"
+                          : "text-muted-foreground"
+                      }`}
+                    >
+                      Question
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mobileWorkspaceTab === "workspace"}
+                      onClick={() => setMobileWorkspaceTab("workspace")}
+                      className={`flex-1 rounded-md py-2 text-xs font-medium transition-colors ${
+                        mobileWorkspaceTab === "workspace"
+                          ? "bg-background text-foreground shadow-sm"
+                          : "text-muted-foreground"
+                      }`}
+                    >
+                      {whiteboardActive ? "Whiteboard" : "Code Editor"}
+                    </button>
+                  </div>
+                )}
                 {whiteboardActive && isWhiteboardQuestion && currentQVoice ? (
-                  /* Side-by-side on desktop, stacked on mobile */
-                  <div ref={splitContainerRef} className={isMobile ? "flex h-full flex-col" : "flex h-full"}>
+                  /* Side-by-side on desktop, tabbed on mobile */
+                  <div ref={splitContainerRef} className={isMobile ? "flex min-h-0 flex-1 flex-col" : "flex h-full"}>
                     {/* Problem panel */}
                     <div
-                      className={`min-w-0 shrink-0 overflow-y-auto overflow-x-hidden p-4 code-scrollbar ${isMobile ? "border-b" : ""}`}
-                      style={isMobile ? { height: `${splitPercent}%`, minHeight: 80 } : { width: `${splitPercent}%`, minWidth: 180 }}
+                      className={`min-w-0 overflow-y-auto overflow-x-hidden p-4 code-scrollbar ${
+                        isMobile ? (mobileWorkspaceTab === "problem" ? "flex-1" : "hidden") : "shrink-0"
+                      }`}
+                      style={isMobile ? undefined : { width: `${splitPercent}%`, minWidth: 180 }}
                     >
                       <div className="mb-3 flex items-center gap-2">
                         <FileText className="h-4 w-4 text-muted-foreground" />
@@ -1941,13 +1987,15 @@ export function VoiceInterface({
                         <p className="mb-3 text-xs text-muted-foreground whitespace-pre-wrap">{currentQVoice.description}</p>
                       )}
                     </div>
-                    {/* Draggable divider */}
-                    <div
-                      className={`group flex items-center justify-center border-border bg-muted/30 transition-colors hover:bg-primary/10 active:bg-primary/20 ${isMobile ? "h-1 cursor-row-resize border-t border-b touch-none" : "w-1 cursor-col-resize border-l border-r touch-none"}`}
-                      onPointerDown={handleSplitDividerDown}
-                    />
+                    {/* Draggable divider (desktop only) */}
+                    {!isMobile && (
+                      <div
+                        className="group flex w-1 cursor-col-resize items-center justify-center border-l border-r border-border bg-muted/30 transition-colors hover:bg-primary/10 active:bg-primary/20 touch-none"
+                        onPointerDown={handleSplitDividerDown}
+                      />
+                    )}
                     {/* Whiteboard */}
-                    <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                    <div className={`min-w-0 flex-1 flex-col overflow-hidden ${isMobile && mobileWorkspaceTab !== "workspace" ? "hidden" : "flex"}`}>
                       <WhiteboardCanvas
                         ref={whiteboardRef}
                         fillParent
@@ -1968,12 +2016,14 @@ export function VoiceInterface({
                     onDirty={handleWhiteboardDirty}
                   />
                 ) : codeEditorActive && isCodingQuestion && currentQVoice ? (
-                  /* Side-by-side on desktop, stacked on mobile */
-                  <div ref={splitContainerRef} className={isMobile ? "flex h-full flex-col" : "flex h-full"}>
+                  /* Side-by-side on desktop, tabbed on mobile */
+                  <div ref={splitContainerRef} className={isMobile ? "flex min-h-0 flex-1 flex-col" : "flex h-full"}>
                     {/* Problem panel */}
                     <div
-                      className={`min-w-0 shrink-0 overflow-y-auto overflow-x-hidden p-4 code-scrollbar ${isMobile ? "border-b" : ""}`}
-                      style={isMobile ? { height: `${splitPercent}%`, minHeight: 80 } : { width: `${splitPercent}%`, minWidth: 180 }}
+                      className={`min-w-0 overflow-y-auto overflow-x-hidden p-4 code-scrollbar ${
+                        isMobile ? (mobileWorkspaceTab === "problem" ? "flex-1" : "hidden") : "shrink-0"
+                      }`}
+                      style={isMobile ? undefined : { width: `${splitPercent}%`, minWidth: 180 }}
                     >
                       <div className="mb-3 flex items-center gap-2">
                         <FileText className="h-4 w-4 text-muted-foreground" />
@@ -1995,13 +2045,15 @@ export function VoiceInterface({
                         </div>
                       )}
                     </div>
-                    {/* Draggable divider */}
-                    <div
-                      className={`group flex items-center justify-center border-border bg-muted/30 transition-colors hover:bg-primary/10 active:bg-primary/20 ${isMobile ? "h-1 cursor-row-resize border-t border-b touch-none" : "w-1 cursor-col-resize border-l border-r touch-none"}`}
-                      onPointerDown={handleSplitDividerDown}
-                    />
+                    {/* Draggable divider (desktop only) */}
+                    {!isMobile && (
+                      <div
+                        className="group flex w-1 cursor-col-resize items-center justify-center border-l border-r border-border bg-muted/30 transition-colors hover:bg-primary/10 active:bg-primary/20 touch-none"
+                        onPointerDown={handleSplitDividerDown}
+                      />
+                    )}
                     {/* Code editor */}
-                    <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                    <div className={`min-w-0 flex-1 flex-col overflow-hidden ${isMobile && mobileWorkspaceTab !== "workspace" ? "hidden" : "flex"}`}>
                       <CodeEditorCanvas
                         sessionId={sessionId}
                         key={`code-${voice.currentQuestionIndex}`}
@@ -2504,7 +2556,7 @@ export function VoiceInterface({
       )}
       {/* ── Bottom control bar (Zoom-like) ──────────────────── */}
       {(voice.isConnected || preview) && (
-        <div className={`relative flex shrink-0 items-center justify-center gap-1 border-t bg-card px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:gap-6 md:px-6 md:py-2${preview ? " pointer-events-none" : ""}`}>
+        <div className={`relative flex shrink-0 items-center justify-around gap-1 overflow-x-auto border-t bg-card px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:justify-center md:gap-6 md:px-6 md:py-2${preview ? " pointer-events-none" : ""}`}>
           {/* Timer — right-aligned on desktop only (mobile shows it in header) */}
           {remainingSeconds !== null && !isMobile && (
             <div className={`absolute right-3 flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium tabular-nums md:right-6 md:px-2.5 ${isTimeLow ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground"}`}>
@@ -2515,10 +2567,11 @@ export function VoiceInterface({
           {/* Desktop: pinned left like the timer on the right; in the row on narrow screens. */}
           {!isMobile && <div className="lg:absolute lg:left-6">{micMeter}</div>}
           {/* Mic toggle */}
-          <div data-tour="voice-mic" className="flex flex-col items-center gap-0.5">
+          <div data-tour="voice-mic" className="flex shrink-0 flex-col items-center gap-0.5">
             <Button
               size="icon"
               variant={voice.isListening ? "default" : "secondary"}
+              aria-label={voice.isListening ? "Mute microphone" : "Unmute microphone"}
               className={`h-11 w-11 rounded-full md:h-9 md:w-9 transition-all ${
                 voice.isListening
                   ? "bg-secondary-500 hover:bg-secondary-600 border-secondary-500"
@@ -2538,59 +2591,63 @@ export function VoiceInterface({
                 <MicOff className="h-4 w-4" />
               )}
             </Button>
-            <span className="hidden text-[10px] text-muted-foreground md:block">
+            <span className="text-[10px] leading-none text-muted-foreground">
               {voice.isListening ? "Mute" : "Unmute"}
             </span>
           </div>
 
           {/* Chat toggle (mobile: opens transcript+chat sheet; same layout as other icon buttons) */}
           {chatEnabled && (
-            <div data-tour="voice-chat" className="flex flex-col items-center gap-0.5">
+            <div data-tour="voice-chat" className="flex shrink-0 flex-col items-center gap-0.5">
               <Button
                 size="icon"
                 variant={chatOpen ? "default" : "secondary"}
+                aria-label="Toggle chat"
                 className="h-11 w-11 rounded-full md:h-9 md:w-9"
                 onClick={() => setChatOpen((prev) => !prev)}
               >
                 <MessageSquare className="h-4 w-4" />
               </Button>
-              <span className="hidden text-[10px] text-muted-foreground md:block">Chat</span>
+              <span className="text-[10px] leading-none text-muted-foreground">Chat</span>
             </div>
           )}
 
           {/* Whiteboard + Code Editor toggles */}
-          <div data-tour="voice-tools" className="flex items-center gap-1 md:gap-6">
+          <div data-tour="voice-tools" className="flex shrink-0 items-center gap-1.5 md:gap-6">
             <div className="flex flex-col items-center gap-0.5">
               <Button
                 size="icon"
                 variant={whiteboardActive ? "default" : "secondary"}
+                aria-label="Toggle whiteboard"
                 className="h-11 w-11 rounded-full md:h-9 md:w-9"
                 onClick={handleToggleWhiteboard}
               >
                 <PenLine className="h-4 w-4" />
               </Button>
-              <span className="hidden text-[10px] text-muted-foreground md:block">Whiteboard</span>
+              <span className="text-[10px] leading-none text-muted-foreground">Board</span>
             </div>
 
             <div className="flex flex-col items-center gap-0.5">
               <Button
                 size="icon"
                 variant={codeEditorActive ? "default" : "secondary"}
+                aria-label="Toggle code editor"
                 className="h-11 w-11 rounded-full md:h-9 md:w-9"
                 onClick={handleToggleCodeEditor}
               >
                 <Code2 className="h-4 w-4" />
               </Button>
-              <span className="hidden text-[10px] text-muted-foreground md:block">Code</span>
+              <span className="text-[10px] leading-none text-muted-foreground">Code</span>
             </div>
           </div>
 
           {/* Previous / Next / End */}
-          <div data-tour="voice-progress" className="flex items-center gap-1 md:gap-6">
+          <div data-tour="voice-progress" className="flex shrink-0 items-center gap-1.5 md:gap-6">
             <div className="flex flex-col items-center gap-0.5">
               <Button
                 size="icon"
                 variant="secondary"
+                aria-label="Previous question"
                 className="h-11 w-11 rounded-full md:h-9 md:w-9"
                 onClick={handlePreviousQuestion}
                 disabled={
@@ -2604,13 +2661,14 @@ export function VoiceInterface({
                   <SkipBack className="h-4 w-4" />
                 )}
               </Button>
-              <span className="hidden text-[10px] text-muted-foreground md:block">Previous</span>
+              <span className="text-[10px] leading-none text-muted-foreground">Prev</span>
             </div>
 
             <div className="flex flex-col items-center gap-0.5">
               <Button
                 size="icon"
                 variant="secondary"
+                aria-label="Next question"
                 className="h-11 w-11 rounded-full md:h-9 md:w-9"
                 onClick={handleNextQuestion}
                 disabled={
@@ -2624,19 +2682,20 @@ export function VoiceInterface({
                   <SkipForward className="h-4 w-4" />
                 )}
               </Button>
-              <span className="hidden text-[10px] text-muted-foreground md:block">Next</span>
+              <span className="text-[10px] leading-none text-muted-foreground">Next</span>
             </div>
 
             <div className="flex flex-col items-center gap-0.5">
               <Button
                 size="icon"
                 variant="destructive"
+                aria-label="End interview"
                 className="h-11 w-11 rounded-full md:h-9 md:w-9"
                 onClick={() => setShowEndDialog(true)}
               >
                 <PhoneOff className="h-4 w-4" />
               </Button>
-              <span className="hidden text-[10px] text-muted-foreground md:block">End</span>
+              <span className="text-[10px] leading-none text-muted-foreground">End</span>
             </div>
           </div>
         </div>
@@ -2756,7 +2815,7 @@ export function VoiceInterface({
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 placeholder="Type a message..."
-                className="h-8 flex-1 text-base md:text-sm"
+                className="h-10 flex-1 text-base md:h-8 md:text-sm"
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey && chatInput.trim()) {
                     e.preventDefault();
@@ -2768,7 +2827,8 @@ export function VoiceInterface({
               <Button
                 size="icon"
                 variant="ghost"
-                className="h-7 w-7 shrink-0"
+                aria-label="Send message"
+                className="h-10 w-10 shrink-0 md:h-7 md:w-7"
                 disabled={!chatInput.trim()}
                 onClick={() => {
                   handleSendChat(chatInput);

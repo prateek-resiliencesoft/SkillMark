@@ -64,6 +64,9 @@ import { useEffect, useState } from "react";
 import { AccountSwitcher } from "./account-switcher";
 import { Header } from "./header";
 import { SupportDrawer } from "./support-drawer";
+import { AssistantProvider, useAssistant } from "@/components/assistant/assistant-provider";
+import { AssistantDrawer } from "@/components/assistant/assistant-drawer";
+import { AssistantCommandPalette } from "@/components/assistant/command-palette";
 
 function ThemeToggle() {
   const { theme } = useTheme();
@@ -644,9 +647,23 @@ function PausedOrgBanner() {
   );
 }
 
+function DashboardShellFrame({ children }: { children: React.ReactNode }) {
+  const { open } = useAssistant();
+  return (
+    <div
+      data-assistant-open={open ? "true" : undefined}
+      className="dashboard-shell flex h-[100dvh] overflow-hidden bg-background"
+    >
+      {children}
+    </div>
+  );
+}
+
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [handoffPrefill, setHandoffPrefill] = useState<string | null>(null);
   const shellPathname = usePathname();
 
   // Close the mobile drawer on every route change.
@@ -655,30 +672,31 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   }, [shellPathname]);
 
   return (
-    <TourProvider>
-      <div className="dashboard-shell flex h-[100dvh] overflow-hidden bg-background">
-        {/* Desktop (lg+): permanent sidebar, unchanged */}
-        <div className="hidden lg:flex">
-          <Sidebar
-            collapsed={collapsed}
-            onToggle={() => setCollapsed(!collapsed)}
-          />
-        </div>
-        {/* Below lg: off-canvas drawer (backdrop tap / Esc / nav click / route change close it) */}
-        <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-          <SheetContent
-            side="left"
-            className="w-52 max-w-[85vw] p-0 lg:hidden [&>button]:hidden"
-            onClickCapture={(e) => {
-              if ((e.target as HTMLElement).closest("a")) setMobileNavOpen(false);
-            }}
-          >
-            <SheetTitle className="sr-only">Navigation</SheetTitle>
-            <div className="flex h-full [&>aside]:w-full [&>aside]:border-r-0">
-              <Sidebar collapsed={false} onToggle={() => setMobileNavOpen(false)} />
-            </div>
-          </SheetContent>
-        </Sheet>
+    <AssistantProvider audience="org">
+      <TourProvider>
+        <DashboardShellFrame>
+          {/* Desktop (lg+): permanent sidebar, unchanged */}
+          <div className="hidden lg:flex">
+            <Sidebar
+              collapsed={collapsed}
+              onToggle={() => setCollapsed(!collapsed)}
+            />
+          </div>
+          {/* Below lg: off-canvas drawer (backdrop tap / Esc / nav click / route change close it) */}
+          <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+            <SheetContent
+              side="left"
+              className="w-52 max-w-[85vw] p-0 lg:hidden [&>button]:hidden"
+              onClickCapture={(e) => {
+                if ((e.target as HTMLElement).closest("a")) setMobileNavOpen(false);
+              }}
+            >
+              <SheetTitle className="sr-only">Navigation</SheetTitle>
+              <div className="flex h-full [&>aside]:w-full [&>aside]:border-r-0">
+                <Sidebar collapsed={false} onToggle={() => setMobileNavOpen(false)} />
+              </div>
+            </SheetContent>
+          </Sheet>
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <Header
               sidebarToggle={
@@ -706,10 +724,19 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               <OrgRequireGate><RoutePermissionGate>{children}</RoutePermissionGate></OrgRequireGate>
             </main>
           </div>
-        </div>
-      <TourOverlay />
-      <TourWelcome />
-      <TourCelebration />
-    </TourProvider>
+          <AssistantDrawer
+            onSupportHandoff={(transcript) => {
+              setHandoffPrefill(transcript);
+              setHandoffOpen(true);
+            }}
+          />
+        </DashboardShellFrame>
+        <TourOverlay />
+        <TourWelcome />
+        <TourCelebration />
+        <AssistantCommandPalette />
+        <SupportDrawer open={handoffOpen} onOpenChange={setHandoffOpen} initialPrefill={handoffPrefill} />
+      </TourProvider>
+    </AssistantProvider>
   );
 }

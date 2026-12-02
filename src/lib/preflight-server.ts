@@ -229,18 +229,24 @@ export async function authorizePreflightSource(opts: {
 export async function latestPreflightEvent(
   sessionId: string,
   type: string,
-): Promise<{ status: string; createdAt: string } | null | "unavailable"> {
+): Promise<{ status: string; detail?: Record<string, unknown> | null; createdAt: string } | null | "unavailable"> {
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const { data, error } = await (supabaseAdmin.from(eventsTable) as any)
-      .select("status, createdAt")
+      .select("status, detail, createdAt")
       .eq("sessionId", sessionId)
       .eq("type", type)
       .order("createdAt", { ascending: false })
       .limit(1)
       .maybeSingle();
     if (error) return "unavailable";
-    return data ? { status: data.status as string, createdAt: data.createdAt as string } : null;
+    return data
+      ? {
+          status: data.status as string,
+          detail: (data.detail as Record<string, unknown> | null) ?? null,
+          createdAt: data.createdAt as string,
+        }
+      : null;
   } catch {
     return "unavailable";
   }

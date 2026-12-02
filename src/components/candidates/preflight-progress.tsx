@@ -1,8 +1,8 @@
 "use client";
 
+import { SessionDeviceCard } from "@/components/session/session-device-card";
 import {
   buildPreflightTimeline,
-  formatDeviceInfo,
   formatRelativeAgo,
   latestPreflightActivity,
   preflightStuckStep,
@@ -70,7 +70,6 @@ export function PreflightProgress({
   const stuck = preflightStuckStep(items);
   const last = latestPreflightActivity(list) ?? lastActivityAt ?? null;
   const ago = formatRelativeAgo(last);
-  const deviceLabel = formatDeviceInfo(device);
   const errors = scoped.filter((e) => e.type === "error");
   const hasAny = list.some((e) => e.type !== "heartbeat");
 
@@ -144,9 +143,7 @@ export function PreflightProgress({
           })}
         </div>
       )}
-      {deviceLabel && (
-        <p className="mt-2 text-[11px] text-muted-foreground">{deviceLabel}</p>
-      )}
+      {device && <SessionDeviceCard device={device} compact className="mt-2.5" />}
     </div>
   );
 }

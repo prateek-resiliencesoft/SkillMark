@@ -12,6 +12,7 @@ export const AI_WARNING_STRIKE = MAX_STRIKES - 1;
 export const STRIKE_TYPES = new Set([
   "page_departure", "tab_switch", "focus_lost", "head_movement", "multi_screen", "paste", "copy", "cut",
   "offscreen_voice", "device_switch",
+  "TAB_OR_APP_SWITCHED", "WINDOW_FOCUS_LOST", "SPLIT_SCREEN_DETECTED", "CAMERA_PAUSED_BY_OS", "CLIPBOARD_ACTION_BLOCKED",
 ]);
 export const STRIKE_LABEL: Record<string, string> = {
   page_departure: "Left the interview page",
@@ -24,6 +25,11 @@ export const STRIKE_LABEL: Record<string, string> = {
   cut: "Cut content",
   offscreen_voice: "Another voice detected while your mouth was closed",
   device_switch: "Camera or microphone was switched",
+  TAB_OR_APP_SWITCHED: "Switched tab or app",
+  WINDOW_FOCUS_LOST: "Lost window focus / notification shade",
+  SPLIT_SCREEN_DETECTED: "Split-screen or floating window detected",
+  CAMERA_PAUSED_BY_OS: "Camera paused by OS (backgrounded)",
+  CLIPBOARD_ACTION_BLOCKED: "Clipboard or context menu blocked",
 };
 
 export type HeadFrameState = "ok" | "looking_away" | "no_face" | "multiple_faces";

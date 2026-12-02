@@ -3,6 +3,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { AntiCheatingGuard } from "@/components/session/anti-cheating-banner";
+import { MobileProctorGuard } from "@/components/session/mobile-proctor-guard";
 import { StrikeBadge } from "@/components/session/strike-badge";
 import { DisqualifiedScreen, HeadMovementGuard } from "@/components/session/head-movement-guard";
 import { IntervieweeOnboarding } from "@/components/session/interviewee-onboarding";
@@ -274,6 +275,7 @@ export default function InviteSessionPage() {
     return (
       <ScreenShareGate sessionId={session.id} inviteToken={token}>
         <AntiCheatingGuard enabled={!!interview.antiCheatingEnabled} sessionId={session.id} integrityChecksEnabled={integrity.integrityChecksEnabled} livenessChallengesEnabled={integrity.livenessChallengesEnabled} onDisqualified={() => setDisqualified(true)} />
+        <MobileProctorGuard sessionId={session.id} interviewId={interview.id} candidateId={candidate.data.id} sendHeartbeat={false} onDisqualified={() => setDisqualified(true)} />
         <StrikeBadge sessionId={session.id} enabled={!!interview.antiCheatingEnabled} />
         <HeadMovementGuard enabled={!!interview.antiCheatingEnabled && !!interview.headMovementDetectionEnabled} sessionId={session.id} onDisqualified={() => setDisqualified(true)} />
         <VoiceInterface
@@ -298,6 +300,7 @@ export default function InviteSessionPage() {
   return (
     <ScreenShareGate sessionId={session.id} inviteToken={token}>
       <AntiCheatingGuard enabled={!!interview.antiCheatingEnabled} sessionId={session.id} integrityChecksEnabled={integrity.integrityChecksEnabled} livenessChallengesEnabled={integrity.livenessChallengesEnabled} onDisqualified={() => setDisqualified(true)} />
+      <MobileProctorGuard sessionId={session.id} interviewId={interview.id} candidateId={candidate.data.id} sendHeartbeat={false} onDisqualified={() => setDisqualified(true)} />
       <StrikeBadge sessionId={session.id} enabled={!!interview.antiCheatingEnabled} />
         <HeadMovementGuard enabled={!!interview.antiCheatingEnabled && !!interview.headMovementDetectionEnabled} sessionId={session.id} onDisqualified={() => setDisqualified(true)} />
       <ChatInterface
