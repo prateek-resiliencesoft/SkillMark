@@ -261,7 +261,8 @@ const geminiEngine: SttEngine = {
       });
       await failIfBad(res, "Gemini transcribe");
       const text = geminiInteractionText(await res.json());
-      return { text, model: GEMINI_TRANSCRIBE_MODEL };
+      // If 3.5-transcribe returned empty on a speech-detected clip, try general Gemini models before giving up.
+      if (text.trim()) return { text, model: GEMINI_TRANSCRIBE_MODEL };
     } catch (err) {
       const status = err instanceof SttHttpError ? err.status : 0;
       // A bad key won't work on the general models either. A 429 here is
@@ -449,9 +450,15 @@ export async function transcribeClips(
           strikes.set(c, 0);
           if (cand.engine !== "gemini" && isHallucination(text)) {
             results[i] = { text: "", model, label: cand.label };
-          } else {
-            results[i] = { text, model, label: cand.label };
+            usage[`${cand.engine}:${model}`] = (usage[`${cand.engine}:${model}`] ?? 0) + 1;
+            break;
           }
+          if (!text.trim()) {
+            // Try any remaining fallback candidate on empty output, keeping empty if none improve it.
+            if (!results[i]) results[i] = { text: "", model, label: cand.label };
+            continue;
+          }
+          results[i] = { text, model, label: cand.label };
           usage[`${cand.engine}:${model}`] = (usage[`${cand.engine}:${model}`] ?? 0) + 1;
           break;
         } catch (err) {

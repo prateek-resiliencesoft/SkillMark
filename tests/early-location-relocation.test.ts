@@ -162,6 +162,34 @@ describe("relocation question adapts when candidate already lives in target city
     assert.equal(looksLikeReask(spoken, ledger, 3), false);
   });
 
+  it("extracts district/city cleanly from multi-part Indian addresses and adapts typo relocation questions", () => {
+    const loc1 = extractCandidateLocation("I am from Ajat Nagar, Godripara, District Bilaspur.");
+    assert.ok(loc1);
+    assert.match(loc1.full, /Bilaspur/);
+    const guidance1 = relocationGuidanceForQuestion(
+      { text: "are you willing to relocate to Bilaspur chhatisgarh" },
+      ["I am from Ajat Nagar, Godripara, District Bilaspur. I am not from in Lathpur, Chhattisgarh."],
+    );
+    assert.ok(guidance1);
+    assert.equal(guidance1.kind, "same_city");
+    assert.equal(guidance1.candidateCity, "Bilaspur");
+
+    const loc2 = extractCandidateLocation("I am from Bilaspur District.");
+    assert.ok(loc2);
+    assert.equal(loc2.city, "Bilaspur");
+    const guidance2 = relocationGuidanceForQuestion(
+      { text: "are you willing to relocate to Bilaspur chhatisgarh" },
+      ["Yeah. No, no, ma'am. I am from Ajat Nagar, Godripara, District Bilaspur. I have, I am not from in Lathpur, Chhattisgarh. I am from Bilaspur District."],
+    );
+    assert.ok(guidance2);
+    assert.equal(guidance2.kind, "same_city");
+    assert.equal(guidance2.candidateCity, "Bilaspur");
+  });
+
+  it("ignores negated location statements", () => {
+    assert.equal(extractCandidateLocation("I am not from Lathpur, Chhattisgarh."), null);
+  });
+
   it("formats candidate facts prompt block cleanly", () => {
     const facts = extractCandidateFacts([AYAN_INTRO, "My current CTC is 5,64,000 per annum."]);
     const block = candidateFactsPromptBlock(facts);

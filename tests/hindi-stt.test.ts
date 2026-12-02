@@ -117,6 +117,20 @@ describe("speech splitting", () => {
     const slice = parseWav(sliceWav(back, { startSec: 0.5, endSec: 1.5 }));
     assert.equal(slice.pcm.length, SR);
   });
+
+  it("captures quieter answers and short yes/no replies amidst louder turns and room noise", () => {
+    const pcm = synth(SR, [
+      { sec: 2, amp: 0.008 },   // room noise (~ -45 dBFS)
+      { sec: 3, amp: 0.45 },    // loud intro
+      { sec: 2.5, amp: 0.008 }, // pause
+      { sec: 1.5, amp: 0.03 },  // softer answer (~ -33 dBFS)
+      { sec: 2.5, amp: 0.008 }, // pause
+      { sec: 0.24, amp: 0.05 }, // crisp short "No ma'am" (240ms)
+      { sec: 1.5, amp: 0.008 },
+    ]);
+    const segs = splitSpeechSegments(pcm, SR);
+    assert.equal(segs.length, 3);
+  });
 });
 
 // ── Vocabulary ──────────────────────────────────────────────────────────────
@@ -249,6 +263,18 @@ describe("engine requests", () => {
     const out = await STT_ENGINES.gemini.transcribeClip({ engine: "gemini", apiKey: "k", label: "x" }, reqBase, { fetch: f, sleep: noSleep });
     assert.equal(out.text, "general path");
     assert.notEqual(out.model, GEMINI_TRANSCRIBE_MODEL);
+    assert.match(calls[1].url, /:generateContent$/);
+  });
+
+  it("Gemini falls back to the general model when 3.5 transcribe returns empty string", async () => {
+    const calls: Call[] = [];
+    const f = fakeFetch((c) =>
+      /interactions/.test(c.url)
+        ? { json: { steps: [{ type: "model_output", content: [{ type: "text", text: "" }] }] } }
+        : { json: { candidates: [{ content: { parts: [{ text: "recovered answer" }] } }] } },
+    calls);
+    const out = await STT_ENGINES.gemini.transcribeClip({ engine: "gemini", apiKey: "k", label: "x" }, reqBase, { fetch: f, sleep: noSleep });
+    assert.equal(out.text, "recovered answer");
     assert.match(calls[1].url, /:generateContent$/);
   });
 

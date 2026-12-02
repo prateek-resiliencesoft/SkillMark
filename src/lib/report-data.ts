@@ -3,7 +3,8 @@ import { countStrikes, MAX_STRIKES } from "@/lib/head-movement";
 import { getSessionOverallScore, getSessionScoreBreakdown } from "@/lib/session-score";
 import { interviewLanguageLabel } from "@/lib/interview-language";
 import { findQuestionMessageIndex, mergeQuestionEvaluations, type PlannedQuestion } from "@/lib/question-report";
-import { findEarlyAnswerForQuestion, normalizeMatchText } from "@/lib/question-conditions";
+import { findEarlyAnswerForQuestion, normalizeMatchText, textsOverlap } from "@/lib/question-conditions";
+import { dedupeStackedRecordingRows } from "@/lib/transcript/dedupe";
 import { stripInternalCueText } from "@/lib/transcript/sanitize";
 
 export type Recommendation = "hire" | "maybe" | "no";
@@ -162,18 +163,20 @@ export function buildReportData(d: any): ReportData {
     reasoning: String(c?.reasoning ?? ""),
   }));
   const aiQes = (obj.questionEvaluations ?? []) as any[];
-  const rawMessages = ((d?.messages ?? []) as any[])
-    .filter((m) => m.contentType !== "WHITEBOARD" && m.contentType !== "CODE")
-    // Hide relay-internal cues ([CODE_UPDATE] …) that older sessions stored as chat lines.
-    .map((m) => ({ ...m, content: stripInternalCueText(String(m.content ?? "")) }))
-    .filter((m) => m.content.trim())
-    .slice()
-    .sort((a, b) => {
-      const ta = new Date(a.timestamp ?? 0).getTime();
-      const tb = new Date(b.timestamp ?? 0).getTime();
-      if (ta !== tb) return ta - tb;
-      return String(a.id ?? "").localeCompare(String(b.id ?? ""));
-    });
+  const rawMessages = dedupeStackedRecordingRows(
+    ((d?.messages ?? []) as any[])
+      .filter((m) => m.contentType !== "WHITEBOARD" && m.contentType !== "CODE")
+      // Hide relay-internal cues ([CODE_UPDATE] …) that older sessions stored as chat lines.
+      .map((m) => ({ ...m, content: stripInternalCueText(String(m.content ?? "")) }))
+      .filter((m) => m.content.trim())
+      .slice()
+      .sort((a, b) => {
+        const ta = new Date(a.timestamp ?? 0).getTime();
+        const tb = new Date(b.timestamp ?? 0).getTime();
+        if (ta !== tb) return ta - tb;
+        return String(a.id ?? "").localeCompare(String(b.id ?? ""));
+      }),
+  );
   const messages = rawMessages.map((m) => ({ role: String(m.role), content: String(m.content ?? "") }));
   // Every question asked (HR / general / bank included) in interview order; the AI may have left some out.
   const qes = mergeQuestionEvaluations({
@@ -188,9 +191,9 @@ export function buildReportData(d: any): ReportData {
     const rawScore = q?.score == null ? NaN : Number(q.score);
     const score = excluded || !Number.isFinite(rawScore) ? null : rawScore;
     const qText = String(q?.question ?? "");
-    const plannedHit = plannedQuestions?.find(
-      (pq) => normalizeMatchText(pq.text) === normalizeMatchText(qText),
-    );
+    const plannedHit =
+      plannedQuestions?.find((pq) => normalizeMatchText(pq.text) === normalizeMatchText(qText)) ??
+      plannedQuestions?.find((pq) => textsOverlap(pq.text, qText));
     return {
       index: i + 1,
       question: qText,

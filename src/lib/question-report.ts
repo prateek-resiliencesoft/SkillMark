@@ -70,6 +70,29 @@ function sameQuestion(a: string, b: string): boolean {
   return normalizeMatchText(a) === normalizeMatchText(b) || textsOverlap(a, b);
 }
 
+function evalRichness(ev: Evaluation): number {
+  let score = 0;
+  if (ev.score != null && Number.isFinite(Number(ev.score))) score += 4;
+  if (typeof ev.evaluation === "string" && ev.evaluation.trim()) score += 2;
+  if (Array.isArray(ev.highlights) && ev.highlights.length > 0) score += 1;
+  if (Array.isArray(ev.improvements) && ev.improvements.length > 0) score += 1;
+  return score;
+}
+
+function pickBestEval(candidates: Evaluation[]): Evaluation | null {
+  if (!candidates.length) return null;
+  let best = candidates[0];
+  let bestScore = evalRichness(best);
+  for (let i = 1; i < candidates.length; i++) {
+    const s = evalRichness(candidates[i]);
+    if (s > bestScore) {
+      best = candidates[i];
+      bestScore = s;
+    }
+  }
+  return best;
+}
+
 /**
  * Every question asked, in the interview's question order. Evaluations that
  * match no saved question (AI follow-ups) are kept after them. Preset / bank /
@@ -94,14 +117,42 @@ export function mergeQuestionEvaluations(args: {
     .filter((m) => m.role.toUpperCase() === "USER")
     .map((m) => m.content);
   const used = new Set<number>();
-  const rows = planned.map((q) => {
-    let hit = evals.findIndex((e, i) => !used.has(i) && normalizeMatchText(String(e.question ?? "")) === normalizeMatchText(q.text));
-    if (hit < 0) hit = evals.findIndex((e, i) => !used.has(i) && sameQuestion(String(e.question ?? ""), q.text));
-    if (hit >= 0) used.add(hit);
+  const matchedByRow: Evaluation[][] = planned.map(() => []);
+
+  // Pass 1: exact normalized wording (or explicit 1-based questionIndex that doesn't collide with another planned question).
+  planned.forEach((q, idx) => {
+    const qNorm = normalizeMatchText(q.text);
+    evals.forEach((e, i) => {
+      if (used.has(i)) return;
+      const eText = String(e.question ?? "");
+      const exactText = normalizeMatchText(eText) === qNorm;
+      const explicitIdx =
+        Number(e.questionIndex) === idx + 1 &&
+        !planned.some((other, j) => j !== idx && sameQuestion(eText, other.text));
+      if (exactText || explicitIdx) {
+        used.add(i);
+        matchedByRow[idx].push(e);
+      }
+    });
+  });
+
+  // Pass 2: absorb reworded/typo-corrected/shortened matches (including duplicates on already-stored reports).
+  planned.forEach((q, idx) => {
+    evals.forEach((e, i) => {
+      if (used.has(i)) return;
+      if (sameQuestion(String(e.question ?? ""), q.text)) {
+        used.add(i);
+        matchedByRow[idx].push(e);
+      }
+    });
+  });
+
+  const rows = planned.map((q, idx) => {
+    const ev = pickBestEval(matchedByRow[idx]);
     const excluded = isQuestionTextExcluded(q.text, args.excludedTexts, q);
     const asked = findQuestionMessageIndex(q.text, args.messages) >= 0;
     const early = !asked ? findEarlyAnswerForQuestion({ text: q.text, skipIf: q.skipIf }, userMessages) : null;
-    return { q, ev: hit >= 0 ? evals[hit] : null, excluded, asked, early };
+    return { q, ev, excluded, asked, early };
   });
 
   // Questions after the last one that was reached were never asked: leave them out.
@@ -119,8 +170,8 @@ export function mergeQuestionEvaluations(args: {
           : r.ev.evaluation;
       out.push(
         r.excluded
-          ? { ...r.ev, question: r.ev.question || r.q.text, evaluation: filledEval, score: null, excludeFromScore: true }
-          : { ...r.ev, question: r.ev.question || r.q.text, evaluation: filledEval },
+          ? { ...r.ev, question: r.q.text, evaluation: filledEval, score: null, excludeFromScore: true }
+          : { ...r.ev, question: r.q.text, evaluation: filledEval },
       );
       return;
     }

@@ -318,3 +318,112 @@ describe("intro questions are never scored", () => {
   });
 });
 
+describe("typo/shortened LLM question evaluations do not duplicate or score manual auto-include questions", () => {
+  const RELOC_TYPO = "are you willing to relocate to Bilaspur chhatisgarh";
+  const CHATNOVA_FULL =
+    "In your resume, you listed the ChatNova AI Assistant Website project. Could you walk me through the full-stack architecture of that project? How did you connect the frontend UI with your backend APIs and handle real-time or asynchronous response streams?";
+  const planned = [
+    { text: "Could you briefly introduce yourself and share what inspired you to pursue MERN stack development?", order: 0, validationRules: { excludeFromScore: true } },
+    { text: "What is current CTC?", order: 1, validationRules: { excludeFromScore: true } },
+    { text: "What is your expected CTC?", order: 2, validationRules: { excludeFromScore: true } },
+    { text: RELOC_TYPO, order: 3, validationRules: { excludeFromScore: true } },
+    { text: "Are you comfortable for 1 year commitment?", order: 4, validationRules: { excludeFromScore: true } },
+    { text: CHATNOVA_FULL, order: 5 },
+    { text: "How do you handle asynchronous database calls and error handling?", order: 6 },
+    { text: "Write an Express middleware function.", order: 7 },
+    { text: "Do you have any questions for us?", order: 8, validationRules: { excludeFromScore: true } },
+  ];
+  const messages = [
+    { role: "assistant", content: "Could you briefly introduce yourself?" },
+    { role: "user", content: "I am Priyanshu." },
+    { role: "assistant", content: "What is current CTC?" },
+    { role: "user", content: "No current CTC." },
+    { role: "assistant", content: "What is your expected CTC?" },
+    { role: "user", content: "15 to 20k per month." },
+    { role: "assistant", content: "Are you willing to relocate to Bilaspur, Chhattisgarh?" },
+    { role: "user", content: "Yes, I am from Bilaspur District." },
+    { role: "assistant", content: "Are you comfortable for 1 year commitment?" },
+    { role: "user", content: "Yes, definitely." },
+    { role: "assistant", content: CHATNOVA_FULL },
+    { role: "user", content: "I used React, Node.js and Groq API." },
+    { role: "assistant", content: "How do you handle asynchronous database calls and error handling?" },
+    { role: "user", content: "I don't know." },
+    { role: "assistant", content: "Write an Express middleware function." },
+    { role: "user", content: "Skip please." },
+    { role: "assistant", content: "Do you have any questions for us?" },
+    { role: "user", content: "No." },
+  ];
+
+  it("matches typo-corrected relocation and shortened multi-sentence technical questions cleanly", () => {
+    const llmEvals = [
+      { question: "Are you willing to relocate to Bilaspur, Chhattisgarh?", score: 8, evaluation: "Lives locally." },
+      { question: "Could you walk me through the full-stack architecture of the ChatNova AI Assistant project?", score: 6, evaluation: "Basic React + Node." },
+      { question: "How do you handle asynchronous database calls and error handling?", score: 2, evaluation: "No answer." },
+      { question: "Write an Express middleware function.", score: 1, evaluation: "Skipped." },
+    ];
+    const out = mergeQuestionEvaluations({
+      planned,
+      evaluations: llmEvals,
+      excludedTexts: [RELOC_TYPO],
+      messages,
+    });
+    assert.equal(out.length, 9);
+    assert.equal(out[3].score, null);
+    assert.equal(out[3].excludeFromScore, true);
+    assert.equal(out[5].score, 6);
+
+    const r = buildReportData({
+      insights: { questionEvaluations: out, criteriaEvaluations: [] },
+      interviewQuestions: planned,
+      excludedQuestionTexts: [RELOC_TYPO],
+      messages: messages.map((m, i) => ({
+        id: String(i),
+        role: m.role.toUpperCase(),
+        contentType: "TEXT",
+        content: m.content,
+        timestamp: `2026-12-02T10:00:${String(i).padStart(2, "0")}Z`,
+      })),
+    });
+    assert.equal(r.questions.length, 9);
+    assert.equal(r.questionsScored, 3);
+    assert.equal(r.overallScore, 3);
+  });
+
+  it("collapses already-saved 11-row reports where Q4/Q6 were placeholders and Q10/Q11 were duplicates", () => {
+    const stored11 = [
+      { question: planned[0].text, score: null, excludeFromScore: true, evaluation: "" },
+      { question: planned[1].text, score: null, excludeFromScore: true, evaluation: "" },
+      { question: planned[2].text, score: null, excludeFromScore: true, evaluation: "" },
+      { question: RELOC_TYPO, score: null, excludeFromScore: true, evaluation: "" },
+      { question: planned[4].text, score: null, excludeFromScore: true, evaluation: "" },
+      { question: CHATNOVA_FULL, score: null, evaluation: "" },
+      { question: planned[6].text, score: 2, evaluation: "Weak" },
+      { question: planned[7].text, score: 1, evaluation: "Skipped" },
+      { question: planned[8].text, score: null, excludeFromScore: true, evaluation: "" },
+      { question: "Are you willing to relocate to Bilaspur, Chhattisgarh?", score: 8, evaluation: "Confirmed Bilaspur." },
+      { question: "Could you walk me through the full-stack architecture of the ChatNova AI Assistant project?", score: 6, evaluation: "React + Node." },
+    ];
+    const r = buildReportData({
+      insights: { questionEvaluations: stored11, criteriaEvaluations: [] },
+      interviewQuestions: planned,
+      excludedQuestionTexts: [RELOC_TYPO],
+      messages: messages.map((m, i) => ({
+        id: String(i),
+        role: m.role.toUpperCase(),
+        contentType: "TEXT",
+        content: m.content,
+        timestamp: `2026-12-02T10:00:${String(i).padStart(2, "0")}Z`,
+      })),
+    });
+    assert.equal(r.questions.length, 9);
+    assert.equal(r.questions[3].score, null);
+    assert.equal(r.questions[3].excludeFromScore, true);
+    assert.equal(r.questions[3].evaluation, "Confirmed Bilaspur.");
+    assert.equal(r.questions[5].score, 6);
+    assert.equal(r.questions[5].evaluation, "React + Node.");
+    assert.equal(r.questionsScored, 3);
+    assert.equal(r.overallScore, 3);
+  });
+});
+
+

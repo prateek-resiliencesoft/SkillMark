@@ -116,3 +116,67 @@ export function dropRepeatedUserLines<T extends SaveLine>(
   }
   return { kept, dropped };
 }
+
+export function tokenOverlapRatio(a: string, b: string): number {
+  const wa = normalizeForCompare(a).split(" ").filter(Boolean);
+  const wb = normalizeForCompare(b).split(" ").filter(Boolean);
+  if (!wa.length || !wb.length) return 0;
+  const shorter = wa.length <= wb.length ? wa : wb;
+  const longer = wa.length <= wb.length ? wb : wa;
+  const pool = new Map<string, number>();
+  for (const w of longer) pool.set(w, (pool.get(w) ?? 0) + 1);
+  let common = 0;
+  for (const w of shorter) {
+    const n = pool.get(w) ?? 0;
+    if (n > 0) {
+      common += 1;
+      pool.set(w, n - 1);
+    }
+  }
+  return common / Math.max(wa.length, wb.length);
+}
+
+/**
+ * Collapse stacked `transcription === "recording"` USER rows produced when two
+ * re-transcribe runs overlapped at identical midpoint timestamps. Real aligned
+ * turns are always spaced apart, so same-timestamp recording duplicates are safe
+ * to collapse while keeping different-timestamp lines and live/chat rows untouched.
+ */
+export function dedupeStackedRecordingRows<
+  T extends { role: string; content: string; timestamp?: string; transcription?: string | null },
+>(messages: T[]): T[] {
+  const out: T[] = [];
+  for (const msg of messages) {
+    const isRecUser = msg.role.toUpperCase() === "USER" && msg.transcription === "recording";
+    if (!isRecUser) {
+      out.push(msg);
+      continue;
+    }
+    const ts = msg.timestamp ? Date.parse(msg.timestamp) : NaN;
+    let dupIdx = -1;
+    for (let i = out.length - 1; i >= 0; i--) {
+      const prev = out[i];
+      if (prev.role.toUpperCase() !== "USER" || prev.transcription !== "recording") {
+        // Stop scanning once timestamps diverge.
+        const pts = prev.timestamp ? Date.parse(prev.timestamp) : NaN;
+        if (Number.isFinite(ts) && Number.isFinite(pts) && Math.abs(ts - pts) > 5) break;
+        continue;
+      }
+      const pts = prev.timestamp ? Date.parse(prev.timestamp) : NaN;
+      const sameTs =
+        (msg.timestamp && prev.timestamp && msg.timestamp === prev.timestamp) ||
+        (Number.isFinite(ts) && Number.isFinite(pts) && Math.abs(ts - pts) <= 5);
+      if (!sameTs) break;
+      if (compareUserLines(prev.content, msg.content) !== null || tokenOverlapRatio(prev.content, msg.content) >= 0.65) {
+        dupIdx = i;
+        break;
+      }
+    }
+    if (dupIdx >= 0) {
+      if (msg.content.trim().length > out[dupIdx].content.trim().length) out[dupIdx] = msg;
+      continue;
+    }
+    out.push(msg);
+  }
+  return out;
+}

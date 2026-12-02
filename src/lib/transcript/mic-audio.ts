@@ -85,10 +85,10 @@ export type SplitOptions = {
 const DEFAULTS: Required<SplitOptions> = {
   frameMs: 20,
   mergeGapMs: 1000,
-  minSpeechMs: 350,
-  padMs: 250,
+  minSpeechMs: 200,
+  padMs: 350,
   maxSegmentSec: 50,
-  marginDb: 12,
+  marginDb: 7,
   minThresholdDb: -48,
 };
 

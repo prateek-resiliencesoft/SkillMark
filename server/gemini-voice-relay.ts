@@ -1650,6 +1650,19 @@ async function handleInterview(
         msSinceTranscriptChunk: lastTranscriptChunkAt ? Date.now() - lastTranscriptChunkAt : null,
       });
       if (wait > 0) { toolDecisionTimer = setTimeout(attempt, wait); return; }
+      // If the model just sent audio in this turn, give trailing outputTranscription a moment to flush
+      // so alreadySpoken doesn't miss a question the model already asked aloud before calling the tool.
+      const waitedSoFar = Date.now() - started;
+      if (
+        modelAudioBytes > 0 &&
+        waitedSoFar < 400 &&
+        lastModelChunkAt &&
+        Date.now() - lastModelChunkAt < 300 &&
+        !spokenTurnAskedQuestion(spokenSinceCandidateTurn())
+      ) {
+        toolDecisionTimer = setTimeout(attempt, 180);
+        return;
+      }
       toolDecisionPending = false;
       const waited = Date.now() - started;
       if (waited > 0) log.info(`Tool call decided after waiting ${waited}ms for the candidate's transcript`);

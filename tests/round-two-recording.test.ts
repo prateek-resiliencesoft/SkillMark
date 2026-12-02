@@ -6,8 +6,12 @@ import {
   R2_RECORDING_PARTICIPANT,
   R2_UPLOAD_GRACE_MS,
   buildR2TranscriptRows,
+  ensureDecodablePartBuffer,
+  extractMediaInitHeader,
   finalPartsWaitStep,
+  findOverlappingTranscriptSegment,
   groupR2Parts,
+  isPartParticipant,
   isR2AudioTrack,
   isRecordingRow,
   parseR2PartKey,
@@ -314,5 +318,95 @@ describe("round 2 recording: parts → audio → transcript rows (ffmpeg)", () =
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("round 2 live-part STT: continuation headers & overlap dedupe", () => {
+  it("extracts init headers and repairs WebM cluster / mid-cluster slices and fMP4 parts", async (t) => {
+    const { execFileSync } = await import("node:child_process");
+    const { mkdtempSync, readFileSync: rf, rmSync } = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { decodeToWav, ffmpegAvailable } = await import("@/lib/transcript/mic-runs-server");
+    if (!ffmpegAvailable()) return t.skip("ffmpeg not installed");
+
+    const dir = mkdtempSync(path.join(os.tmpdir(), "r2hdr-"));
+    try {
+      const f = path.join(dir, "full.webm");
+      execFileSync("ffmpeg", [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "aevalsrc='0.5*sin(2*PI*220*t)':s=48000:d=12",
+        "-c:a",
+        "libopus",
+        "-b:a",
+        "32k",
+        f,
+      ]);
+      const full = rf(f);
+      const CLUSTER = Buffer.from([0x1f, 0x43, 0xb6, 0x75]);
+      const c0 = full.indexOf(CLUSTER);
+      const c1 = full.indexOf(CLUSTER, c0 + 4);
+      assert.ok(c0 > 32 && c1 > c0);
+
+      const part0 = full.subarray(0, c1);
+      const part1Cluster = full.subarray(c1);
+      const midBlockIdx = full.indexOf(Buffer.from([0xa3, 0x40]), c0 + 8000);
+      assert.ok(midBlockIdx > c0 && midBlockIdx < c1);
+      const part1MidCluster = full.subarray(midBlockIdx);
+
+      const initHeader = extractMediaInitHeader(part0, "webm");
+      assert.ok(initHeader && initHeader.length === c0);
+      assert.equal(ensureDecodablePartBuffer(part0, "webm", initHeader).length, part0.length);
+
+      const repairedCluster = ensureDecodablePartBuffer(part1Cluster, "webm", initHeader);
+      const wav1 = await decodeToWav(Buffer.from(repairedCluster.buffer, repairedCluster.byteOffset, repairedCluster.byteLength), "webm");
+      assert.ok(wav1.pcm.length / wav1.sampleRate >= 4, "cluster-aligned continuation part decodes full audio");
+
+      const repairedMid = ensureDecodablePartBuffer(part1MidCluster, "webm", initHeader);
+      const wav2 = await decodeToWav(Buffer.from(repairedMid.buffer, repairedMid.byteOffset, repairedMid.byteLength), "webm");
+      assert.ok(wav2.pcm.length / wav2.sampleRate >= 6, "mid-cluster block-aligned continuation part decodes audio");
+
+      // Synthetic fMP4 init header (ftyp + moov before first moof).
+      const fakeInit = Buffer.from("00000008667479700000000c6d6f6f7600000000", "hex"); // size 8 ftyp + size 12 moov
+      const fakeMoof = Buffer.from("000000086d6f6f6601020304", "hex");
+      const mp4Part0 = Buffer.concat([fakeInit, fakeMoof]);
+      const extractedMp4 = extractMediaInitHeader(mp4Part0, "m4a");
+      assert.ok(extractedMp4 && Buffer.compare(Buffer.from(extractedMp4), fakeInit) === 0);
+      const repairedMp4 = ensureDecodablePartBuffer(fakeMoof, "m4a", extractedMp4);
+      assert.equal(Buffer.compare(Buffer.from(repairedMp4), mp4Part0), 0);
+      assert.equal(Buffer.compare(Buffer.from(ensureDecodablePartBuffer(mp4Part0, "m4a", extractedMp4)), mp4Part0), 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("detects overlapping live-part and agent segments without dropping distinct utterances", () => {
+    assert.equal(isPartParticipant("part:cand:1764:0"), true);
+    assert.equal(isPartParticipant("cand-123"), false);
+
+    const existing = [
+      { id: "r1", participantId: "cand-xyz", text: "I built ChatNova using React and Node js.", startMs: 10_000, endMs: 14_000 },
+      { id: "r2", participantId: "cand-xyz", text: "Yes.", startMs: 25_000, endMs: 25_600 },
+    ];
+    // Shifted timestamp + slight STT word difference -> overlaps r1.
+    const dup = findOverlappingTranscriptSegment({ text: "I built ChatNova using React js and Node.", startMs: 12_500, endMs: 16_000 }, existing);
+    assert.equal(dup?.id, "r1");
+
+    // Distinct sentence close in time -> kept.
+    const distinct = findOverlappingTranscriptSegment(
+      { text: "Actually we had connectivity problems with MongoDB Atlas.", startMs: 14_500, endMs: 18_000 },
+      existing,
+    );
+    assert.equal(distinct, null);
+
+    // Short confirmation 5s later is outside the tight short-phrase overlap window.
+    const secondYes = findOverlappingTranscriptSegment({ text: "Yes.", startMs: 30_000, endMs: 30_500 }, existing);
+    assert.equal(secondYes, null);
   });
 });
