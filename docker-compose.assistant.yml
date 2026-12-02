@@ -1,0 +1,47 @@
+# Opt-in Sidecar AI Assistant & Qdrant Vector Stack (zero changes to SkillMark core db/rest).
+# Production VPS:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.assistant.yml up -d
+# Also ensure the shared .env sets:
+#   ASSISTANT_SERVICE_URL=http://assistant:8090
+#   ASSISTANT_INTERNAL_SECRET=<random-32+-char-secret>
+# Local dev:
+#   docker compose -f docker-compose.assistant.yml up -d qdrant
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.13.4
+    restart: unless-stopped
+    volumes:
+      - assistant-qdrant:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/6333' 2>/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  assistant:
+    build:
+      context: .
+      dockerfile: Dockerfile.assistant
+    image: ghcr.io/prateek-resiliencesoft/skillmark-assistant:${IMAGE_TAG:-main}
+    restart: unless-stopped
+    depends_on:
+      qdrant:
+        condition: service_started
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      ASSISTANT_HOST: "0.0.0.0"
+      ASSISTANT_PORT: "8090"
+      ASSISTANT_DB_PATH: /data/assistant/assistant.db
+      QDRANT_URL: http://qdrant:6333
+      SKILLMARK_APP_URL: ${SKILLMARK_APP_URL:-http://app:3000}
+      ASSISTANT_INTERNAL_SECRET: ${ASSISTANT_INTERNAL_SECRET:?set ASSISTANT_INTERNAL_SECRET in .env}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-http://langfuse-web:3000}
+    volumes:
+      - assistant-data:/data/assistant
+
+volumes:
+  assistant-data:
+  assistant-qdrant:

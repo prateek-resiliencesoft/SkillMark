@@ -2,6 +2,7 @@
 
 import { formatInstantDdMm } from "@/lib/date-time-picker";
 import { ResizableDescription } from "@/components/batch/resizable-description";
+import { AskAiButton } from "@/components/assistant/ask-ai-button";
 import { useColumnResize } from "@/hooks/use-column-resize";
 import { BulkCvGenerator, FlagsPopover } from "@/components/batch/bulk-cv-generator";
 import { EditBatchDialog } from "@/components/batch/edit-batch-dialog";
@@ -389,6 +390,10 @@ export default function BatchDetailPage() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <AskAiButton
+              prompt={`Inspect batch "${b.name}" (${id}) and summarize progress or help add/invite CVs.`}
+              extraContext={{ batchId: id }}
+            />
             <Button variant="outline" onClick={exportRows}>
               <Download className="mr-2 h-4 w-4" />
               Export

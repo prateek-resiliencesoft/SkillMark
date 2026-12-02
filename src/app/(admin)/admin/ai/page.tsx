@@ -1,6 +1,7 @@
 "use client";
 
 import { PageHeader } from "@/components/admin/admin-ui";
+import { AskAiButton } from "@/components/assistant/ask-ai-button";
 import { AiTriageBucketsPanel } from "@/components/admin/ai-triage/ai-triage-buckets";
 import { AiTriageChatPanel } from "@/components/admin/ai-triage/ai-triage-chat";
 import { AiTriageKeysPanel } from "@/components/admin/ai-triage/ai-triage-keys";
@@ -27,6 +28,12 @@ export default function AdminAiTriagePage() {
         kicker="Platform"
         title="AI Triage"
         description="Platform AI keys, bug clustering from feedback + error logs, thresholds, and GitHub issue automation."
+        actions={
+          <AskAiButton
+            label="Ask AI Co-pilot"
+            prompt="Summarize current open bug triage buckets and recommend top priority fixes."
+          />
+        }
       />
       <p className="text-sm text-muted-foreground">
         Org-facing Studio templates:{" "}

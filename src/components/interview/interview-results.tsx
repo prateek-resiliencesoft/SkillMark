@@ -2,6 +2,7 @@
 "use client";
 
 import { AiRunHistory } from "@/components/ai/reasoning-timeline";
+import { AskAiButton } from "@/components/assistant/ask-ai-button";
 import { QuitEarlyBadge } from "@/components/candidates/quit-early-badge";
 import { sessionStatusNote } from "@/lib/session-activity";
 import { LIVE_POLL_MS } from "@/lib/live-poll";
@@ -1557,6 +1558,11 @@ function SessionDetailBody({
           Back to Results
         </Button>
         <div className="flex flex-wrap items-center gap-2">
+          <AskAiButton
+            label="Ask AI"
+            prompt={`Summarize session ${sessionId} — scores, candidate strengths, gaps, and any errors.`}
+            extraContext={{ sessionId }}
+          />
           <SessionErrorLogButton sessionId={sessionId} />
           {canDecide && <DoubtfulMark sessionId={sessionId} doubtful={summary.data?.doubtful} />}
           {canDecide && <MediaReviewActions
