@@ -14,8 +14,9 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
+import { canUseDisplayMedia } from "@/lib/screen-share";
 import { MonitorUp, MonitorX, PhoneOff } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { LK_THEME } from "./lk-theme";
 
 const SHARE_OPTIONS: ScreenShareCaptureOptions = {
@@ -67,33 +68,43 @@ export function RoomControls({
   const { localParticipant, isScreenShareEnabled } = useLocalParticipant();
   const perms = useLocalParticipantPermissions();
   const [confirmShare, setConfirmShare] = useState(false);
+  const [shareSupported, setShareSupported] = useState(true);
+  useEffect(() => {
+    setShareSupported(
+      typeof navigator !== "undefined" && canUseDisplayMedia(navigator.mediaDevices),
+    );
+  }, []);
   const canPublish = perms?.canPublish !== false;
   const startShare = useStartScreenShare(guardScreenShare);
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 bg-transparent" {...LK_THEME}>
+    <div
+      className="flex shrink-0 flex-wrap items-center justify-center gap-2 bg-transparent pb-[env(safe-area-inset-bottom)]"
+      {...LK_THEME}
+    >
       {canPublish && (
         <>
-          <TrackToggle source={Track.Source.Microphone} showIcon className="lk-button" />
-          <TrackToggle source={Track.Source.Camera} showIcon className="lk-button" />
-          {canScreenShare && (
+          <TrackToggle source={Track.Source.Microphone} showIcon className="lk-button !min-h-[44px] sm:!min-h-[40px]" />
+          <TrackToggle source={Track.Source.Camera} showIcon className="lk-button !min-h-[44px] sm:!min-h-[40px]" />
+          {canScreenShare && shareSupported && (
             <Button
               variant={isScreenShareEnabled ? "default" : "secondary"}
               size="sm"
-              className="h-10"
+              aria-label={isScreenShareEnabled ? "Stop sharing screen" : "Share screen"}
+              className="h-11 sm:h-10"
               onClick={() => {
                 if (isScreenShareEnabled) void localParticipant.setScreenShareEnabled(false);
                 else if (guardScreenShare) setConfirmShare(true);
                 else void startShare();
               }}
             >
-              {isScreenShareEnabled ? <MonitorX className="mr-1.5 h-4 w-4" /> : <MonitorUp className="mr-1.5 h-4 w-4" />}
-              {isScreenShareEnabled ? "Stop sharing" : "Share screen"}
+              {isScreenShareEnabled ? <MonitorX className="h-4 w-4 sm:mr-1.5" /> : <MonitorUp className="h-4 w-4 sm:mr-1.5" />}
+              <span className="hidden sm:inline">{isScreenShareEnabled ? "Stop sharing" : "Share screen"}</span>
             </Button>
           )}
         </>
       )}
-      <Button variant="destructive" size="sm" className="h-10" onClick={onLeave}>
+      <Button variant="destructive" size="sm" aria-label={leaveLabel} className="h-11 sm:h-10" onClick={onLeave}>
         <PhoneOff className="mr-1.5 h-4 w-4" />
         {leaveLabel}
       </Button>

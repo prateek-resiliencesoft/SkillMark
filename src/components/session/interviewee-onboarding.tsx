@@ -1679,6 +1679,7 @@ function OnboardingBody({
   return (
     <div className="flex min-h-[100dvh] flex-col bg-muted/30">
       {header}
+      {inAppBanner}
       <StepIndicator current="checklist" />
       <div className="mx-auto w-full max-w-2xl flex-1 space-y-4 px-4 pb-8">
         {multiLanguage && onLanguageChange && (
@@ -1689,10 +1690,10 @@ function OnboardingBody({
         <ScreenCheck done={screenDone} onDone={() => setScreenDone(true)} onLost={() => setScreenDone(false)} />
 
         <div className="sticky bottom-0 -mx-4 flex items-center justify-center gap-3 border-t bg-muted/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:px-0 sm:pb-0 sm:pt-4 sm:backdrop-blur-none">
-          <Button variant="outline" onClick={() => setStep("info")}>
+          <Button variant="outline" className="h-11 flex-1 sm:h-10 sm:flex-none" onClick={() => setStep("info")}>
             Back
           </Button>
-          <Button disabled={!allChecksDone} onClick={() => setStep("howItWorks")}>
+          <Button className="h-11 flex-1 sm:h-10 sm:flex-none" disabled={!allChecksDone} onClick={() => setStep("howItWorks")}>
             Next
           </Button>
         </div>

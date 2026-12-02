@@ -21,10 +21,11 @@ import {
   useRoomContext,
   type LocalUserChoices,
 } from "@livekit/components-react";
+import { collectDeviceInfo } from "@/lib/device-info";
 import { isServerPacket, type BoardKind, type BoardReplay } from "@/lib/round-two/boards";
 import { R2_ROOM_OPTIONS, r2CameraCapture } from "@/lib/round-two/media";
 import { DATA_TOPICS } from "@/lib/round-two/types";
-import { Loader2, MonitorUp } from "lucide-react";
+import { AlertCircle, Loader2, MonitorUp } from "lucide-react";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -47,6 +48,12 @@ export default function CandidateRoundTwoPage() {
   const [joining, setJoining] = useState(false);
   const [conn, setConn] = useState<{ url: string; token: string; choices: LocalUserChoices } | null>(null);
   const [left, setLeft] = useState(false);
+  const [inAppBrowser, setInAppBrowser] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+
+  useEffect(() => {
+    setInAppBrowser(!!collectDeviceInfo()?.isInAppBrowser);
+  }, []);
 
   useEffect(() => {
     fetch(`/api/round-two/candidate?token=${encodeURIComponent(token)}`)
@@ -62,10 +69,11 @@ export default function CandidateRoundTwoPage() {
     setJoining(true);
     setError(null);
     try {
+      const device = collectDeviceInfo();
       const r = await fetch("/api/round-two/candidate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, consent: true }),
+        body: JSON.stringify({ token, consent: true, ...(device ? { device } : {}) }),
       });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(body.error || "Couldn't join");
@@ -106,7 +114,34 @@ export default function CandidateRoundTwoPage() {
   const closed = info.status !== "scheduled" && info.status !== "live";
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center gap-6 bg-background p-6 text-foreground">
+    <div className="flex min-h-[100dvh] flex-col items-center justify-center gap-5 bg-background px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] text-foreground sm:gap-6 sm:p-6">
+      {inAppBrowser && (
+        <div className="flex w-full max-w-lg flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              In-app browser detected. For reliable audio and video, copy this link and open it in Safari or Chrome.
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-9 shrink-0"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(window.location.href);
+                setLinkCopied(true);
+                window.setTimeout(() => setLinkCopied(false), 2000);
+              } catch {
+                /* ignore */
+              }
+            }}
+          >
+            {linkCopied ? "Copied" : "Copy link"}
+          </Button>
+        </div>
+      )}
       <div className="max-w-lg text-center">
         <h1 className="text-xl font-bold">Hi {info.candidateName}</h1>
         <p className="text-sm text-muted-foreground">
@@ -219,6 +254,7 @@ function CandidateRoom({ choices, linkToken }: { choices: LocalUserChoices; link
   const { toast } = useToast();
   const controls = useRef<BoardControls>({});
   const [submitting, setSubmitting] = useState(false);
+  const [mobileTab, setMobileTab] = useState<"task" | "workspace">("task");
   const task = boards.state.task;
   const taskId = task?.id ?? null;
   const announced = useRef<string | null>(null);
@@ -315,16 +351,42 @@ function CandidateRoom({ choices, linkToken }: { choices: LocalUserChoices; link
   );
 
   if (boardsOpen && task) {
-    // Working layout: video stays visible as a small tile beside the question; the board gets the room.
+    // Working layout: desktop split grid; mobile uses a 2-tab switcher with pinned controls.
     return (
-      <div className="flex h-full min-h-0 flex-col gap-3 overflow-auto bg-background p-3 lg:overflow-hidden">
+      <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden bg-background px-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 sm:gap-3 sm:p-3">
         {banner}
+        <div className="flex shrink-0 gap-1 rounded-lg border bg-muted/30 p-1 lg:hidden" role="tablist" aria-label="Interview view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "task"}
+            onClick={() => setMobileTab("task")}
+            className={`flex-1 rounded-md py-2 text-xs font-medium transition-colors ${
+              mobileTab === "task" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground"
+            }`}
+          >
+            Video &amp; Task
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "workspace"}
+            onClick={() => setMobileTab("workspace")}
+            className={`flex-1 rounded-md py-2 text-xs font-medium transition-colors ${
+              mobileTab === "workspace" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground"
+            }`}
+          >
+            {task.kind === "coding" ? "Code Editor" : "Whiteboard"}
+          </button>
+        </div>
         <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(280px,360px)_minmax(0,1fr)]">
-          <div className="flex min-h-0 flex-col gap-2">
+          <div className={`min-h-0 flex-col gap-2 ${mobileTab === "task" ? "flex" : "hidden lg:flex"}`}>
             <VideoStage className="h-32 min-h-0 flex-none lg:h-40" />
-            <CandidateTaskCard task={task} status={boards.state.status} submitting={submitting} onSubmit={() => void submit()} className="min-h-[200px] flex-1" />
+            <CandidateTaskCard task={task} status={boards.state.status} submitting={submitting} onSubmit={() => void submit()} className="min-h-[160px] flex-1 overflow-auto" />
             <TaskHistory items={boards.history} activeId={task.id} className="max-h-24 shrink-0 overflow-auto" />
-            <RoomControls onLeave={() => void room.disconnect()} />
+            <div className="hidden lg:block">
+              <RoomControls onLeave={() => void room.disconnect()} />
+            </div>
           </div>
           <BoardSurfaces
             state={boards.state}
@@ -335,17 +397,20 @@ function CandidateRoom({ choices, linkToken }: { choices: LocalUserChoices; link
             remoteWhiteboard={boards.remoteWhiteboard}
             roundTwo={{ token: linkToken }}
             controls={controls}
-            className="min-h-[420px] lg:min-h-0"
+            className={`min-h-0 ${mobileTab === "workspace" ? "flex-1" : "hidden lg:block"}`}
           />
+        </div>
+        <div className="shrink-0 lg:hidden">
+          <RoomControls onLeave={() => void room.disconnect()} />
         </div>
       </div>
     );
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 bg-background p-3">
+    <div className="flex h-full min-h-0 flex-col gap-3 bg-background px-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 sm:p-3">
       {banner}
-      <VideoStage className="min-h-[240px] flex-1" />
+      <VideoStage className="min-h-[200px] flex-1" />
       <TaskHistory items={boards.history} className="max-h-24 shrink-0 overflow-auto" />
       <div className="shrink-0">
         <RoomControls onLeave={() => void room.disconnect()} />

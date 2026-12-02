@@ -67,12 +67,14 @@ export function VideoStage({ className }: { className?: string }) {
             <ParticipantTile trackRef={focus} className="pointer-events-none h-full w-full [&_video]:object-contain" />
             <span
               className={cn(
-                "absolute left-3 top-3 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-white shadow",
-                isPinned ? "bg-primary/90" : "bg-black/50 opacity-0 transition-opacity group-hover:opacity-100",
+                "absolute left-2 top-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-white shadow sm:left-3 sm:top-3",
+                isPinned
+                  ? "bg-primary/90"
+                  : "bg-black/55 opacity-85 transition-opacity sm:opacity-0 sm:group-hover:opacity-100",
               )}
             >
               {isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
-              {isPinned ? "Pinned · click to unpin" : "Click to pin"}
+              {isPinned ? "Pinned · tap to unpin" : "Tap to pin"}
             </span>
           </button>
         ) : (
@@ -80,7 +82,7 @@ export function VideoStage({ className }: { className?: string }) {
         )}
       </div>
       {others.length > 0 && (
-        <div className="pointer-events-none absolute inset-x-2 bottom-2 z-10 flex h-24 gap-2 overflow-x-auto">
+        <div className="pointer-events-none absolute inset-x-2 bottom-2 z-10 flex h-20 gap-2 overflow-x-auto sm:h-24">
           {others.map((t) => {
             const k = key(t);
             const active = pinnedKey === k;
