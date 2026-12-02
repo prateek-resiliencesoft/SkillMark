@@ -18,7 +18,28 @@ function splitRow(line: string): string[] {
   return t.split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, "|").trim());
 }
 
+/** Models put `<br>` inside table cells; keep it as a soft break (U+2028) until blocks are built, then emit "\n". */
+const SOFT_BREAK = "\u2028";
+const BR_TAG = /<br\s*\/?>/gi;
+const fromSoft = (t: string) => t.split(SOFT_BREAK).join("\n");
+
 export function parseMarkdownBlocks(text: string): MdBlock[] {
+  return parseRaw(text.replace(BR_TAG, SOFT_BREAK)).map((b): MdBlock => {
+    switch (b.type) {
+      case "heading":
+      case "paragraph":
+        return { ...b, text: fromSoft(b.text) };
+      case "list":
+        return { ...b, items: b.items.map(fromSoft) };
+      case "table":
+        return { ...b, header: b.header.map(fromSoft), rows: b.rows.map((r) => r.map(fromSoft)) };
+      default:
+        return b;
+    }
+  });
+}
+
+function parseRaw(text: string): MdBlock[] {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const blocks: MdBlock[] = [];
   let para: string[] = [];

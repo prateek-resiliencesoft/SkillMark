@@ -135,7 +135,7 @@ function CopyChip({ value }: { value: string }) {
       }}
       className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/60 px-1.5 py-0.5 font-mono text-[10.5px] text-foreground/80 transition-colors hover:bg-muted"
     >
-      {value}
+      {value.length > 18 ? `${value.slice(0, 8)}…${value.slice(-4)}` : value}
       {copied ? <Check className="h-2.5 w-2.5 text-emerald-500" /> : <Copy className="h-2.5 w-2.5 opacity-60" />}
     </button>
   );
@@ -152,7 +152,18 @@ function scorePercent(value: string): { pct: number; label: string } | null {
 
 function Cell({ value, column, onNavigate }: { value: string; column: string; onNavigate: (href: string) => void }) {
   const v = value.trim();
-  if (!v || v === "-" || v === "—") return <span className="text-muted-foreground">—</span>;
+  if (!v || /^(-|—|n\/a|na|none|null|undefined)$/i.test(v)) return <span className="text-muted-foreground">—</span>;
+
+  if (v.includes("\n")) {
+    const lines = v.split("\n").map((l) => l.trim()).filter(Boolean);
+    return (
+      <div className="flex flex-col items-start gap-1">
+        {lines.map((l, i) => (
+          <Cell key={i} value={l} column={column} onNavigate={onNavigate} />
+        ))}
+      </div>
+    );
+  }
 
   const link = FULL_LINK.exec(v);
   if (link) {

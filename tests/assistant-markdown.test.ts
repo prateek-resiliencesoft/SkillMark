@@ -52,3 +52,13 @@ describe("assistant markdown blocks", () => {
     assert.deepEqual(r.suggestions, []);
   });
 });
+
+describe("assistant markdown <br> cells", () => {
+  it("turns <br> inside table cells into line breaks without breaking rows", () => {
+    const md = "| Candidate | Status |\n|---|---|\n| Akash Rao<br>6d297e7a-02c1-4a68-8af7-71ee90b965af | COMPLETED |";
+    const t = parseMarkdownBlocks(md)[0];
+    assert.ok(t.type === "table");
+    assert.equal(t.rows.length, 1);
+    assert.equal(t.rows[0][0], "Akash Rao\n6d297e7a-02c1-4a68-8af7-71ee90b965af");
+  });
+});
