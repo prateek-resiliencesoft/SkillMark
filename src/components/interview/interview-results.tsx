@@ -2067,7 +2067,9 @@ function SessionDetailBody({
                                 </button>
                               ) : (
                                 <div className="flex aspect-video items-center justify-center bg-muted px-2 text-center text-xs text-muted-foreground">
-                                  No screen share
+                                  {(summary.data?.preflightDevice as { proctoringMode?: string } | null)?.proctoringMode === "MOBILE_BROWSER_PROCTOR"
+                                    ? "Mobile Browser Mode (Tab/Focus Proctoring Active)"
+                                    : "No screen share"}
                                 </div>
                               )}
                               <p className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
@@ -2381,13 +2383,21 @@ function SessionDetailBody({
               return (
                 <Card>
                   <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
+                    <CardTitle className="flex flex-wrap items-center gap-2">
                       <Camera className="h-4 w-4" />
                       Interview Screenshots
                       <Badge variant="secondary" className="ml-1 font-normal">
                         {screenshots.length}{" "}
                         {screenshots.length === 1 ? "capture" : "captures"}
                       </Badge>
+                      {(summary.data?.preflightDevice as { proctoringMode?: string } | null)?.proctoringMode === "MOBILE_BROWSER_PROCTOR" && screenShots.length === 0 && (
+                        <Badge
+                          variant="outline"
+                          className="border-blue-500/40 bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300"
+                        >
+                          Mobile Browser Mode (Tab/Focus Proctoring Active)
+                        </Badge>
+                      )}
                     </CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-4">

@@ -5,8 +5,11 @@ import { Card, CardContent } from "@/components/ui/card";
 import { PreflightProvider, usePreflightReport } from "@/hooks/use-preflight-tracker";
 import { collectDeviceInfo, parseDeviceSummary } from "@/lib/device-info";
 import {
+  getProctoringMode,
   getStoredScreenStream,
+  setProctoringMode,
   setStoredScreenStream,
+  subscribeProctoringMode,
   subscribeScreenStream,
 } from "@/lib/media-stream-store";
 import { requestInterviewScreenShare } from "@/lib/screen-share-request";
@@ -16,6 +19,7 @@ import {
   SCREEN_SHARE_UNSUPPORTED_BODY,
   SCREEN_SHARE_UNSUPPORTED_TITLE,
   canUseDisplayMedia,
+  checkScreenShareSupport,
   screenShareErrorHelp,
 } from "@/lib/screen-share";
 import { AlertCircle, Check, Copy, Monitor, RefreshCw, ScreenShare } from "lucide-react";
@@ -62,10 +66,12 @@ export function ScreenSharePrompt({
   title,
   onShared,
   reportSource = "screen",
+  forceUnsupported = false,
 }: {
   title?: string;
   onShared?: () => void;
   reportSource?: string;
+  forceUnsupported?: boolean;
 }) {
   const report = usePreflightReport();
   const [errorKind, setErrorKind] = useState<"denied" | "not_entire" | "unsupported" | "failed" | null>(null);
@@ -92,10 +98,21 @@ export function ScreenSharePrompt({
     const result = await requestInterviewScreenShare();
     setBusy(false);
     if (!result.ok) {
+      if (result.kind === "mobile_fallback") {
+        setProctoringMode("MOBILE_BROWSER_PROCTOR");
+        await report("screen_share", "skipped", {
+          reason: "unsupported",
+          proctoringMode: "MOBILE_BROWSER_PROCTOR",
+        });
+        onShared?.();
+        return;
+      }
       setErrorKind(result.kind);
       if (result.kind === "denied" || result.kind === "failed") {
         report("screen_share", "denied");
         report("error", "error", { code: result.kind, source: reportSource });
+      } else if (result.kind === "unsupported") {
+        report("error", "error", { code: "unsupported", source: reportSource });
       }
       return;
     }
@@ -110,7 +127,7 @@ export function ScreenSharePrompt({
     onShared?.();
   }, [onShared, report, reportSource]);
 
-  if (!supported) {
+  if (!supported || forceUnsupported || errorKind === "unsupported") {
     const detected = parseDeviceSummary(collectDeviceInfo());
     const detectedLabel = [detected?.browserLabel, detected?.osLabel].filter(Boolean).join(" on ");
     return (
@@ -201,7 +218,15 @@ function ScreenShareGateBody({
   children: ReactNode;
 }) {
   const active = useLiveScreenShare();
-  const blocked = !optional && !active;
+  const [proctoringMode, setMode] = useState(() => getProctoringMode());
+  useEffect(() => {
+    const sync = () => setMode(getProctoringMode());
+    sync();
+    return subscribeProctoringMode(sync);
+  }, []);
+  const mobileProctorActive =
+    proctoringMode === "MOBILE_BROWSER_PROCTOR" || !checkScreenShareSupport();
+  const blocked = !optional && !mobileProctorActive && !active;
 
   return (
     <>

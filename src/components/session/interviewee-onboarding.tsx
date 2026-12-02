@@ -17,13 +17,15 @@ import {
   micTestAudioSrc,
 } from "@/lib/voice/mic-test-check";
 import {
+  getProctoringMode,
   getStoredScreenStream,
   setCameraSkipped,
+  setProctoringMode,
   setStoredScreenStream,
   subscribeScreenStream,
 } from "@/lib/media-stream-store";
 import { requestInterviewScreenShare } from "@/lib/screen-share-request";
-import { canUseDisplayMedia, screenShareErrorHelp } from "@/lib/screen-share";
+import { checkScreenShareSupport, screenShareErrorHelp } from "@/lib/screen-share";
 import { ScreenSharePrompt, bindScreenStreamStop } from "@/components/session/screen-share-gate";
 import { cn } from "@/lib/utils";
 import {
@@ -1154,6 +1156,9 @@ function ScreenCheck({
   const [thumbnail, setThumbnail] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [isSupported, setIsSupported] = useState(true);
+  const [mobileProctorFallback, setMobileProctorFallback] = useState(false);
+  const [fallbackRecorded, setFallbackRecorded] = useState(false);
+  const [fallbackSaveError, setFallbackSaveError] = useState(false);
   const onDoneRef = useRef(onDone);
   const onLostRef = useRef(onLost);
   useEffect(() => { onDoneRef.current = onDone; }, [onDone]);
@@ -1175,8 +1180,35 @@ function ScreenCheck({
   }, []);
 
   useEffect(() => {
-    setIsSupported(typeof navigator !== "undefined" && canUseDisplayMedia(navigator.mediaDevices));
+    const supported = checkScreenShareSupport();
+    setIsSupported(supported);
+    if (!supported) {
+      setProctoringMode("MOBILE_BROWSER_PROCTOR");
+      setMobileProctorFallback(true);
+    } else if (getProctoringMode() === "MOBILE_BROWSER_PROCTOR") {
+      setMobileProctorFallback(true);
+    }
   }, []);
+
+  const recordMobileProctorMode = useCallback(async () => {
+    setFallbackSaveError(false);
+    setProctoringMode("MOBILE_BROWSER_PROCTOR");
+    const saved = await report("screen_share", "skipped", {
+      reason: "unsupported",
+      proctoringMode: "MOBILE_BROWSER_PROCTOR",
+    });
+    if (saved) {
+      setFallbackRecorded(true);
+      onDoneRef.current();
+    } else {
+      setFallbackSaveError(true);
+    }
+  }, [report]);
+
+  useEffect(() => {
+    if (!mobileProctorFallback || done || fallbackRecorded) return;
+    void recordMobileProctorMode();
+  }, [mobileProctorFallback, done, fallbackRecorded, recordMobileProctorMode]);
 
   useEffect(() => {
     return subscribeScreenStream(() => {
@@ -1233,15 +1265,23 @@ function ScreenCheck({
     const result = await requestInterviewScreenShare();
     if (!result.ok) {
       setBusy(false);
+      if (result.kind === "mobile_fallback") {
+        setProctoringMode("MOBILE_BROWSER_PROCTOR");
+        setMobileProctorFallback(true);
+        return;
+      }
       setErrorKind(result.kind);
       if (result.kind === "denied" || result.kind === "failed") {
         void report("screen_share", "denied");
         void report("error", "error", { code: result.kind, source: "screen" });
+      } else if (result.kind === "unsupported") {
+        void report("error", "error", { code: "unsupported", source: "screen" });
       }
       return;
     }
 
     const stream = result.stream;
+    setProctoringMode("FULL_SCREEN_SHARE");
     const prev = getStoredScreenStream();
     await captureThumbnail(stream);
     setStoredScreenStream(stream);
@@ -1250,7 +1290,7 @@ function ScreenCheck({
       void report("screen_share", "stopped");
     });
     // Await so /api/session/start can see screen_share/started (avoids race → "Could not start").
-    const saved = await report("screen_share", "started");
+    const saved = await report("screen_share", "started", { proctoringMode: "FULL_SCREEN_SHARE" });
     setBusy(false);
     if (!saved) {
       setErrorKind("failed");
@@ -1259,8 +1299,47 @@ function ScreenCheck({
     onDone();
   }, [errorKind, captureThumbnail, onDone, report]);
 
-  if (!isSupported) {
-    return <ScreenSharePrompt />;
+  if (mobileProctorFallback || !isSupported) {
+    return (
+      <Card className="overflow-hidden">
+        <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:p-5">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400">
+            <CheckCircle2 className="h-5 w-5" />
+          </div>
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-medium">Mobile Browser Mode (Tab/Focus Proctoring Active)</p>
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2 className="h-3 w-3" />
+                {done ? "Ready" : "Activating…"}
+              </span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Screen sharing is not available on this mobile browser. Strict browser-level proctoring (tab/app switch,
+              focus loss, split-screen, camera pause, and clipboard lock) will run automatically during the interview.
+            </p>
+            {fallbackSaveError && (
+              <div className="pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-10 w-full sm:h-9 sm:w-auto"
+                  onClick={() => void recordMobileProctorMode()}
+                >
+                  <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                  Retry setup
+                </Button>
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (errorKind === "unsupported") {
+    return <ScreenSharePrompt forceUnsupported />;
   }
 
   return (

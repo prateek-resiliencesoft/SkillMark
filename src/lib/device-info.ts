@@ -6,6 +6,8 @@
 
 export type DeviceType = "mobile" | "tablet" | "desktop";
 
+export type DeviceProctoringMode = "FULL_SCREEN_SHARE" | "MOBILE_BROWSER_PROCTOR";
+
 export interface DeviceCapabilities {
   getDisplayMedia?: boolean;
   mediaRecorder?: boolean;
@@ -28,6 +30,7 @@ export interface DeviceInfo {
   viewport?: { width: number; height: number; dpr?: number };
   touchPoints?: number;
   capabilities?: DeviceCapabilities;
+  proctoringMode?: DeviceProctoringMode;
 }
 
 export interface ParsedUserAgent {
@@ -48,10 +51,12 @@ export interface DeviceSummary {
   timezone: string | null;
   isInAppBrowser: boolean;
   screenShareUnsupported: boolean;
+  proctoringMode: DeviceProctoringMode | null;
   rawUserAgent: string | null;
 }
 
 const VALID_DEVICE_TYPES = new Set<string>(["mobile", "tablet", "desktop"]);
+const VALID_PROCTORING_MODES = new Set<string>(["FULL_SCREEN_SHARE", "MOBILE_BROWSER_PROCTOR"]);
 
 function shortVersion(raw: string | undefined, maxParts = 2): string | null {
   if (!raw) return null;
@@ -221,6 +226,9 @@ export function sanitizeDeviceInfo(input: Record<string, unknown>): DeviceInfo {
   if (typeof input.deviceType === "string" && VALID_DEVICE_TYPES.has(input.deviceType)) {
     out.deviceType = input.deviceType as DeviceType;
   }
+  if (typeof input.proctoringMode === "string" && VALID_PROCTORING_MODES.has(input.proctoringMode)) {
+    out.proctoringMode = input.proctoringMode as DeviceProctoringMode;
+  }
   const os = str("os", 40);
   if (os) out.os = os;
   const osVersion = str("osVersion", 30);
@@ -308,6 +316,11 @@ export function parseDeviceSummary(device: DeviceInfo | null | undefined): Devic
       ? `${device.viewport.width}×${device.viewport.height}`
       : null;
 
+  const screenShareUnsupported = device.capabilities?.getDisplayMedia === false;
+  const proctoringMode: DeviceProctoringMode | null =
+    device.proctoringMode ??
+    (screenShareUnsupported ? "MOBILE_BROWSER_PROCTOR" : null);
+
   return {
     deviceType,
     osLabel,
@@ -316,7 +329,8 @@ export function parseDeviceSummary(device: DeviceInfo | null | undefined): Devic
     viewportLabel,
     timezone: device.timezone ?? null,
     isInAppBrowser: device.isInAppBrowser ?? parsed?.isInAppBrowser ?? false,
-    screenShareUnsupported: device.capabilities?.getDisplayMedia === false,
+    screenShareUnsupported,
+    proctoringMode,
     rawUserAgent: device.userAgent ?? null,
   };
 }

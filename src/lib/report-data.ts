@@ -83,6 +83,11 @@ const INTEGRITY_LABELS: Record<string, string> = {
   head_movement: "Head movement / looking away",
   offscreen_voice: "Another voice detected",
   device_switch: "Camera / mic switched",
+  TAB_OR_APP_SWITCHED: "Tab / app switched (mobile proctor)",
+  WINDOW_FOCUS_LOST: "Window focus lost (mobile proctor)",
+  SPLIT_SCREEN_DETECTED: "Split-screen / floating window",
+  CAMERA_PAUSED_BY_OS: "Camera paused by OS",
+  CLIPBOARD_ACTION_BLOCKED: "Clipboard / context menu blocked",
 };
 
 /** hire ≥ 7, maybe ≥ 5, else no. Disqualified sessions are always "no". */

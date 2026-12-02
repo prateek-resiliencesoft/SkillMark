@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { getProctoringMode } from "@/lib/media-stream-store";
 import { HEARTBEAT_GRACE_MS, HEARTBEAT_INTERVAL_MS } from "@/lib/session-link";
 
 /**
@@ -46,7 +47,11 @@ export function useInterviewLinkGuard(opts: {
         const res = await fetch("/api/session/heartbeat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sessionId }),
+          body: JSON.stringify({
+            sessionId,
+            visibilityState: typeof document !== "undefined" ? document.visibilityState : "visible",
+            proctoringMode: getProctoringMode(),
+          }),
           keepalive: true,
         });
         if (res.ok) {

@@ -65,7 +65,14 @@ export function SessionDeviceCard({
             In-app browser
           </Badge>
         )}
-        {summary.screenShareUnsupported && (
+        {summary.proctoringMode === "MOBILE_BROWSER_PROCTOR" ? (
+          <Badge
+            variant="outline"
+            className="h-5 gap-1 border-blue-500/40 bg-blue-500/10 px-1.5 text-[10px] font-medium text-blue-700 dark:text-blue-300"
+          >
+            Mobile Browser Mode (Tab/Focus Proctoring Active)
+          </Badge>
+        ) : summary.screenShareUnsupported ? (
           <Badge
             variant="outline"
             className="h-5 gap-1 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
@@ -73,7 +80,7 @@ export function SessionDeviceCard({
             <AlertTriangle className="h-3 w-3" />
             Screen share unsupported
           </Badge>
-        )}
+        ) : null}
       </div>
 
       {detailItems.length > 0 && (

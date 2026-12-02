@@ -3,6 +3,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { AntiCheatingGuard } from "@/components/session/anti-cheating-banner";
+import { MobileProctorGuard } from "@/components/session/mobile-proctor-guard";
 import { StrikeBadge } from "@/components/session/strike-badge";
 import { DisqualifiedScreen, HeadMovementGuard } from "@/components/session/head-movement-guard";
 import { IntervieweeOnboarding, PreviewWrapper } from "@/components/session/interviewee-onboarding";
@@ -261,6 +262,7 @@ export default function SlugSessionPage() {
     return (
       <ScreenShareGate optional={isPreview} sessionId={sessionId ?? undefined}>
         <AntiCheatingGuard enabled={antiCheatingEnabled} sessionId={sessionId!} integrityChecksEnabled={integrity.integrityChecksEnabled} livenessChallengesEnabled={integrity.livenessChallengesEnabled} onDisqualified={() => setDisqualified(true)} />
+        <MobileProctorGuard enabled={!isPreview} sessionId={sessionId!} interviewId={interview.data.id} onDisqualified={() => setDisqualified(true)} />
         <StrikeBadge sessionId={sessionId!} enabled={antiCheatingEnabled} />
         <HeadMovementGuard enabled={antiCheatingEnabled && !!interview.data.headMovementDetectionEnabled} sessionId={sessionId!} onDisqualified={() => setDisqualified(true)} />
         <VoiceInterface
@@ -284,6 +286,7 @@ export default function SlugSessionPage() {
   return (
     <ScreenShareGate optional={isPreview} sessionId={sessionId ?? undefined}>
       <AntiCheatingGuard enabled={antiCheatingEnabled} sessionId={sessionId!} integrityChecksEnabled={integrity.integrityChecksEnabled} livenessChallengesEnabled={integrity.livenessChallengesEnabled} onDisqualified={() => setDisqualified(true)} />
+      <MobileProctorGuard enabled={!isPreview} sessionId={sessionId!} interviewId={interview.data.id} onDisqualified={() => setDisqualified(true)} />
       <StrikeBadge sessionId={sessionId!} enabled={antiCheatingEnabled} />
         <HeadMovementGuard enabled={antiCheatingEnabled && !!interview.data.headMovementDetectionEnabled} sessionId={sessionId!} onDisqualified={() => setDisqualified(true)} />
       <ChatInterface
