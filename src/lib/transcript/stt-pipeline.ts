@@ -41,12 +41,33 @@ export function mergeSpeechSegments<T extends { startSec: number; endSec: number
   segments: T[],
   maxGapSec = MERGE_GAP_SEC,
   maxLenSec = MERGED_MAX_SEC,
+  /** Optional turn boundaries (in seconds relative to audio start) that must never be merged across. */
+  splitAtSec?: readonly number[],
 ): { startSec: number; endSec: number }[] {
+  const boundaries = splitAtSec?.length
+    ? splitAtSec.filter((t) => Number.isFinite(t)).sort((a, b) => a - b)
+    : null;
+  const crossesBoundary = (fromSec: number, toSec: number): boolean => {
+    if (!boundaries) return false;
+    for (const b of boundaries) {
+      if (b > toSec) break;
+      if (b >= fromSec) return true;
+    }
+    return false;
+  };
   const out: { startSec: number; endSec: number }[] = [];
   for (const s of segments) {
     const last = out[out.length - 1];
-    if (last && s.startSec - last.endSec <= maxGapSec && s.endSec - last.startSec <= maxLenSec) last.endSec = s.endSec;
-    else out.push({ startSec: s.startSec, endSec: s.endSec });
+    if (
+      last &&
+      s.startSec - last.endSec <= maxGapSec &&
+      s.endSec - last.startSec <= maxLenSec &&
+      !crossesBoundary(last.endSec, s.startSec)
+    ) {
+      last.endSec = s.endSec;
+    } else {
+      out.push({ startSec: s.startSec, endSec: s.endSec });
+    }
   }
   return out;
 }
@@ -54,9 +75,19 @@ export function mergeSpeechSegments<T extends { startSec: number; endSec: number
 export async function transcribeAudioClips(
   audio: WavAudio,
   ctx: PipelineContext,
-  deps?: SttDeps & { concurrency?: number; engines?: Record<SttEngineId, SttEngine> },
+  deps?: SttDeps & {
+    concurrency?: number;
+    engines?: Record<SttEngineId, SttEngine>;
+    /** Turn boundaries (seconds from audio start) that speech merging must not bridge across. */
+    splitAtSec?: readonly number[];
+  },
 ): Promise<PipelineResult> {
-  const segments = mergeSpeechSegments(splitSpeechSegments(audio.pcm, audio.sampleRate)).slice(0, MAX_CLIPS_PER_RUN);
+  const segments = mergeSpeechSegments(
+    splitSpeechSegments(audio.pcm, audio.sampleRate),
+    MERGE_GAP_SEC,
+    MERGED_MAX_SEC,
+    deps?.splitAtSec,
+  ).slice(0, MAX_CLIPS_PER_RUN);
   if (!segments.length) return { clips: [], usage: {}, failures: [], segments: 0, unTranscribed: 0 };
   const run = await transcribeClips(
     ctx.candidates,

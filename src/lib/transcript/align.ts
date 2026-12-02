@@ -244,19 +244,29 @@ export type MicClip = { text: string; /** Absolute start (epoch ms, the browser'
  * Candidate-only mic clips → candidate turns. The mic track holds no interviewer
  * voice, so a clip belongs after the last saved interviewer line that came before
  * it (message times are on the same browser clock as the recording).
+ *
+ * ASSISTANT lines may be timestamped near the end of AI speech (tts_ended), and
+ * candidate clips can start slightly early (barge-in, padMs, or leading breath).
+ * Using the later of `startMs + slack` and the clip midpoint keeps each answer
+ * after the question it actually responds to, while preserving earlier clips
+ * whose midpoint genuinely precedes the next interviewer line.
  */
 export function micClipsToTurns(clips: MicClip[], assistantTimestampsMs: number[]): TranscribedTurn[] {
   const ts = assistantTimestampsMs.filter((t) => Number.isFinite(t)).sort((a, b) => a - b);
   return clips
     .filter((c) => c.text.trim())
     .sort((a, b) => a.startMs - b.startMs)
-    .map((c) => ({
-      speaker: "candidate",
-      startSec: c.startMs / 1000,
-      endSec: c.endMs / 1000,
-      afterLine: ts.filter((t) => t <= c.startMs + MIC_ANCHOR_SLACK_MS).length,
-      text: c.text.trim(),
-    }));
+    .map((c) => {
+      const midMs = c.endMs > c.startMs ? (c.startMs + c.endMs) / 2 : c.startMs;
+      const anchorMs = Math.max(c.startMs + MIC_ANCHOR_SLACK_MS, midMs);
+      return {
+        speaker: "candidate",
+        startSec: c.startMs / 1000,
+        endSec: c.endMs / 1000,
+        afterLine: ts.filter((t) => t <= anchorMs).length,
+        text: c.text.trim(),
+      };
+    });
 }
 
 // ── Mixed recording clips ───────────────────────────────────────────────────

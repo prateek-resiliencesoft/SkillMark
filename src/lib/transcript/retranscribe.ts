@@ -540,8 +540,12 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
       const clips: MicClip[] = [];
       let segments = 0;
       let missed = 0;
+      const assistantMs = assistant.map((m) => Date.parse(m.timestamp)).filter((t) => Number.isFinite(t));
       for (const run of mic.runs) {
-        const r = await transcribeAudioClips(run.audio, ctx, sttDeps);
+        const splitAtSec = assistantMs
+          .map((t) => (t - run.runId) / 1000)
+          .filter((sec) => sec > 0);
+        const r = await transcribeAudioClips(run.audio, ctx, { ...sttDeps, splitAtSec });
         segments += r.segments;
         missed += r.unTranscribed;
         mergeUsage(usage, r.usage);
@@ -550,7 +554,7 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
           clips.push({ text: c.text, startMs: run.runId + c.startSec * 1000, endMs: run.runId + c.endSec * 1000 });
         }
       }
-      const micTurns = micClipsToTurns(clips, assistant.map((m) => Date.parse(m.timestamp)));
+      const micTurns = micClipsToTurns(clips, assistantMs);
       if (segments > 0 && missed / segments > MIC_MAX_UNTRANSCRIBED_SHARE) {
         notes.push(`mic-only track dropped: ${missed} of ${segments} clips could not be transcribed`);
       } else if (micTurns.length) {
@@ -697,7 +701,8 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
 
   // Insert with explicit ids first, then remove every replaceable USER row except our newly inserted ids,
   // so a failed insert never loses the old transcript and overlapping runs can't stack rows.
-  const insertRows = aligned.map((t, i) => ({
+  const finalAligned = plan.insert.length === finalTexts.length ? plan.insert : aligned;
+  const insertRows = finalAligned.map((t, i) => ({
     id: randomUUID(),
     sessionId,
     role: "USER" as const,
