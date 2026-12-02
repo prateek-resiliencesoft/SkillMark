@@ -408,7 +408,7 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
             <DottedThinkingOrb state={orbState} size={38} stageIndex={orbStageIndex} />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <h2 className="truncate text-sm font-semibold tracking-tight text-foreground">SkillMark AI</h2>
+                <h2 className="truncate text-sm font-semibold tracking-tight text-foreground">ResilienceSoft Interview AI</h2>
                 <Badge variant="secondary" className="h-4 shrink-0 px-1.5 text-[10px]">
                   {audience === "admin" ? "Admin Ops" : "Co-pilot"}
                 </Badge>
@@ -814,7 +814,7 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
       {isDesktop ? (
         <aside
           ref={asideRef}
-          aria-label="SkillMark AI Assistant Sidecar"
+          aria-label="ResilienceSoft Interview AI Assistant Sidecar"
           aria-hidden={!open}
           style={{ width: open ? `${resizing ? liveWidthRef.current : drawerWidth}px` : "0px" }}
           className={cn(
@@ -877,7 +877,7 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
             {...dropHandlers}
             className="z-[10005] flex w-full flex-col gap-0 p-0 sm:max-w-[490px] [&>button]:hidden"
           >
-            <SheetTitle className="sr-only">SkillMark AI</SheetTitle>
+            <SheetTitle className="sr-only">ResilienceSoft Interview AI</SheetTitle>
             <SheetDescription className="sr-only">
               Context-aware AI co-pilot supporting multi-provider BYOK switching, RAG docs, CV uploads, and RBAC actions.
             </SheetDescription>

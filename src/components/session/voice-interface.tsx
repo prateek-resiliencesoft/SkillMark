@@ -2239,6 +2239,7 @@ export function VoiceInterface({
               {/* Mobile: transcript below voice when no whiteboard/code editor */}
               {isMobile && (
                 <div
+                  data-tour="voice-transcript"
                   className={
                     mobileTranscriptCollapsed
                       ? "mt-auto shrink-0 border-t bg-card"

@@ -112,7 +112,7 @@ export function AssistantCommandPalette() {
       <CommandInput
         value={query}
         onValueChange={setQuery}
-        placeholder={audience === "admin" ? "Search admin views or ask SkillMark AI..." : "Search pages, docs, or ask SkillMark AI..."}
+        placeholder={audience === "admin" ? "Search admin views or ask ResilienceSoft Interview AI..." : "Search pages, docs, or ask ResilienceSoft Interview AI..."}
       />
       <CommandList>
         <CommandEmpty>

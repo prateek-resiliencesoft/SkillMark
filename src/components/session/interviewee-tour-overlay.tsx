@@ -20,6 +20,7 @@ export function IntervieweeTourOverlay() {
   const tour = useIntervieweeTour();
   const [targetRect, setTargetRect] = useState<Rect | null>(null);
   const [tooltipPos, setTooltipPos] = useState({ top: 0, left: 0 });
+  const [tooltipWidth, setTooltipWidth] = useState(TOOLTIP_WIDTH);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef(0);
   const [mounted, setMounted] = useState(false);
@@ -27,6 +28,9 @@ export function IntervieweeTourOverlay() {
   useEffect(() => setMounted(true), []);
 
   const findAndMeasure = useCallback(() => {
+    const responsiveWidth = Math.min(TOOLTIP_WIDTH, Math.max(260, window.innerWidth - 24));
+    setTooltipWidth(responsiveWidth);
+
     if (!tour?.currentStep) {
       setTargetRect(null);
       return;
@@ -37,22 +41,26 @@ export function IntervieweeTourOverlay() {
       return;
     }
     const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) {
+      setTargetRect(null);
+      return;
+    }
     const rect = { top: r.top, left: r.left, width: r.width, height: r.height };
     setTargetRect(rect);
 
     const step = tour.currentStep;
     const tt = tooltipRef.current;
-    const ttH = tt?.offsetHeight ?? 160;
+    const ttH = tt?.offsetHeight ?? 200;
     let top = 0;
     let left = 0;
     switch (step.placement) {
       case "bottom":
         top = rect.top + rect.height + PADDING + TOOLTIP_GAP;
-        left = rect.left + rect.width / 2 - TOOLTIP_WIDTH / 2;
+        left = rect.left + rect.width / 2 - responsiveWidth / 2;
         break;
       case "top":
         top = rect.top - PADDING - TOOLTIP_GAP - ttH;
-        left = rect.left + rect.width / 2 - TOOLTIP_WIDTH / 2;
+        left = rect.left + rect.width / 2 - responsiveWidth / 2;
         break;
       case "right":
         top = rect.top + rect.height / 2 - ttH / 2;
@@ -60,10 +68,10 @@ export function IntervieweeTourOverlay() {
         break;
       case "left":
         top = rect.top + rect.height / 2 - ttH / 2;
-        left = rect.left - PADDING - TOOLTIP_GAP - TOOLTIP_WIDTH;
+        left = rect.left - PADDING - TOOLTIP_GAP - responsiveWidth;
         break;
     }
-    left = Math.max(12, Math.min(left, window.innerWidth - TOOLTIP_WIDTH - 12));
+    left = Math.max(12, Math.min(left, window.innerWidth - responsiveWidth - 12));
     top = Math.max(12, Math.min(top, window.innerHeight - ttH - 12));
     setTooltipPos({ top, left });
   }, [tour?.currentStep]);
@@ -171,12 +179,29 @@ export function IntervieweeTourOverlay() {
         </>
       )}
 
-      {/* Tooltip */}
-      {spotlight && step && (
+      {/* Dimmed backdrop fallback when target element isn't visible on this viewport */}
+      {!spotlight && step && (
+        <div
+          className="fixed inset-0 z-[9998] bg-black/55 backdrop-blur-[1px]"
+          onClick={(e) => e.stopPropagation()}
+        />
+      )}
+
+      {/* Tooltip (anchored to spotlight, or centered modal fallback so user is never stuck) */}
+      {step && (
         <div
           ref={tooltipRef}
           className="fixed z-[9999] rounded-xl border border-border/50 bg-white shadow-2xl dark:bg-zinc-900"
-          style={{ top: tooltipPos.top, left: tooltipPos.left, width: TOOLTIP_WIDTH }}
+          style={
+            spotlight
+              ? { top: tooltipPos.top, left: tooltipPos.left, width: tooltipWidth }
+              : {
+                  top: "50%",
+                  left: "50%",
+                  transform: "translate(-50%, -50%)",
+                  width: tooltipWidth,
+                }
+          }
         >
           <div className="space-y-3 p-4">
             <div className="flex items-center gap-2">

@@ -1,5 +1,7 @@
 import OpenAI from "openai";
 import { AI_AUTH_FAILED, AI_QUOTA_EXHAUSTED, isAuthError, isQuotaError } from "@/lib/ai/key-chain";
+import { geminiAcceptsTemperature, geminiModelChain, isModelRejection } from "@/lib/ai/gemini-models";
+import { unwrappingFetch } from "@/lib/ai/providers/compatible";
 import { parseLooseJsonObject } from "@/lib/ai/resume-parse";
 import { extractThinking } from "@/lib/ai/tracing";
 import { startObservation } from "@langfuse/tracing";
@@ -122,7 +124,32 @@ function isToolUnsupportedError(err: unknown): boolean {
   return /tool|function|schema|unsupported/i.test(e?.message ?? "");
 }
 
+/** Gemini overloaded/unavailable (503/429/timeout): another Flash model on the same key often still works. */
+function isGeminiTransient(err: unknown): boolean {
+  const e = err as { status?: number; message?: string };
+  if (e?.status && [408, 429, 500, 502, 503, 504].includes(e.status)) return true;
+  return /high demand|overloaded|unavailable|timed? ?out|ECONNRESET|ETIMEDOUT|fetch failed/i.test(e?.message ?? "");
+}
+
 async function invokeOpenAiCompat(
+  candidate: ProviderCandidate,
+  req: TurnRequest,
+): Promise<ProviderInvokeResult> {
+  if (candidate.provider !== "gemini") return invokeOpenAiCompatOnce(candidate, req);
+  const chain = geminiModelChain(candidate.model);
+  let lastErr: unknown;
+  for (const model of chain) {
+    try {
+      return await invokeOpenAiCompatOnce({ ...candidate, model }, req);
+    } catch (err) {
+      lastErr = err;
+      if (req.signal?.aborted || !(isGeminiTransient(err) || isModelRejection(err))) throw err;
+    }
+  }
+  throw lastErr;
+}
+
+async function invokeOpenAiCompatOnce(
   candidate: ProviderCandidate,
   req: TurnRequest,
 ): Promise<ProviderInvokeResult> {
@@ -132,6 +159,7 @@ async function invokeOpenAiCompat(
     baseURL,
     timeout: 45_000,
     maxRetries: 0,
+    ...(candidate.provider === "gemini" ? { fetch: unwrappingFetch } : {}),
   });
 
   const apiMessages: OpenAI.Chat.ChatCompletionMessageParam[] = [
@@ -168,7 +196,9 @@ async function invokeOpenAiCompat(
         model: candidate.model,
         messages: apiMessages,
         ...(tools ? { tools, tool_choice: "auto" as const } : {}),
-        temperature: req.temperature ?? 0.3,
+        ...(candidate.provider !== "gemini" || geminiAcceptsTemperature(candidate.model)
+          ? { temperature: req.temperature ?? 0.3 }
+          : {}),
         max_tokens: req.maxTokens ?? 2_048,
         stream: true,
         ...(candidate.provider === "openai" || candidate.provider === "groq"

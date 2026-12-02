@@ -36,10 +36,12 @@ import {
     CheckCircle2,
     Clock,
     Loader2,
+    Mic,
     Monitor,
     RefreshCw,
     ScreenShare,
     User,
+    Volume2,
 } from "lucide-react";
 import { collectDeviceInfo } from "@/lib/device-info";
 import { formatDateTime } from "@/lib/messaging/templates";
@@ -562,6 +564,7 @@ function MicCheck({
   const [phase, setPhase] = useState<MicPhase>("idle");
   const [error, setError] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
+  const [speechProgress, setSpeechProgress] = useState(0);
   const [speakerOk, setSpeakerOk] = useState(false);
   const [failMessage, setFailMessage] = useState<string | null>(null);
   const report = usePreflightReport();
@@ -793,6 +796,7 @@ function MicCheck({
         speechMsRef.current += frameMs;
         speechRmsSumRef.current += rms;
         speechFramesRef.current += 1;
+        setSpeechProgress(Math.min(1, speechMsRef.current / MIC_TEST_CHECK.minSpeechMs));
       } else {
         noiseRmsSumRef.current += rms;
         noiseFramesRef.current += 1;
@@ -872,6 +876,7 @@ function MicCheck({
     vadSpeakingRef.current = false; // drop any state left from the prompt audio
     recordChunksRef.current = [];
     recordSamplesRef.current = 0;
+    setSpeechProgress(0);
     setFailMessage(null);
     countingRef.current = true;
     setPhase("listening");
@@ -891,6 +896,7 @@ function MicCheck({
     setError(null);
     setFailMessage(null);
     setLevel(0);
+    setSpeechProgress(0);
 
     // Create and resume the output context inside the click, so the browser
     // allows playback and the speaker / headset is awake before the prompt.
@@ -918,6 +924,12 @@ function MicCheck({
       stopAll();
       setPhase("idle");
       return;
+    }
+
+    // Mobile browsers can suspend the output context while the mic permission
+    // sheet is open — resume it right before playing the speaker prompt.
+    if (outCtx && outCtx.state === "suspended") {
+      await outCtx.resume().catch(() => {});
     }
 
     setPhase("playing");
@@ -976,62 +988,132 @@ function MicCheck({
     phase === "playback" ||
     phase === "analyzing";
 
+  const MIC_BAR_WEIGHTS = [0.4, 0.7, 0.95, 0.8, 1.15, 0.8, 0.95, 0.7, 0.4];
+  const SPEAKER_BAR_HEIGHTS = [6, 12, 16, 10, 18, 14, 8, 16, 12, 6];
+  const isHearingVoice = phase === "listening" && level > 0.06;
+  const step1Done =
+    done ||
+    speakerOk ||
+    phase === "listening" ||
+    phase === "analyzing" ||
+    phase === "playback";
+
   return (
     <Card className="overflow-hidden">
       <CardContent className="flex flex-col gap-5 p-5 sm:flex-row sm:items-start">
-        <div className="flex flex-col items-center gap-2">
-          <div className="relative flex h-36 w-44 flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border-2 border-dashed border-muted-foreground/20 bg-muted/50">
-            <AudioLines
-              className={cn(
-                "h-10 w-10 transition-colors",
-                isBusy ? "text-primary" : "text-muted-foreground/30",
-              )}
-            />
-            {phase === "playing" && (
-              <div className="flex h-5 w-28 items-end justify-center gap-[3px]">
-                {Array.from({ length: 16 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="w-1.5 animate-pulse rounded-full bg-primary"
+        <div className="flex flex-col items-center gap-2.5 sm:w-44 sm:shrink-0">
+          <div
+            className={cn(
+              "relative flex h-36 w-full max-w-[220px] flex-col items-center justify-center gap-2 overflow-hidden rounded-xl border-2 transition-colors sm:w-44",
+              phase === "listening"
+                ? "border-primary bg-primary/5"
+                : done
+                  ? "border-emerald-500/40 bg-emerald-500/5"
+                  : "border-dashed border-muted-foreground/20 bg-muted/50",
+            )}
+          >
+            {phase === "requesting" ? (
+              <>
+                <Loader2 className="h-9 w-9 animate-spin text-primary" />
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  Starting mic...
+                </span>
+              </>
+            ) : phase === "playing" ? (
+              <>
+                <Volume2 className="h-9 w-9 animate-pulse text-primary" />
+                <div className="flex h-5 w-28 items-end justify-center gap-1">
+                  {SPEAKER_BAR_HEIGHTS.map((h, i) => (
+                    <div
+                      key={i}
+                      className="w-1.5 animate-pulse rounded-full bg-primary"
+                      style={{
+                        height: `${h}px`,
+                        animationDelay: `${i * 75}ms`,
+                      }}
+                    />
+                  ))}
+                </div>
+                <span className="text-[11px] font-medium text-primary">
+                  Listen to prompt...
+                </span>
+              </>
+            ) : phase === "listening" ? (
+              <>
+                <div className="relative flex h-12 w-12 items-center justify-center">
+                  <span
+                    className="absolute inset-0 rounded-full bg-primary/25 transition-transform duration-75"
                     style={{
-                      height: `${4 + Math.random() * 14}px`,
-                      animationDelay: `${i * 60}ms`,
+                      transform: `scale(${1 + level * 0.75})`,
+                      opacity: 0.35 + level * 0.65,
                     }}
                   />
-                ))}
-              </div>
-            )}
-            {phase === "listening" && (
-              <div className="flex flex-col items-center gap-1">
-                <div className="flex gap-1">
-                  <div className="h-2 w-2 animate-pulse rounded-full bg-destructive" />
-                  <span className="text-[11px] font-medium text-destructive">
-                    Listening… speak now
+                  <span className="relative flex h-10 w-10 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm">
+                    <Mic className="h-5 w-5" />
                   </span>
                 </div>
-              </div>
-            )}
-            {phase === "playback" && (
-              <span className="text-[11px] text-muted-foreground">Playing your mic back...</span>
-            )}
-            {(phase === "playing" ||
-              phase === "listening" ||
-              phase === "confirm") && (
-              <div
-                className="h-1.5 w-28 overflow-hidden rounded-full bg-muted-foreground/20"
-                aria-label="Microphone level"
-              >
+                {/* Live reactive mic waveform bars driven directly by mic level */}
                 <div
-                  className="h-full rounded-full bg-primary transition-[width] duration-75"
-                  style={{ width: `${Math.round(level * 100)}%` }}
-                />
-              </div>
+                  className="flex h-6 w-32 items-end justify-center gap-1"
+                  aria-label="Live microphone input"
+                >
+                  {MIC_BAR_WEIGHTS.map((w, i) => {
+                    const barHeight = Math.max(
+                      4,
+                      Math.min(24, Math.round(4 + level * 22 * w)),
+                    );
+                    return (
+                      <div
+                        key={i}
+                        className={cn(
+                          "w-1.5 rounded-full transition-[height,background-color] duration-75",
+                          isHearingVoice ? "bg-primary" : "bg-primary/40",
+                        )}
+                        style={{ height: `${barHeight}px` }}
+                      />
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-destructive" />
+                  <span className="text-[11px] font-semibold text-primary">
+                    {isHearingVoice ? "Hearing you..." : "Listening — speak now"}
+                  </span>
+                </div>
+              </>
+            ) : phase === "playback" || phase === "analyzing" ? (
+              <>
+                <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  {phase === "playback" ? "Playing back..." : "Verifying voice..."}
+                </span>
+              </>
+            ) : done ? (
+              <>
+                <CheckCircle2 className="h-9 w-9 text-emerald-500" />
+                <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                  Mic working
+                </span>
+              </>
+            ) : (
+              <AudioLines
+                className={cn(
+                  "h-10 w-10 transition-colors",
+                  isBusy ? "text-primary" : "text-muted-foreground/30",
+                )}
+              />
             )}
           </div>
 
           {phase === "idle" && !done && (
-            <Button size="sm" onClick={() => void playSpeakerClip()} className="w-full">
-              Test speaker & mic
+            <Button size="sm" onClick={() => void playSpeakerClip()} className="w-full max-w-[220px] sm:w-full">
+              Test speaker &amp; mic
+            </Button>
+          )}
+          {phase === "requesting" && (
+            <Button size="sm" variant="outline" disabled className="w-full max-w-[220px] sm:w-full">
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+              Opening mic...
             </Button>
           )}
           {phase === "playing" && (
@@ -1042,65 +1124,128 @@ function MicCheck({
                 stopAll();
                 setPhase("idle");
               }}
-              className="w-full"
+              className="w-full max-w-[220px] sm:w-full"
             >
               Stop
             </Button>
           )}
           {phase === "listening" && (
-            <Button size="sm" variant="outline" onClick={() => void playSpeakerClip()} className="w-full">
+            <Button size="sm" variant="outline" onClick={() => void playSpeakerClip()} className="w-full max-w-[220px] sm:w-full">
               <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
               Start over
             </Button>
           )}
           {(phase === "analyzing" || phase === "playback") && (
-            <Button size="sm" variant="outline" disabled className="w-full">
+            <Button size="sm" variant="outline" disabled className="w-full max-w-[220px] sm:w-full">
               <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
               {phase === "playback" ? "Playing back..." : "Checking..."}
             </Button>
           )}
           {phase === "confirm" && !done && (
-            <Button size="sm" onClick={() => void playSpeakerClip()} className="w-full">
+            <Button size="sm" onClick={() => void playSpeakerClip()} className="w-full max-w-[220px] sm:w-full">
               <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
               Retry
             </Button>
           )}
         </div>
 
-        <div className="flex-1 space-y-2">
-          <p className="text-sm font-medium">
-            Test your speaker and microphone. This check is required and cannot
-            be skipped.
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {phase === "idle" && !done && (
-              <>
-                Click &quot;Test speaker &amp; mic&quot; to hear a short message
-                in the interview voice, then say:{" "}
-                <span className="font-medium text-foreground">
-                  &quot;{samplePhrase}&quot;
+        <div className="flex-1 space-y-3">
+          <div>
+            <p className="text-sm font-medium">
+              Test your speaker and microphone. This check is required and cannot
+              be skipped.
+            </p>
+            {/* Clear 2-step flow indicator */}
+            {!done && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium",
+                    phase === "playing"
+                      ? "bg-primary text-primary-foreground"
+                      : step1Done
+                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                        : "bg-muted text-muted-foreground",
+                  )}
+                >
+                  {step1Done ? "✓" : "1."} Listen to prompt
                 </span>
-              </>
+                <span className="text-muted-foreground">→</span>
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium",
+                    phase === "listening"
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-muted text-muted-foreground",
+                  )}
+                >
+                  2. Say the phrase
+                </span>
+              </div>
             )}
-            {phase === "requesting" && "Getting your microphone ready..."}
-            {phase === "playing" &&
-              "Listen to the short message. When it ends, you'll see \"Listening\"."}
-            {phase === "listening" && (
-              <>
-                Speak now:{" "}
+          </div>
+
+          {phase === "listening" ? (
+            <div className="space-y-2 rounded-lg border border-primary/40 bg-primary/10 p-3">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-primary">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-destructive" />
+                Speak now — say this out loud:
+              </div>
+              <p className="text-sm font-semibold leading-snug text-foreground">
+                &ldquo;{samplePhrase}&rdquo;
+              </p>
+              <div className="space-y-1 pt-0.5">
+                <div
+                  className="h-1.5 w-full overflow-hidden rounded-full bg-primary/20"
+                  aria-label="Voice capture progress"
+                >
+                  <div
+                    className="h-full rounded-full bg-primary transition-[width] duration-100"
+                    style={{ width: `${Math.round(speechProgress * 100)}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {isHearingVoice
+                    ? "We hear you! Keep speaking until the bar fills."
+                    : "Speak clearly into your microphone — the bars will move as you talk."}
+                </p>
+              </div>
+            </div>
+          ) : phase === "playing" ? (
+            <div className="space-y-1 rounded-lg border border-border bg-muted/40 p-3">
+              <p className="text-xs font-medium text-foreground">
+                Listen to the short voice prompt first...
+              </p>
+              <p className="text-xs text-muted-foreground">
+                When it finishes, you will be asked to say:{" "}
                 <span className="font-medium text-foreground">
-                  &quot;{samplePhrase}&quot;
-                </span>{" "}
-                The level bar should move.
-              </>
-            )}
-            {phase === "playback" &&
-              "Playing back what we captured from your mic..."}
-            {phase === "analyzing" && "Checking your voice..."}
-            {phase === "confirm" && !done && (failMessage || "We couldn't hear you clearly. Please retry.")}
-            {done &&
-              "Audio test passed. Your speaker and microphone are working."}
-          </p>
+                  &ldquo;{samplePhrase}&rdquo;
+                </span>
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {phase === "idle" && !done && (
+                <>
+                  Tap &quot;Test speaker &amp; mic&quot; to hear a short prompt,
+                  then say:{" "}
+                  <span className="font-medium text-foreground">
+                    &ldquo;{samplePhrase}&rdquo;
+                  </span>
+                </>
+              )}
+              {phase === "requesting" &&
+                "Allow microphone access if prompted. Getting your mic ready..."}
+              {phase === "playback" &&
+                "Playing back what we captured from your mic..."}
+              {phase === "analyzing" && "Checking your voice..."}
+              {phase === "confirm" &&
+                !done &&
+                (failMessage || "We couldn't hear you clearly. Please retry.")}
+              {done &&
+                "Audio test passed. Your speaker and microphone are working."}
+            </p>
+          )}
           {error && (
             <div className="flex items-center gap-1.5 rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
