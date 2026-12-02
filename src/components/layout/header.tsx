@@ -470,13 +470,13 @@ function HeaderTrailingActions() {
           size="sm"
           onClick={() => assistant.setOpen(!assistant.open)}
           aria-pressed={assistant.open}
-          aria-label="Toggle SkillMark AI Assistant"
+          aria-label="Toggle ResilienceSoft Interview AI Assistant"
           className={`h-9 gap-1.5 px-2.5 text-xs font-medium transition-colors ${
             assistant.open
               ? "bg-primary text-primary-foreground shadow-sm"
               : "border-primary/30 bg-primary/5 text-primary hover:bg-primary/15"
           }`}
-          title="Toggle SkillMark AI (Ctrl+/ · Ctrl+. · Alt+A)"
+          title="Toggle ResilienceSoft Interview AI (Ctrl+/ · Ctrl+. · Alt+A)"
         >
           <Sparkles className="h-3.5 w-3.5 shrink-0" />
           <span className="hidden sm:inline">Ask AI</span>

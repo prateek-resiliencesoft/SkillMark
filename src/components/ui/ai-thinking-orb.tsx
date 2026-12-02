@@ -280,8 +280,8 @@ export function AiAuroraLauncherPill({
           <button
             type="button"
             onClick={onOpenDrawer}
-            aria-label="Open SkillMark AI Assistant"
-            title="Open SkillMark AI (Ctrl+/ · Ctrl+. · Alt+A)"
+            aria-label="Open ResilienceSoft Interview AI Assistant"
+            title="Open ResilienceSoft Interview AI (Ctrl+/ · Ctrl+. · Alt+A)"
             className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900 text-white transition-transform hover:scale-105 dark:bg-zinc-100 dark:text-zinc-900"
           >
             {streaming ? (

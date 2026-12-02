@@ -171,7 +171,7 @@ export function SupportDrawer({
                   className="flex w-full items-center justify-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-4 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary/10"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  Ask SkillMark AI Assistant first
+                  Ask ResilienceSoft Interview AI Assistant first
                 </button>
               ) : null}
             </div>
