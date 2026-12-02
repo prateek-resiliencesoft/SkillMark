@@ -27,7 +27,9 @@ import {
   CustomerService01Icon,
   PaperclipIcon,
 } from "@/components/ui/hugeicon";
-import { useState } from "react";
+import { useAssistantSafe } from "@/components/assistant/assistant-provider";
+import { Sparkles } from "lucide-react";
+import { useEffect, useState } from "react";
 
 const MESSAGE_TYPES = ["Question", "Feedback", "Bug"] as const;
 type MessageType = (typeof MESSAGE_TYPES)[number];
@@ -53,17 +55,29 @@ type View = "home" | "contact";
 export function SupportDrawer({
   open,
   onOpenChange,
+  initialPrefill,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialPrefill?: string | null;
 }) {
   const { user } = useAuth();
+  const assistant = useAssistantSafe();
   const [view, setView] = useState<View>("home");
   const [messageType, setMessageType] = useState<MessageType>("Question");
   const [severity, setSeverity] = useState(SEVERITY_OPTIONS[0]);
   const [topic, setTopic] = useState("");
   const [customTopic, setCustomTopic] = useState("");
   const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    if (open && initialPrefill) {
+      setView("contact");
+      setMessageType("Bug");
+      setTopic("AI features");
+      setMessage(initialPrefill);
+    }
+  }, [open, initialPrefill]);
   const [files, setFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -147,6 +161,19 @@ export function SupportDrawer({
                 View documentation
                 <Hugeicon icon={ExternalLinkIcon} className="h-3.5 w-3.5 text-muted-foreground" />
               </a>
+              {assistant ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenChange(false);
+                    assistant.setOpen(true);
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-4 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary/10"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Ask SkillMark AI Assistant first
+                </button>
+              ) : null}
             </div>
 
             <hr className="my-6" />

@@ -1,6 +1,7 @@
 "use client";
 
 import { ShareModal } from "@/components/interview/share-modal";
+import { AskAiButton } from "@/components/assistant/ask-ai-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -157,6 +158,10 @@ export default function EditInterviewLayout({
           </div>
           </div>
           <div className="flex shrink-0 gap-2">
+            <AskAiButton
+              prompt={`Review this interview (${id}) — check questions, exclusions, and recommended settings.`}
+              extraContext={{ interviewId: id }}
+            />
             <Button
               type="button"
               variant="outline"

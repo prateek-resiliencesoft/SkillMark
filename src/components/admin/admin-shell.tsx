@@ -10,6 +10,9 @@
 import { ProductLogo } from "@/components/ui/product-logo";
 import { BrandWordmark } from "@/components/ui/brand-wordmark";
 import { Button } from "@/components/ui/button";
+import { AssistantProvider, useAssistant } from "@/components/assistant/assistant-provider";
+import { AssistantDrawer } from "@/components/assistant/assistant-drawer";
+import { AssistantCommandPalette } from "@/components/assistant/command-palette";
 import { cn } from "@/lib/utils";
 import { motion } from "motion/react";
 import {
@@ -26,6 +29,7 @@ import {
   MessageSquareText,
   PanelLeft,
   ScrollText,
+  Search,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -88,6 +92,36 @@ function navActive(pathname: string, href: string, exact?: boolean) {
   return pathname === href || pathname.startsWith(href + "/");
 }
 
+function AdminAssistantActions() {
+  const { open, setOpen, setCommandOpen } = useAssistant();
+  return (
+    <div className="flex items-center gap-1.5">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => setCommandOpen(true)}
+        className="h-7 gap-1.5 px-2 text-[11px] text-muted-foreground"
+        title="Command Palette (Ctrl+K)"
+      >
+        <Search className="h-3 w-3" />
+        <kbd className="font-sans">⌘K</kbd>
+      </Button>
+      <Button
+        type="button"
+        variant={open ? "default" : "secondary"}
+        size="sm"
+        onClick={() => setOpen(!open)}
+        className="h-7 gap-1 px-2.5 text-[11px]"
+        title="Toggle Admin AI Co-pilot (Ctrl+/)"
+      >
+        <Sparkles className={open ? "h-3 w-3" : "h-3 w-3 text-primary"} />
+        <span>Ask AI</span>
+      </Button>
+    </div>
+  );
+}
+
 export function AdminShell({
   children,
   operatorName,
@@ -95,7 +129,23 @@ export function AdminShell({
   children: ReactNode;
   operatorName?: string | null;
 }) {
+  return (
+    <AssistantProvider audience="admin">
+      <AdminShellInner operatorName={operatorName}>{children}</AdminShellInner>
+      <AssistantCommandPalette />
+    </AssistantProvider>
+  );
+}
+
+function AdminShellInner({
+  children,
+  operatorName,
+}: {
+  children: ReactNode;
+  operatorName?: string | null;
+}) {
   const pathname = usePathname();
+  const { open: assistantOpen } = useAssistant();
   const [collapsed, setCollapsed] = useState(false);
   // Groups the operator closed by hand; the group holding the current page always stays open.
   const [closed, setClosed] = useState<Record<string, boolean>>({});
@@ -106,7 +156,10 @@ export function AdminShell({
   );
 
   return (
-    <div className="flex min-h-screen bg-background text-foreground antialiased selection:bg-primary selection:text-white">
+    <div
+      data-assistant-open={assistantOpen ? "true" : undefined}
+      className="flex min-h-screen bg-background text-foreground antialiased selection:bg-primary selection:text-white"
+    >
       {/* Desktop Sidebar */}
       <aside
         className={cn(
@@ -272,6 +325,7 @@ export function AdminShell({
           </div>
 
           <div className="flex items-center gap-4">
+            <AdminAssistantActions />
             {/* Live System Pulse Indicator */}
             <div className="flex items-center gap-2 rounded-full border border-border/60 bg-muted/30 px-2.5 py-1 text-[11px] font-medium text-muted-foreground dark:border-white/[0.06] dark:bg-zinc-900/60">
               <span className="relative flex h-2 w-2">
@@ -312,7 +366,7 @@ export function AdminShell({
         </div>
 
         {/* Viewport Content */}
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-8 sm:py-8">
+        <main className="mx-auto min-w-0 w-full max-w-7xl flex-1 px-4 py-6 sm:px-8 sm:py-8">
           <motion.div
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
@@ -322,6 +376,7 @@ export function AdminShell({
           </motion.div>
         </main>
       </div>
+      <AssistantDrawer />
     </div>
   );
 }

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SortableList } from "@/components/ui/sortable-list";
+import { AskAiButton } from "@/components/assistant/ask-ai-button";
 import {
   PROVIDER_CAPS,
   checkVoiceModel,
@@ -957,10 +958,16 @@ export default function AiSettingsPage() {
             to pick models and preview ₹ cost.
           </p>
         </div>
-        <Badge variant="outline" className="px-2.5 py-1 text-xs">
-          <span className="mr-1 font-semibold text-foreground">{configuredCount} / {PROVIDERS.length}</span>
-          <span className="text-muted-foreground">with keys</span>
-        </Badge>
+        <div className="flex items-center gap-2">
+          <AskAiButton
+            label="Diagnose setup"
+            prompt="Diagnose my workspace BYOK AI keys, failover routing, and usage."
+          />
+          <Badge variant="outline" className="px-2.5 py-1 text-xs">
+            <span className="mr-1 font-semibold text-foreground">{configuredCount} / {PROVIDERS.length}</span>
+            <span className="text-muted-foreground">with keys</span>
+          </Badge>
+        </div>
       </div>
 
       {/* Voice + text */}

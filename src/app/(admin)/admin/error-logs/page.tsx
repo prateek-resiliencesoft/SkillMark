@@ -4,6 +4,7 @@ import { ErrorEventsTable } from "@/components/admin/error-logs/error-events-tab
 import { ErrorGroupsTable } from "@/components/admin/error-logs/error-groups-table";
 import { ErrorSeriesChart } from "@/components/admin/error-logs/error-series-chart";
 import { FilterBar, PageHeader, Panel, StatCard } from "@/components/admin/admin-ui";
+import { AskAiButton } from "@/components/assistant/ask-ai-button";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -106,6 +107,12 @@ export default function AdminErrorLogsPage() {
         kicker="Telemetry"
         title="Error Logs"
         description="Interview errors across all organizations, grouped by error. Start with the top rows."
+        actions={
+          <AskAiButton
+            label="Diagnose with AI"
+            prompt="Inspect the top open error log signatures across SkillMark from the last 7 days and summarize root causes."
+          />
+        }
       />
 
       <FilterBar query={searchInput} onQueryChange={(v) => changed(() => setSearchInput(v))} placeholder="Search message, candidate, org…">
