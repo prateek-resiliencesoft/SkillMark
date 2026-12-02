@@ -75,6 +75,14 @@ const JUNK_EXACT = new Set(
 const JOB_TITLE =
   /^(?:(?:senior|junior|lead|principal|staff|associate|assistant|chief)\s+)?(?:software|full[\s-]?stack|front[\s-]?end|back[\s-]?end|data|product|project|human resources|business|marketing|sales|quality|technical|devops|cloud)?\s*(?:engineer|developer|programmer|manager|analyst|consultant|intern|designer|architect|specialist|executive|officer|director|founder|student|graduate|fresher)s?(?:\s*[-|/].*)?$/i;
 
+/** Words that belong to job roles, projects, companies, or CV sections — never a person's name. */
+const NON_NAME_WORD =
+  /\b(?:tutor|tuitior|tuition|teacher|lecturer|professor|trainer|instructor|recruiter|coordinator|intern|internship|internships|trainee|fresher|freelancer|freelance|developer|engineer|programmer|designer|architect|manager|director|executive|specialist|consultant|analyst|officer|accountant|counsell?or|telecaller|receptionist|supervisor|technician|operator|clerk|representative|portfolio|brochure|proposal|presentation|assignment|project|projects|growth|marketing|digital|strategy|analytics|management|operations|development|solutions|services|consulting|technologies|technology|systems|enterprise|industries|software|hardware|database|devops|frontend|backend|fullstack|recruitment|hiring|sourcing|payroll|finance|accounting|banking|logistics|customer|support|sales|business|corporate|company|pvt|ltd|llc|inc|llp|limited|private|academy|institute|university|college|school|hospital|clinic|agency|ventures|bachelor|master|diploma|degree|btech|mtech|mba|bba|bca|mca|pgdca|phd|graduation|postgraduate|undergraduate|certification|certifications|certificate|course|courses|training|workshop|seminar|experience|education|skills|summary|objective|profile|contact|address|declaration|references|achievements|awards|hobbies|interests|languages|strengths|competencies|responsibilities|employment|career|qualification|qualifications|academics|extracurricular|personal|professional|technical|overview|highlights|introduction|resume|curriculum|vitae|biodata)\b/i;
+
+/** Multi-word non-name phrases (e.g. "E-commerce Growth Case Study", "Home Tutor", "Social Media"). */
+const NON_NAME_PHRASE =
+  /\b(?:case[\s-]+study|e[\s-]?commerce|social[\s-]+media|full[\s-]+stack|front[\s-]+end|back[\s-]+end|work[\s-]+from[\s-]+home|home[\s-]+(?:tutor|tuitior|tuition|address|science|based|office|care|maker)|self[\s-]+employed|data[\s-]+entry|supply[\s-]+chain|human[\s-]+resources|cover[\s-]+letter|work[\s-]+history|part[\s-]+time|full[\s-]+time)\b/i;
+
 const NAME_WORD = /^[\p{L}][\p{L}.''’\u0900-\u097F-]*\.?$/u;
 
 export function isPlausiblePersonName(raw: string | null | undefined): boolean {
@@ -90,10 +98,11 @@ export function isPlausiblePersonName(raw: string | null | undefined): boolean {
   if (/^microsoft\s+word\b/i.test(s)) return false;
   if (JUNK_EXACT.has(s.toLowerCase())) return false;
   if (JOB_TITLE.test(s)) return false;
+  if (NON_NAME_PHRASE.test(s) || NON_NAME_WORD.test(s)) return false;
   const letters = s.replace(/[^\p{L}]/gu, "");
   if (letters.length < 2) return false;
   const words = s.split(/\s+/);
-  if (words.length > 6) return false;
+  if (words.length > 5) return false;
   return words.every((w) => NAME_WORD.test(w));
 }
 
@@ -113,22 +122,101 @@ function titleCaseWord(w: string): string {
 }
 
 const EMAIL_LINE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+const NAME_LABEL = /^(?:full\s+|candidate\s+)?name\s*[:\-–—]\s*(.+)$/i;
+const UNTRUSTED_BEGIN = /<<<\s*BEGIN_UNTRUSTED_CV\s*>>>/i;
+const UNTRUSTED_END = /<<<\s*END_UNTRUSTED_CV\s*>>>/i;
+
+function unwrapCvText(source: string): string {
+  let t = source;
+  const start = t.search(UNTRUSTED_BEGIN);
+  if (start >= 0) {
+    const after = t.indexOf("\n", start);
+    t = after >= 0 ? t.slice(after + 1) : "";
+  }
+  const end = t.search(UNTRUSTED_END);
+  if (end >= 0) t = t.slice(0, end);
+  return t;
+}
+
+function matchesEmailHint(name: string, email: string | null | undefined): boolean {
+  if (!email || !email.includes("@")) return false;
+  const local = (email.split("@")[0]?.split("+")[0] ?? "").toLowerCase().replace(/[^a-z]/g, "");
+  if (local.length < 3) return false;
+  const words = name
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.replace(/[^a-z]/g, ""))
+    .filter((w) => w.length >= 2);
+  if (!words.length) return false;
+  // Direct token match (e.g. "bhavesh" in "bhaveshhubbazzar", "das" in "adas7918").
+  if (words.some((w) => w.length >= 3 && local.includes(w))) return true;
+  // First initial + surname (e.g. "Abhishek Das" → "adas" in "adas7918").
+  if (words.length >= 2) {
+    const first = words[0]!;
+    const last = words[words.length - 1]!;
+    if (last.length >= 3 && local.startsWith(`${first[0]}${last}`)) return true;
+    if (first.length >= 3 && local.startsWith(`${first}${last[0]}`)) return true;
+  }
+  return false;
+}
+
+function matchesFileNameHint(name: string, fileName: string | null | undefined): boolean {
+  const fromFile = nameFromFileName(fileName);
+  if (!fromFile) return false;
+  const fileWords = new Set(
+    fromFile
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w.length >= 3),
+  );
+  if (!fileWords.size) return false;
+  return name
+    .toLowerCase()
+    .split(/\s+/)
+    .some((w) => w.length >= 3 && fileWords.has(w));
+}
 
 /** First usable person name in already-extracted CV text. */
-export function firstPlausibleNameFromSource(source: string): string | null {
-  const lines = stripPageDecorations(source)
+export function firstPlausibleNameFromSource(
+  source: string,
+  hints?: { email?: string | null; fileName?: string | null },
+): string | null {
+  const lines = stripPageDecorations(unwrapCvText(source))
     .split(/\n/)
     .map((l) => l.replace(/^#+\s*/, "").replace(/[*_`]+/g, "").trim())
     .filter(Boolean);
-  for (const line of lines.slice(0, 20)) {
+
+  let best: { name: string; score: number } | null = null;
+  const window = lines.slice(0, 25);
+
+  for (let i = 0; i < window.length; i++) {
+    const line = window[i]!;
     if (EMAIL_LINE.test(line)) continue;
-    if (/https?:\/\//i.test(line)) continue;
-    if (/\d{6,}/.test(line)) continue;
-    const candidate = (line.split(/[|,•·]/)[0] ?? line).trim();
-    const pretty = prettifyName(candidate);
-    if (isPlausiblePersonName(pretty)) return pretty;
+
+    // Split multi-column / inline contact lines BEFORE rejecting digits or emails.
+    const segments = line.split(/[|,•·]/).map((seg) => seg.trim()).filter(Boolean);
+    for (const seg of segments) {
+      if (EMAIL_LINE.test(seg) || /https?:\/\//i.test(seg) || /\d{6,}/.test(seg)) continue;
+
+      const labelMatch = NAME_LABEL.exec(seg);
+      const rawCandidate = (labelMatch ? labelMatch[1] : seg)
+        .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const pretty = prettifyName(rawCandidate);
+      if (!isPlausiblePersonName(pretty)) continue;
+
+      const wordCount = pretty.split(/\s+/).length;
+      let score = 25 - i;
+      if (labelMatch) score += 100;
+      if (matchesEmailHint(pretty, hints?.email)) score += 80;
+      if (matchesFileNameHint(pretty, hints?.fileName)) score += 50;
+      if (wordCount >= 2 && wordCount <= 3) score += 10;
+
+      if (!best || score > best.score) best = { name: pretty, score };
+    }
   }
-  return null;
+  return best?.name ?? null;
 }
 
 const GENERIC_EMAIL_LOCAL = new Set([
@@ -204,11 +292,17 @@ export function resolveCandidateName(opts: {
   const providedRaw = opts.candidate?.trim() || null;
   const provided = providedRaw ? prettifyName(providedRaw) : null;
   if (provided && isPlausiblePersonName(provided)) return { name: provided, source: "provided" };
-  const fromText = opts.source ? firstPlausibleNameFromSource(opts.source) : null;
+  const fromText = opts.source
+    ? firstPlausibleNameFromSource(opts.source, { email: opts.email, fileName: opts.fileName })
+    : null;
+  const fromFile = nameFromFileName(opts.fileName);
+  // If the filename matches the email local part while the extracted text line doesn't, prefer the filename.
+  if (fromFile && matchesEmailHint(fromFile, opts.email) && (!fromText || !matchesEmailHint(fromText, opts.email))) {
+    return { name: fromFile, source: "fileName" };
+  }
   if (fromText) return { name: fromText, source: "text" };
   const fromEmail = nameFromEmailLocalPart(opts.email);
   if (fromEmail) return { name: fromEmail, source: "email" };
-  const fromFile = nameFromFileName(opts.fileName);
   if (fromFile) return { name: fromFile, source: "fileName" };
   return { name: null, source: null };
 }

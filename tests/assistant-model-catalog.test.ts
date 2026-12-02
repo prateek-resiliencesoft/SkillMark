@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { AvailableModelOption } from "../src/lib/assistant/types";
 import { pickDefaultFreeModel } from "../src/lib/assistant/byok";
 import { isChatModel } from "../src/lib/assistant/model-catalog";
 
@@ -20,11 +21,11 @@ describe("assistant model catalog filter", () => {
 
 describe("default model", () => {
   it("picks the first free-tier model and nothing when only paid keys exist", () => {
-    const models = [
-      { provider: "openai", model: "gpt-4o", keyTier: "paid" },
-      { provider: "gemini", model: "gemini-3.6-flash", keyTier: "free" },
+    const models: AvailableModelOption[] = [
+      { provider: "openai", model: "gpt-4o", label: "OpenAI · gpt-4o", keyTier: "paid", configuredKeys: 1 },
+      { provider: "gemini", model: "gemini-3.6-flash", label: "Gemini · gemini-3.6-flash", keyTier: "free", configuredKeys: 1 },
     ];
     assert.equal(pickDefaultFreeModel(models)?.model, "gemini-3.6-flash");
-    assert.equal(pickDefaultFreeModel([{ provider: "openai", model: "gpt-4o", keyTier: "paid" }]), null);
+    assert.equal(pickDefaultFreeModel([models[0]!]), null);
   });
 });

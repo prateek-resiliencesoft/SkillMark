@@ -11,7 +11,7 @@ import { classifyAiFailure } from "@/lib/ai/key-chain";
 import { resolveTaskModels } from "@/lib/ai/registry";
 import type { LLMProvider } from "@/lib/ai/types";
 import { isPlausiblePersonName, prettifyName, resolveCandidateName } from "@/lib/documents/candidate-name";
-import { wrapUntrustedCv } from "@/lib/documents/cv-sanitize";
+import { sanitizeCvMarkdown, wrapUntrustedCv } from "@/lib/documents/cv-sanitize";
 import { normalisePhone } from "@/lib/phone";
 
 export { normalisePhone };
@@ -86,7 +86,7 @@ Rules:
 - Never guess or infer missing values. Use null / [] instead.
 - Copy emails, phone numbers, dates and numbers character-for-character.
 - Keep experience in the order listed. Use "Present" for current roles only if the CV says so.
-- "name" must be a real person name — never "Page 1", HTML comments, "Resume", or filenames.
+- "name" must be the candidate's actual personal name (first + last name) — NEVER a job title, occupation ("Home Tutor"), project or case-study title ("E-commerce Growth Case Study"), company name, section heading, "Page 1", HTML comments, "Resume", or filename. If no personal name is clearly printed in the CV, return null.
 - Return only the JSON object — no markdown fences, no trailing commas, no comments.`;
 
 const STRICT_RETRY_PROMPT = `Return ONE minified valid JSON object only. No markdown, no prose, no trailing commas.
@@ -147,8 +147,9 @@ export async function extractCandidateProfile(
     fileName?: string;
   } = {},
 ): Promise<{ profile: CandidateProfile; reviewFlags: ReviewFlag[] }> {
-  const source = wrapUntrustedCv(markdown, MAX_SOURCE_CHARS);
-  if (!source) {
+  const cleanSource = sanitizeCvMarkdown(markdown).slice(0, MAX_SOURCE_CHARS);
+  const wrappedSource = wrapUntrustedCv(markdown, MAX_SOURCE_CHARS);
+  if (!cleanSource || !wrappedSource) {
     return heuristicCandidateProfile("", options.defaultCountryCode, "CV text empty after sanitize", {
       fileName: options.fileName,
     });
@@ -165,26 +166,26 @@ export async function extractCandidateProfile(
   for (const attempt of attempts) {
     for (const variant of variants) {
       if (options.signal?.aborted) {
-        return heuristicCandidateProfile(source, options.defaultCountryCode, "AI timed out", { fileName: options.fileName });
+        return heuristicCandidateProfile(cleanSource, options.defaultCountryCode, "AI timed out", { fileName: options.fileName });
       }
       try {
-        const res = await generateProfileJson(attempt.provider, attempt.model, source, {
+        const res = await generateProfileJson(attempt.provider, attempt.model, wrappedSource, {
           ...variant,
           signal: budgetSignal(PROFILE_CALL_TIMEOUT_MS, options.signal),
         });
         const raw = extractJson<Record<string, unknown>>(
           res.content.replace(/<think>[\s\S]*?<\/think>/g, ""),
         );
-        return validateProfile(raw, source, options.defaultCountryCode, { fileName: options.fileName });
+        return validateProfile(raw, cleanSource, options.defaultCountryCode, { fileName: options.fileName });
       } catch (err) {
         lastErr = err;
         if (options.signal?.aborted || isAbortError(err)) {
-          return heuristicCandidateProfile(source, options.defaultCountryCode, "AI timed out", { fileName: options.fileName });
+          return heuristicCandidateProfile(cleanSource, options.defaultCountryCode, "AI timed out", { fileName: options.fileName });
         }
         // Quota/auth: still try heuristic so bulk upload is not a hard 504.
         if (classifyAiFailure(err)) {
           return heuristicCandidateProfile(
-            source,
+            cleanSource,
             options.defaultCountryCode,
             "AI quota/auth failed — used text heuristics",
             { fileName: options.fileName },
@@ -193,14 +194,14 @@ export async function extractCandidateProfile(
         const msg = err instanceof Error ? err.message : String(err);
         if (/401|unauthorized|api.?key|login fail|authorization/i.test(msg)) {
           return heuristicCandidateProfile(
-            source,
+            cleanSource,
             options.defaultCountryCode,
             "AI key rejected — used text heuristics",
             { fileName: options.fileName },
           );
         }
         if (!isRetryableProfileError(msg, err)) {
-          return heuristicCandidateProfile(source, options.defaultCountryCode, msg.slice(0, 120), { fileName: options.fileName });
+          return heuristicCandidateProfile(cleanSource, options.defaultCountryCode, msg.slice(0, 120), { fileName: options.fileName });
         }
         // else try next variant / model
       }
@@ -209,7 +210,7 @@ export async function extractCandidateProfile(
 
   const msg = lastErr instanceof Error ? lastErr.message : String(lastErr ?? "");
   return heuristicCandidateProfile(
-    source,
+    cleanSource,
     options.defaultCountryCode,
     isDeadModelError(msg)
       ? `AI model unavailable (${generatorModel}) — used text heuristics`
