@@ -25,8 +25,9 @@ import {
   XCircle,
 } from "lucide-react";
 import { ReasoningTimeline } from "@/components/ai/reasoning-timeline";
+import { AssistantMarkdown, FormattedText, hasRichBlocks } from "./assistant-markdown";
 import { DottedThinkingOrb, OrbStatusLabel } from "@/components/ui/ai-thinking-orb";
-import { Badge } from "@/components/ui/badge";
+import { Badge, badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ChatComposer, type ComposerMentionItem } from "@/components/ui/chat-composer";
 import {
@@ -39,6 +40,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { splitSuggestions } from "@/lib/assistant/markdown-blocks";
 import type { AssistantMessage, PendingActionCard } from "@/lib/assistant/types";
 import { cn } from "@/lib/utils";
 import { clampDrawerWidth, MAX_DRAWER_WIDTH, MIN_DRAWER_WIDTH, useAssistant } from "./assistant-provider";
@@ -59,81 +61,6 @@ const ADMIN_MENTIONS: ComposerMentionItem[] = [
   { handle: "orgs", name: "Organizations", hint: "Plans, status & limits" },
   { handle: "docs", name: "Admin Runbooks", hint: "Ops, Loki logs & telemetry" },
 ];
-
-function FormattedText({
-  text,
-  role,
-  onNavigate,
-}: {
-  text: string;
-  role: "user" | "assistant";
-  onNavigate: (href: string) => void;
-}) {
-  // Parse markdown links `[label](url)`, bold `**text**`, `@mentions`, and inline code `` `code` `` safely without HTML injection.
-  const parts = text.split(/(\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|`[^`]+`|@[\w-]+)/g);
-  return (
-    <span className="whitespace-pre-wrap break-words">
-      {parts.map((part, idx) => {
-        const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
-        if (linkMatch) {
-          const [, label, href] = linkMatch;
-          const isInternal = href.startsWith("/");
-          return isInternal ? (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => onNavigate(href)}
-              className={cn(
-                "inline-flex items-center gap-0.5 font-medium underline underline-offset-2",
-                role === "user" ? "text-sky-200 hover:text-white" : "text-primary hover:opacity-80",
-              )}
-            >
-              {label}
-              <ExternalLink className="h-3 w-3 shrink-0" />
-            </button>
-          ) : (
-            <a
-              key={idx}
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-0.5 font-medium text-primary underline underline-offset-2"
-            >
-              {label}
-            </a>
-          );
-        }
-        if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-          return <strong key={idx} className="font-semibold">{part.slice(2, -2)}</strong>;
-        }
-        if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-          return (
-            <code
-              key={idx}
-              className="rounded bg-black/10 px-1 py-0.5 font-mono text-[11px] dark:bg-white/10"
-            >
-              {part.slice(1, -1)}
-            </code>
-          );
-        }
-        if (/^@[\w-]+$/.test(part)) {
-          return (
-            <span
-              key={idx}
-              className={cn(
-                "font-medium",
-                role === "user" ? "text-sky-300 dark:text-sky-600" : "text-sky-600 dark:text-sky-400",
-              )}
-            >
-              {part}
-            </span>
-          );
-        }
-        return part;
-      })}
-    </span>
-  );
-}
 
 function ConfirmationCardView({
   action,
@@ -392,6 +319,15 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
 
   const mentions = audience === "admin" ? ADMIN_MENTIONS : ORG_MENTIONS;
 
+  const lastMessage = messages[messages.length - 1];
+  const followUps =
+    streaming || !lastMessage || lastMessage.role !== "assistant" || lastMessage.id.startsWith("stopped-")
+      ? []
+      : lastMessage.id.startsWith("err-")
+        ? ["Continue"]
+        : splitSuggestions(lastMessage.content).suggestions;
+  const followUpKey = lastMessage?.id ?? "none";
+
   const composerAttachments = attachments.map((a) => ({
     id: a.id,
     name: a.name,
@@ -649,18 +585,29 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
                 </div>
               ) : null}
 
-              {m.content ? (
-                <div
-                  className={cn(
-                    "max-w-[90%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed",
-                    m.role === "user"
-                      ? "rounded-br-md bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                      : "rounded-bl-md bg-zinc-100 text-zinc-800 dark:bg-zinc-800/90 dark:text-zinc-100",
-                  )}
-                >
-                  <FormattedText text={m.content} role={m.role} onNavigate={navigate} />
-                </div>
-              ) : null}
+              {(() => {
+                const body = m.role === "assistant" ? splitSuggestions(m.content).body : m.content;
+                if (!body) return null;
+                return (
+                  <div
+                    className={cn(
+                      "rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed",
+                      m.role === "user"
+                        ? "max-w-[90%] rounded-br-md bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                        : cn(
+                            "rounded-bl-md bg-zinc-100 text-zinc-800 dark:bg-zinc-800/90 dark:text-zinc-100",
+                            hasRichBlocks(body) ? "w-full max-w-[98%]" : "max-w-[90%]",
+                          ),
+                    )}
+                  >
+                    {m.role === "assistant" ? (
+                      <AssistantMarkdown text={body} onNavigate={navigate} />
+                    ) : (
+                      <FormattedText text={body} role="user" onNavigate={navigate} />
+                    )}
+                  </div>
+                );
+              })()}
 
               {m.citations && m.citations.length > 0 ? (
                 <div className="mt-1.5 flex max-w-[92%] flex-wrap gap-1">
@@ -744,8 +691,13 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
               <ReasoningTimeline steps={liveSteps} title="Working on your request..." defaultOpen />
             ) : null}
             {streamingText ? (
-              <div className="max-w-[90%] rounded-2xl rounded-bl-md bg-zinc-100 px-3.5 py-2.5 text-[13px] leading-relaxed text-zinc-800 dark:bg-zinc-800/90 dark:text-zinc-100">
-                <FormattedText text={streamingText} role="assistant" onNavigate={navigate} />
+              <div
+                className={cn(
+                  "rounded-2xl rounded-bl-md bg-zinc-100 px-3.5 py-2.5 text-[13px] leading-relaxed text-zinc-800 dark:bg-zinc-800/90 dark:text-zinc-100",
+                  hasRichBlocks(streamingText) ? "w-full max-w-[98%]" : "max-w-[90%]",
+                )}
+              >
+                <AssistantMarkdown text={splitSuggestions(streamingText).body} onNavigate={navigate} />
               </div>
             ) : (
               <span
@@ -768,6 +720,36 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
 
       {/* Docked ChatComposer */}
       <div className="border-t border-border/70 bg-card/70 p-3">
+        <AnimatePresence initial={false}>
+          {followUps.length > 0 ? (
+            <motion.div
+              key={followUpKey}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 6 }}
+              transition={{ duration: 0.18 }}
+              className="code-scrollbar -mx-1 mb-2 flex gap-1.5 overflow-x-auto px-1 pb-1"
+              role="group"
+              aria-label="Suggested next steps"
+            >
+              {followUps.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  title={s}
+                  onClick={() => void sendMessage(s)}
+                  className={cn(
+                    badgeVariants({ variant: "outline" }),
+                    "shrink-0 gap-1 bg-background px-2.5 py-1 text-[11px] font-medium text-foreground/80 transition-colors hover:border-primary/50 hover:bg-primary/5 hover:text-foreground",
+                  )}
+                >
+                  <Sparkles className="h-3 w-3 text-primary" />
+                  <span className="max-w-[200px] truncate">{s}</span>
+                </button>
+              ))}
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
         <ChatComposer
           attachments={composerAttachments}
           onRemoveAttachment={removeAttachment}

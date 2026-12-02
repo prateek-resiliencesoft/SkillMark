@@ -134,6 +134,7 @@ const server = http.createServer(async (req, res) => {
 
       const ac = new AbortController();
       req.on("close", () => ac.abort());
+      const heartbeat = setInterval(() => res.write(": ping\n\n"), 10_000);
 
       try {
         await runAssistantGraph({
@@ -152,6 +153,8 @@ const server = http.createServer(async (req, res) => {
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Assistant run failed";
         sendEvent({ type: "error", error: msg });
+      } finally {
+        clearInterval(heartbeat);
       }
       return res.end();
     }
