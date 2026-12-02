@@ -207,6 +207,11 @@ describe("client and server wiring (source checks)", async () => {
     assert.match(onboarding, /await report\("screen_share", "started"/);
     assert.match(onboarding, /if \(!oneTimeLink\)/);
   });
+
+  it("onboarding handleComplete allows MOBILE_BROWSER_PROCTOR without a screen stream", () => {
+    assert.match(onboarding, /const mobileProctor\s*=\s*[\s\S]*MOBILE_BROWSER_PROCTOR/);
+    assert.match(onboarding, /if \(!mobileProctor && !getStoredScreenStream\(\)\)/);
+  });
 });
 
 describe("mobile browser proctor rules", () => {
