@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export type OrbVisualState = "idle" | "thinking" | "done" | "error";
@@ -229,89 +228,6 @@ export function OrbStatusLabel({ label, state }: { label: string; state: OrbVisu
           </span>
         ) : null}
       </span>
-    </div>
-  );
-}
-
-/**
- * Floating bottom-right Aurora Pill launcher styled after MorphOrb's pill input.
- * Typing submits straight into the Assistant Drawer; clicking Sparkles toggles the drawer.
- */
-export function AiAuroraLauncherPill({
-  onAsk,
-  onOpenDrawer,
-  streaming,
-  hidden,
-}: {
-  onAsk: (text: string) => void;
-  onOpenDrawer: () => void;
-  streaming?: boolean;
-  hidden?: boolean;
-}) {
-  const [val, setVal] = useState("");
-  const [shaking, setShaking] = useState(false);
-
-  if (hidden) return null;
-
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = val.trim();
-    if (!q) {
-      setShaking(true);
-      window.setTimeout(() => setShaking(false), 260);
-      return;
-    }
-    setVal("");
-    onAsk(q);
-  };
-
-  return (
-    <div
-      className={cn(
-        "fixed bottom-5 right-5 z-[10001] hidden sm:block",
-        shaking && "animate-[mo-shake_0.25s_ease-in-out]",
-      )}
-    >
-      <div className="ai-aurora-border rounded-full p-[1.5px] shadow-[0_8px_30px_rgba(0,0,0,0.14)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.45)]">
-        <form
-          onSubmit={submit}
-          className="flex h-11 items-center gap-2 rounded-full bg-white/95 pl-2 pr-1.5 backdrop-blur-md dark:bg-zinc-950/95"
-        >
-          <button
-            type="button"
-            onClick={onOpenDrawer}
-            aria-label="Open ResilienceSoft Interview AI Assistant"
-            title="Open ResilienceSoft Interview AI (Ctrl+/ · Ctrl+. · Alt+A)"
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900 text-white transition-transform hover:scale-105 dark:bg-zinc-100 dark:text-zinc-900"
-          >
-            {streaming ? (
-              <DottedThinkingOrb state="thinking" size={26} />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5" />
-            )}
-          </button>
-          <input
-            type="text"
-            value={val}
-            onChange={(e) => setVal(e.target.value)}
-            placeholder="Ask AI anything..."
-            aria-label="Ask AI anything"
-            className="w-40 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground transition-all focus:w-56"
-          />
-          <button
-            type="submit"
-            aria-label="Send to AI Assistant"
-            className={cn(
-              "grid h-8 w-8 place-items-center rounded-full transition-colors",
-              val.trim()
-                ? "bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900"
-                : "bg-zinc-100 text-zinc-400 hover:text-zinc-700 dark:bg-zinc-800 dark:text-zinc-400",
-            )}
-          >
-            <ArrowUp className="h-3.5 w-3.5" />
-          </button>
-        </form>
-      </div>
     </div>
   );
 }
