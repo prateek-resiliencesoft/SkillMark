@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { confirmPendingAction, runAssistantGraph } from "@/lib/assistant/graph";
+import { confirmPendingAction, isSmallTalk, runAssistantGraph } from "@/lib/assistant/graph";
 import { AssistantStore } from "@/lib/assistant/store";
 import type { AssistantCallerContext, AssistantSseEvent, ProviderCandidate } from "@/lib/assistant/types";
 
@@ -159,5 +159,13 @@ describe("assistant LangGraph orchestrator", () => {
     } finally {
       store.close();
     }
+  });
+});
+
+describe("assistant small-talk fast path", () => {
+  it("skips tools only for greetings and acknowledgements", () => {
+    for (const m of ["hey", "Hi!", "hello", "thanks", "ok", "good morning"]) assert.equal(isSmallTalk(m), true, m);
+    for (const m of ["hey show my sessions", "check ai setup", "summarize recent sessions"]) assert.equal(isSmallTalk(m), false, m);
+    assert.equal(isSmallTalk("hey", true), false);
   });
 });

@@ -131,22 +131,44 @@ function isGeminiTransient(err: unknown): boolean {
   return /high demand|overloaded|unavailable|timed? ?out|ECONNRESET|ETIMEDOUT|fetch failed/i.test(e?.message ?? "");
 }
 
+/** Models that just failed transiently are tried last for a while, so one overloaded model doesn't cost every turn a timeout. */
+const RECENT_FAILURE_MS = 90_000;
+const recentGeminiFailures = new Map<string, number>();
+
+function orderGeminiChain(chain: string[]): string[] {
+  const now = Date.now();
+  const bad = (m: string) => now - (recentGeminiFailures.get(m) ?? 0) < RECENT_FAILURE_MS;
+  return [...chain.filter((m) => !bad(m)), ...chain.filter(bad)];
+}
+
 async function invokeOpenAiCompat(
   candidate: ProviderCandidate,
   req: TurnRequest,
 ): Promise<ProviderInvokeResult> {
   if (candidate.provider !== "gemini") return invokeOpenAiCompatOnce(candidate, req);
-  const chain = geminiModelChain(candidate.model);
+  const chain = orderGeminiChain(geminiModelChain(candidate.model));
   let lastErr: unknown;
   for (const model of chain) {
     try {
-      return await invokeOpenAiCompatOnce({ ...candidate, model }, req);
+      const res = await invokeOpenAiCompatOnce({ ...candidate, model }, req);
+      recentGeminiFailures.delete(model);
+      return res;
     } catch (err) {
       lastErr = err;
       if (req.signal?.aborted || !(isGeminiTransient(err) || isModelRejection(err))) throw err;
+      recentGeminiFailures.set(model, Date.now());
     }
   }
   throw lastErr;
+}
+
+/** No bytes for this long = the model is hung/overloaded; give up on it and fail over instead of waiting out the full timeout. */
+const FIRST_CHUNK_TIMEOUT_MS = 20_000;
+const IDLE_CHUNK_TIMEOUT_MS = 25_000;
+
+/** Gemini 2.5+/3+ think by default, which makes simple chat turns slow. Tool routing and summaries don't need deep reasoning. */
+function geminiReasoningEffort(model: string): { reasoning_effort: "low" } | Record<string, never> {
+  return /^gemini-(2\.5|[3-9])/i.test(model) ? { reasoning_effort: "low" } : {};
 }
 
 async function invokeOpenAiCompatOnce(
@@ -190,11 +212,26 @@ async function invokeOpenAiCompatOnce(
       }))
     : undefined;
 
+  const ac = new AbortController();
+  const onUserAbort = () => ac.abort();
+  req.signal?.addEventListener("abort", onUserAbort, { once: true });
+  let stalled = false;
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  const armStall = (ms: number) => {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      stalled = true;
+      ac.abort();
+    }, ms);
+  };
+  armStall(FIRST_CHUNK_TIMEOUT_MS);
+
   try {
     const stream = await client.chat.completions.create(
       {
         model: candidate.model,
         messages: apiMessages,
+        ...(candidate.provider === "gemini" ? geminiReasoningEffort(candidate.model) : {}),
         ...(tools ? { tools, tool_choice: "auto" as const } : {}),
         ...(candidate.provider !== "gemini" || geminiAcceptsTemperature(candidate.model)
           ? { temperature: req.temperature ?? 0.3 }
@@ -205,7 +242,7 @@ async function invokeOpenAiCompatOnce(
           ? { stream_options: { include_usage: true } }
           : {}),
       },
-      { signal: req.signal },
+      { signal: ac.signal },
     );
 
     let fullText = "";
@@ -213,6 +250,7 @@ async function invokeOpenAiCompatOnce(
     let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
     for await (const chunk of stream) {
+      armStall(IDLE_CHUNK_TIMEOUT_MS);
       const choice = chunk.choices?.[0];
       const delta = choice?.delta;
       if (delta?.content) {
@@ -266,10 +304,18 @@ async function invokeOpenAiCompatOnce(
 
     return { text: clean, thinking, toolCalls, usage };
   } catch (err) {
+    if (stalled && !req.signal?.aborted) {
+      const timeoutErr = new Error(`${candidate.provider} ${candidate.model} timed out (no response)`) as Error & { status?: number };
+      timeoutErr.status = 408;
+      throw timeoutErr;
+    }
     if (req.tools.length && isToolUnsupportedError(err)) {
       return invokeJsonToolFallback(client, candidate.model, req);
     }
     throw err;
+  } finally {
+    clearTimeout(stallTimer);
+    req.signal?.removeEventListener("abort", onUserAbort);
   }
 }
 

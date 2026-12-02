@@ -133,6 +133,13 @@ function formatMessageForLlm(m: AssistantMessage): AdapterMessage {
   return { role: "assistant", content: m.content };
 }
 
+const SMALL_TALK = /^\s*(hi+|hey+|hello+|hola|yo|sup|thanks?( you)?|thx|ok(ay)?|cool|great|nice|good (morning|afternoon|evening)|who are you\??|what can you do\??)[\s!.?]*$/i;
+
+/** Greetings and acknowledgements need no tools, so skip sending the tool catalog (faster, fewer tokens). */
+export function isSmallTalk(message: string, hasAttachments = false): boolean {
+  return !hasAttachments && message.length <= 40 && SMALL_TALK.test(message);
+}
+
 function runMetaTool(
   toolName: string,
   args: Record<string, unknown>,
@@ -141,10 +148,12 @@ function runMetaTool(
     caller: AssistantCallerContext;
     candidates: ProviderCandidate[];
     citations: DocCitation[];
+    kbReady?: Promise<unknown>;
   },
 ): Promise<Record<string, unknown>> | Record<string, unknown> {
   if (toolName === "search_docs") {
     return (async () => {
+      await ctx.kbReady;
       const hits = await hybridSearchKnowledge(
         ctx.store,
         String(args.query ?? ""),
@@ -246,6 +255,7 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
   });
   let currentThread = store.getThread(input.thread.id, caller.userId, caller.orgId, caller.audience) ?? input.thread;
   const steps: ReasoningStep[] = [];
+  let kbReady: Promise<unknown> = Promise.resolve();
   let traceId: string | null = null;
   let totalTokens = 0;
 
@@ -318,7 +328,10 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
     })
     .addNode("load_context", async () => {
       return withStep("load_context", "Loading page context, knowledge index & workspace memo", async () => {
-        await indexGlobalKnowledge(store, candidates);
+        // Index docs in the background; only `search_docs` waits for it.
+        if (!isSmallTalk(input.userMessage, Boolean(input.attachments?.length))) {
+          kbReady = indexGlobalKnowledge(store, candidates).catch(() => 0);
+        }
         const memories = store.listMemories({ orgId: caller.orgId, userId: caller.userId, limit: 20 });
         const memoriesText = memories.map((m) => `- [${m.scope}:${m.category}] (id=${m.id}) ${m.fact}`).join("\n");
         const systemPrompt = buildSystemPrompt({
@@ -329,7 +342,8 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
         });
         const active = store.listMessages(currentThread.id, { includeCompacted: false });
         const llmMessages = active.map(formatMessageForLlm);
-        const toolDefs = selectToolsForCaller(caller, page, input.attachments);
+        const smallTalk = isSmallTalk(input.userMessage, Boolean(input.attachments?.length));
+        const toolDefs = smallTalk ? [] : selectToolsForCaller(caller, page, input.attachments);
         return {
           result: { systemPrompt, llmMessages, toolDefs, toolCalls: [], citations: [], pendingToolCalls: [], pendingAction: null, finalText: "", modelUsed: null, stepCount: 0 },
           detail: `${toolDefs.length} authorized tools · ${memories.length} memo note(s)`,
@@ -452,7 +466,7 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
           const resultPayload = await withStep(`tool:${def.name}`, def.progressLabel(checked.data), async () => {
             const payload =
               def.mode === "meta"
-                ? await runMetaTool(def.name, checked.data, { store, caller, candidates, citations })
+                ? await runMetaTool(def.name, checked.data, { store, caller, candidates, citations, kbReady })
                 : await input.executeRemoteTool(def.name, checked.data, traceId);
             return { result: payload, detail: `${def.name} completed` };
           });
