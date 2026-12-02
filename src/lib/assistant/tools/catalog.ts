@@ -67,7 +67,7 @@ export const ASSISTANT_TOOLS: AssistantToolDefinition[] = [
   def({
     name: "search_docs",
     description:
-      "Search SkillMark documentation, API reference endpoints, staff guides, uploaded CVs, and (for admins) platform runbooks. Always call this before answering 'how to' or API questions.",
+      "Search ResilienceSoft Interview AI documentation, API reference endpoints, staff guides, uploaded CVs, and (for admins) platform runbooks. Always call this before answering 'how to' or API questions.",
     mode: "meta",
     audience: "both",
     parameters: {
@@ -84,13 +84,13 @@ export const ASSISTANT_TOOLS: AssistantToolDefinition[] = [
   }),
   def({
     name: "navigate_to",
-    description: "Build a validated clickable deep link inside SkillMark to open a page, interview, batch, session, or admin view.",
+    description: "Build a validated clickable deep link inside ResilienceSoft Interview AI to open a page, interview, batch, session, or admin view.",
     mode: "meta",
     audience: "both",
     parameters: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Internal SkillMark path starting with /, e.g. /batches/123 or /settings/ai" },
+        path: { type: "string", description: "Internal path starting with /, e.g. /batches/123 or /settings/ai" },
         label: { type: "string", description: "Short button/link label" },
       },
       required: ["path", "label"],
@@ -627,7 +627,7 @@ export const ASSISTANT_TOOLS: AssistantToolDefinition[] = [
   // ── Platform Admin Read & Write Tools (ADMIN + admin audience only) ────────
   def({
     name: "admin_overview_stats",
-    description: "Get global SkillMark platform overview: total orgs, users, recent sessions, and status breakdown.",
+    description: "Get global ResilienceSoft Interview AI platform overview: total orgs, users, recent sessions, and status breakdown.",
     mode: "read",
     audience: "admin",
     requiresPlatformAdmin: true,

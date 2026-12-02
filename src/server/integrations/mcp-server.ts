@@ -95,9 +95,9 @@ async function interviewInScope(id: string, auth: ApiKeyAuth) {
   return { interview: data };
 }
 
-const INSTRUCTIONS = `You are connected to ResilienceSoft Interview (SkillMark) via MCP.
+const INSTRUCTIONS = `You are connected to ResilienceSoft Interview AI via MCP.
 
-ALWAYS start unfamiliar tasks with list_capabilities (or read resource skillmark://agent/playbook). Then call only the tools you need. Every tool is scoped to this API key's organization + projects + scopes — if a tool returns FORBIDDEN, the key lacks that permission.
+ALWAYS start unfamiliar tasks with list_capabilities (or read resource resiliencesoft-interview-ai://agent/playbook). Then call only the tools you need. Every tool is scoped to this API key's organization + projects + scopes — if a tool returns FORBIDDEN, the key lacks that permission.
 
 ## Agent playbooks
 1) Hire via form: list_interview_forms → get_interview_form → submit_application → share interview_url → poll get_application / list_sessions → get_result + get_transcript.
@@ -787,7 +787,7 @@ export function buildMcpServer(auth: ApiKeyAuth, request: Request): McpServer {
 
   server.registerResource(
     "agent_playbook",
-    "skillmark://agent/playbook",
+    "resiliencesoft-interview-ai://agent/playbook",
     {
       title: "Agent playbook",
       description: "How any MCP agent should operate this web app",
@@ -796,7 +796,7 @@ export function buildMcpServer(auth: ApiKeyAuth, request: Request): McpServer {
     async () => ({
       contents: [
         {
-          uri: "skillmark://agent/playbook",
+          uri: "resiliencesoft-interview-ai://agent/playbook",
           mimeType: "text/markdown",
           text: `# ResilienceSoft Interview MCP playbook\n\n${INSTRUCTIONS}\n\nOpenAPI: ${base}/api/v1/openapi.json\nMCP: ${base}/api/mcp\n`,
         },
@@ -806,7 +806,7 @@ export function buildMcpServer(auth: ApiKeyAuth, request: Request): McpServer {
 
   server.registerResource(
     "openapi",
-    "skillmark://openapi",
+    "resiliencesoft-interview-ai://openapi",
     {
       title: "Public REST OpenAPI",
       description: "URL of the OpenAPI 3 document for /api/v1 (same contracts as many MCP tools)",
@@ -815,7 +815,7 @@ export function buildMcpServer(auth: ApiKeyAuth, request: Request): McpServer {
     async () => ({
       contents: [
         {
-          uri: "skillmark://openapi",
+          uri: "resiliencesoft-interview-ai://openapi",
           mimeType: "text/plain",
           text: `${base}/api/v1/openapi.json`,
         },

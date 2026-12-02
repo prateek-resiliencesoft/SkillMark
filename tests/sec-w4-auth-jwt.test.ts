@@ -1,6 +1,6 @@
 /**
- * W4 recheck: SKILLMARK-AUTH-JWT-CROSS-PURPOSE-CONFUSION and
- * SKILLMARK-AUTH-STATELESS-JWT-NO-REVOCATION.
+ * W4 recheck: RESILIENCESOFT-INTERVIEW-AI-AUTH-JWT-CROSS-PURPOSE-CONFUSION and
+ * RESILIENCESOFT-INTERVIEW-AI-AUTH-STATELESS-JWT-NO-REVOCATION.
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";

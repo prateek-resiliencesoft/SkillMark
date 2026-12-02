@@ -379,9 +379,9 @@ function buildIssueBody(opts: {
     samples || "_none_",
     ``,
     `### What needs fixing`,
-    `Investigate the root cause from the samples above, reproduce if possible, and ship a fix. This issue was opened automatically by SkillMark bug triage when the rolling threshold was crossed.`,
+    `Investigate the root cause from the samples above, reproduce if possible, and ship a fix. This issue was opened automatically by ResilienceSoft Interview AI bug triage when the rolling threshold was crossed.`,
     ``,
-    `_Source: SkillMark /admin/ai_`,
+    `_Source: ResilienceSoft Interview AI /admin/ai_`,
   ].join("\n");
 }
 

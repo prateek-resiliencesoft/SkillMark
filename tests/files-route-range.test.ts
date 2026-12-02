@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { parseRangeHeader } from "@/lib/http-range";
 
-const dir = mkdtempSync(path.join(os.tmpdir(), "skillmark-files-"));
+const dir = mkdtempSync(path.join(os.tmpdir(), "resiliencesoft-interview-ai-files-"));
 process.env.STORAGE_DIR = dir;
 process.env.STORAGE_CAP_GATE = "off";
 process.env.AUTH_SECRET = "test-secret-for-files-route-0123456789";

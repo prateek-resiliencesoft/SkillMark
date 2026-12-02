@@ -148,7 +148,7 @@ async function upsertQdrantDocs(
   );
   if (!embedded) return;
 
-  const collection = `skillmark_kb_${embedded.dim}`;
+  const collection = `resiliencesoft_interview_ai_kb_${embedded.dim}`;
   const ok = await ensureQdrantCollection(baseUrl, collection, embedded.dim);
   if (!ok) return;
 
@@ -186,7 +186,7 @@ async function searchQdrant(
   const embedded = await embedTexts([query], candidates);
   if (!embedded) return [];
 
-  const collection = `skillmark_kb_${embedded.dim}`;
+  const collection = `resiliencesoft_interview_ai_kb_${embedded.dim}`;
   try {
     const res = await fetch(`${baseUrl}/collections/${collection}/points/search`, {
       method: "POST",
@@ -246,7 +246,7 @@ export function reciprocalRankFusion<T extends DocCitation & { score: number }>(
     }));
 }
 
-const g = globalThis as typeof globalThis & { __skillmarkKbIndexed?: boolean };
+const g = globalThis as typeof globalThis & { __resiliencesoftInterviewAiKbIndexed?: boolean };
 
 export async function indexGlobalKnowledge(
   store: AssistantStore,
@@ -255,10 +255,10 @@ export async function indexGlobalKnowledge(
 ): Promise<number> {
   const docs = await buildKnowledgeCorpus();
   const changed = store.upsertKbDocs(docs);
-  if ((changed > 0 || force || !g.__skillmarkKbIndexed) && qdrantBaseUrl() && candidates.length) {
+  if ((changed > 0 || force || !g.__resiliencesoftInterviewAiKbIndexed) && qdrantBaseUrl() && candidates.length) {
     await upsertQdrantDocs(docs, candidates);
   }
-  g.__skillmarkKbIndexed = true;
+  g.__resiliencesoftInterviewAiKbIndexed = true;
   return changed;
 }
 

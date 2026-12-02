@@ -4,7 +4,7 @@
  */
 import { SignJWT, jwtVerify, type JWTPayload } from "jose";
 
-export const SESSION_COOKIE = "skillmark_session";
+export const SESSION_COOKIE = "resiliencesoft_interview_ai_session";
 export const SESSION_MAX_AGE = 60 * 60 * 24 * 30; // 30 days
 export const SESSION_PURPOSE = "auth-session";
 

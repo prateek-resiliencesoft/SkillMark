@@ -81,7 +81,7 @@ function createHttpToolExecutor(
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
   if (req.method === "GET" && url.pathname === "/healthz") {
-    return sendJson(res, 200, { ok: true, service: "skillmark-assistant" });
+    return sendJson(res, 200, { ok: true, service: "resiliencesoft-interview-ai-assistant" });
   }
 
   if (!verifyAssistantInternalHeader(req.headers["x-assistant-secret"] as string | null)) {
@@ -94,7 +94,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     const body = await readJson<Record<string, unknown>>(req);
-    const defaultBridge = `${(process.env.SKILLMARK_APP_URL || "http://app:3000").replace(/\/+$/, "")}/api/assistant/internal/tool-run`;
+    const defaultBridge = `${(process.env.RESILIENCESOFT_INTERVIEW_AI_APP_URL || "http://app:3000").replace(/\/+$/, "")}/api/assistant/internal/tool-run`;
 
     if (url.pathname === "/v1/chat/stream") {
       const caller = body.caller as AssistantCallerContext;
@@ -315,5 +315,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  log.info(`SkillMark Assistant sidecar listening on http://${HOST}:${PORT}`);
+  log.info(`ResilienceSoft Interview AI Assistant sidecar listening on http://${HOST}:${PORT}`);
 });

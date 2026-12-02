@@ -1,6 +1,6 @@
 # Landing page connection
 
-Shared schema, server handlers and sync tooling that link the SkillMark
+Shared schema, server handlers and sync tooling that link the ResilienceSoft Interview AI
 superadmin panel (`/admin/landing`) to the marketing site
 (`SkillMark-LandingPage` → resiliencesoftinterview.com).
 
@@ -14,7 +14,7 @@ landingpage_connection/
   scripts/    sync-to-landing.mjs
 ```
 
-## Env (SkillMark app)
+## Env (ResilienceSoft Interview AI app)
 
 | Variable | Purpose |
 | --- | --- |

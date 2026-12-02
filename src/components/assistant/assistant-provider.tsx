@@ -63,7 +63,7 @@ function modelLevelFor(provider: string, model: string): 1 | 2 | 3 {
 export const DEFAULT_DRAWER_WIDTH = 440;
 export const MIN_DRAWER_WIDTH = 360;
 export const MAX_DRAWER_WIDTH = 760;
-const DRAWER_WIDTH_STORAGE_KEY = "skillmark.ai.drawerWidth";
+const DRAWER_WIDTH_STORAGE_KEY = "resiliencesoft-interview-ai.ai.drawerWidth";
 
 export function clampDrawerWidth(width: number, viewportWidth = 1440): number {
   const maxByViewport = Math.max(

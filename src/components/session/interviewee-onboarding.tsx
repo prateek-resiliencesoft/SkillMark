@@ -1596,7 +1596,9 @@ function OnboardingBody({
 
   useEffect(() => {
     return subscribeScreenStream(() => {
-      if (!getStoredScreenStream()) setScreenDone(false);
+      if (getProctoringMode() !== "MOBILE_BROWSER_PROCTOR" && !getStoredScreenStream()) {
+        setScreenDone(false);
+      }
     });
   }, []);
 
@@ -1607,7 +1609,9 @@ function OnboardingBody({
       setStep("checklist");
       return;
     }
-    if (!getStoredScreenStream()) {
+    const mobileProctor =
+      getProctoringMode() === "MOBILE_BROWSER_PROCTOR" || !checkScreenShareSupport();
+    if (!mobileProctor && !getStoredScreenStream()) {
       setScreenDone(false);
       setStep("checklist");
       return;
@@ -1615,15 +1619,23 @@ function OnboardingBody({
     if (completingRef.current) return;
     completingRef.current = true;
     setStarting(true);
-    // Re-confirm screen_share/started right before /api/session/start so any earlier
+    // Re-confirm screen_share preflight right before /api/session/start so any earlier
     // transient failure or Tour delay cannot leave the server seeing a stale stop.
-    await report("screen_share", "started");
-    if (!getStoredScreenStream()) {
-      completingRef.current = false;
-      setStarting(false);
-      setScreenDone(false);
-      setStep("checklist");
-      return;
+    if (mobileProctor) {
+      setProctoringMode("MOBILE_BROWSER_PROCTOR");
+      await report("screen_share", "skipped", {
+        proctoringMode: "MOBILE_BROWSER_PROCTOR",
+        reason: "unsupported_mobile_browser",
+      });
+    } else {
+      await report("screen_share", "started");
+      if (!getStoredScreenStream()) {
+        completingRef.current = false;
+        setStarting(false);
+        setScreenDone(false);
+        setStep("checklist");
+        return;
+      }
     }
     // Invite links record interview_started server-side after /api/session/start passes preflight.
     if (!oneTimeLink) {

@@ -142,7 +142,7 @@ before(async () => {
 
 const caller = (router: any, db: ReturnType<typeof memDb>, user: string) => router.createCaller(ctxFor(db, user));
 
-describe("SKILLMARK-ORGMEMBER-PROJECT-CROSS-TENANT-TAKEOVER", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-ORGMEMBER-PROJECT-CROSS-TENANT-TAKEOVER", () => {
   it("rejects updateProjectRole on another org's project and writes nothing", async () => {
     const db = seed();
     await rejects(
@@ -182,7 +182,7 @@ describe("SKILLMARK-ORGMEMBER-PROJECT-CROSS-TENANT-TAKEOVER", () => {
   });
 });
 
-describe("SKILLMARK-PROJECT-ACCESS-TENANT-BYPASS", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-PROJECT-ACCESS-TENANT-BYPASS", () => {
   it("hasProjectAccess fails closed for non-members of the project's org", async () => {
     const db = seed();
     assert.equal(await m.trpc.hasProjectAccess(db, P_B, "attacker"), false);
@@ -209,7 +209,7 @@ describe("SKILLMARK-PROJECT-ACCESS-TENANT-BYPASS", () => {
   });
 });
 
-describe("SKILLMARK-ORG-LIFECYCLE-GUARD-BYPASS", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-ORG-LIFECYCLE-GUARD-BYPASS", () => {
   it("getOrgMembership hides DELETED orgs and blocks writes on SUSPENDED", async () => {
     const db = seed();
     assert.equal(await m.trpc.getOrgMembership(db, ORG_D, "attacker"), null);
@@ -240,7 +240,7 @@ describe("SKILLMARK-ORG-LIFECYCLE-GUARD-BYPASS", () => {
   });
 });
 
-describe("SKILLMARK-PROJECT-GETBYID-ACL-BYPASS", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-PROJECT-GETBYID-ACL-BYPASS", () => {
   it("rejects org members excluded from a restricted project", async () => {
     const db = seed();
     await rejects(caller(m.project, db, "member2").getById({ id: P_B2 }), "FORBIDDEN");
@@ -249,7 +249,7 @@ describe("SKILLMARK-PROJECT-GETBYID-ACL-BYPASS", () => {
   });
 });
 
-describe("SKILLMARK-USAGE-PROJECT-IDOR", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-USAGE-PROJECT-IDOR", () => {
   it("ignores a projectId outside the authorized org", async () => {
     const db = seed();
     const sessions = await caller(m.usage, db, "attacker").sessionTransactions({ organizationId: ORG_A, projectId: P_B, period: "last30" });
@@ -268,7 +268,7 @@ describe("SKILLMARK-USAGE-PROJECT-IDOR", () => {
   });
 });
 
-describe("SKILLMARK-ORG-REPORT-TEMPLATE-VIEWER-MUTATION", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-ORG-REPORT-TEMPLATE-VIEWER-MUTATION", () => {
   it("rejects VIEWERs and suspended orgs", async () => {
     const db = seed();
     const template = m.reportTemplate.DEFAULT_REPORT_TEMPLATE;
@@ -280,7 +280,7 @@ describe("SKILLMARK-ORG-REPORT-TEMPLATE-VIEWER-MUTATION", () => {
   });
 });
 
-describe("SKILLMARK-ORG-PURGE-ORPHANED-INTERVIEWS", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-ORG-PURGE-ORPHANED-INTERVIEWS", () => {
   it("project.delete removes the project's interviews instead of orphaning them", async () => {
     const db = seed();
     await caller(m.project, db, "victimOwner").delete({ id: P_B });
@@ -289,7 +289,7 @@ describe("SKILLMARK-ORG-PURGE-ORPHANED-INTERVIEWS", () => {
   });
 });
 
-describe("SKILLMARK-INTEGRATION-INBOUND-SECRET-EXPOSURE", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-INTEGRATION-INBOUND-SECRET-EXPOSURE", () => {
   it("returns the inbound secret only to admins", async () => {
     const db = seed();
     const asViewer = await caller(m.integration, db, "viewer").get({ organizationId: ORG_B });
@@ -303,7 +303,7 @@ describe("SKILLMARK-INTEGRATION-INBOUND-SECRET-EXPOSURE", () => {
   });
 });
 
-describe("SKILLMARK-NV-OUTBOUND-WEBHOOK-SSRF", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-NV-OUTBOUND-WEBHOOK-SSRF", () => {
   it("rejects private, non-https and query-bearing destinations on save", async () => {
     const db = seed();
     const c = caller(m.integration, db, "attacker");
@@ -318,7 +318,7 @@ describe("SKILLMARK-NV-OUTBOUND-WEBHOOK-SSRF", () => {
   });
 });
 
-describe("SKILLMARK-BATCH-UPLOAD-CV-VIEWER-BYPASS", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-BATCH-UPLOAD-CV-VIEWER-BYPASS", () => {
   it("rejects VIEWERs, outsiders and suspended orgs", async () => {
     const db = seed();
     const auth = m.batchAccess.authorizeCandidateCvUpload;
@@ -332,7 +332,7 @@ describe("SKILLMARK-BATCH-UPLOAD-CV-VIEWER-BYPASS", () => {
   });
 });
 
-describe("SKILLMARK-INTERVIEWFORM-PROJECT-ACCESS-BYPASS", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-INTERVIEWFORM-PROJECT-ACCESS-BYPASS", () => {
   it("hides restricted-project forms, applications and CVs from excluded members", async () => {
     const db = seed();
     const c = caller(m.interviewForm, db, "member2");
@@ -348,7 +348,7 @@ describe("SKILLMARK-INTERVIEWFORM-PROJECT-ACCESS-BYPASS", () => {
   });
 });
 
-describe("SKILLMARK-QUESTIONBANK-CROSS-ORG-SECTION-INJECTION", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-QUESTIONBANK-CROSS-ORG-SECTION-INJECTION", () => {
   it("rejects sectionIds from another org on createItem / updateItem", async () => {
     const db = seed();
     const c = caller(m.questionBank, db, "attacker");
@@ -367,7 +367,7 @@ describe("SKILLMARK-QUESTIONBANK-CROSS-ORG-SECTION-INJECTION", () => {
   });
 });
 
-describe("SKILLMARK-QUESTION-REORDER-UNSCOPED-UPDATE", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-QUESTION-REORDER-UNSCOPED-UPDATE", () => {
   it("only reorders questions of the authorized interview", async () => {
     const db = seed();
     await caller(m.question, db, "attacker").reorder({ interviewId: IV_A, questionIds: [Q_B] });
@@ -375,7 +375,7 @@ describe("SKILLMARK-QUESTION-REORDER-UNSCOPED-UPDATE", () => {
   });
 });
 
-describe("SKILLMARK-INTERVIEW-DELETEMANY-SESSION-GUARD-BYPASS", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-INTERVIEW-DELETEMANY-SESSION-GUARD-BYPASS", () => {
   it("blocks MEMBER bulk-deleting an interview with completed sessions", async () => {
     const db = seed();
     await rejects(caller(m.interview, db, "member2").deleteMany({ ids: [IV_B2] }), "FORBIDDEN");
@@ -383,7 +383,7 @@ describe("SKILLMARK-INTERVIEW-DELETEMANY-SESSION-GUARD-BYPASS", () => {
   });
 });
 
-describe("SKILLMARK-INTERVIEW-UNPUBLISH-CREATOR-BYPASS", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-INTERVIEW-UNPUBLISH-CREATOR-BYPASS", () => {
   it("blocks MEMBERs from (un)publishing a teammate's interview", async () => {
     const db = seed();
     await rejects(caller(m.interview, db, "member2").unpublish({ id: IV_B }), "FORBIDDEN");
@@ -394,7 +394,7 @@ describe("SKILLMARK-INTERVIEW-UNPUBLISH-CREATOR-BYPASS", () => {
   });
 });
 
-describe("SKILLMARK-APIKEY-MISSING-ROLE-AND-ORG-STATUS-BINDING (filterAccessibleProjectIds)", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-APIKEY-MISSING-ROLE-AND-ORG-STATUS-BINDING (filterAccessibleProjectIds)", () => {
   it("honours minRole using the effective org/project role", async () => {
     const db = seed();
     const f = m.trpc.filterAccessibleProjectIds;
@@ -406,7 +406,7 @@ describe("SKILLMARK-APIKEY-MISSING-ROLE-AND-ORG-STATUS-BINDING (filterAccessible
   });
 });
 
-describe("SKILLMARK-VULN-IDOR-INBOUND-WEBHOOK", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-VULN-IDOR-INBOUND-WEBHOOK", () => {
   it("rejects a foreign batchId alongside an owned interviewId", async () => {
     const db = seed();
     const r = await m.inbound.resolveInboundTarget(db, ORG_A, { interviewId: IV_A, batchId: BATCH_B });
@@ -424,7 +424,7 @@ describe("SKILLMARK-VULN-IDOR-INBOUND-WEBHOOK", () => {
   });
 });
 
-describe("SKILLMARK-WEBHOOK-INBOUND-IGNORES-ORG-STATUS", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-WEBHOOK-INBOUND-IGNORES-ORG-STATUS", () => {
   it("only ACTIVE orgs accept inbound candidates", async () => {
     const db = seed();
     assert.equal(await m.inbound.orgAcceptsInbound(db, ORG_A), true);

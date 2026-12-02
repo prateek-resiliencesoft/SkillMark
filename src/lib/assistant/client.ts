@@ -21,7 +21,7 @@ export function assistantServiceUrl(): string | null {
 }
 
 function appCallbackUrl(): string {
-  const explicit = process.env.SKILLMARK_INTERNAL_URL?.trim();
+  const explicit = process.env.RESILIENCESOFT_INTERVIEW_AI_INTERNAL_URL?.trim();
   if (explicit) return `${explicit.replace(/\/+$/, "")}/api/assistant/internal/tool-run`;
   const port = process.env.PORT || "3000";
   return `http://127.0.0.1:${port}/api/assistant/internal/tool-run`;

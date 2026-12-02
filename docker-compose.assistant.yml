@@ -1,4 +1,4 @@
-# Opt-in Sidecar AI Assistant & Qdrant Vector Stack (zero changes to SkillMark core db/rest).
+# Opt-in Sidecar AI Assistant & Qdrant Vector Stack (zero changes to ResilienceSoft Interview AI core db/rest).
 # Production VPS:
 #   docker compose -f docker-compose.prod.yml -f docker-compose.assistant.yml up -d
 # Also ensure the shared .env sets:
@@ -36,7 +36,7 @@ services:
       ASSISTANT_PORT: "8090"
       ASSISTANT_DB_PATH: /data/assistant/assistant.db
       QDRANT_URL: http://qdrant:6333
-      SKILLMARK_APP_URL: ${SKILLMARK_APP_URL:-http://app:3000}
+      RESILIENCESOFT_INTERVIEW_AI_APP_URL: ${RESILIENCESOFT_INTERVIEW_AI_APP_URL:-http://app:3000}
       ASSISTANT_INTERNAL_SECRET: ${ASSISTANT_INTERNAL_SECRET:?set ASSISTANT_INTERNAL_SECRET in .env}
       LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-http://langfuse-web:3000}
     volumes:

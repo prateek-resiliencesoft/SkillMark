@@ -7,7 +7,7 @@
  *    (`?lp_preview_token=<jwt>`).
  * 2. Landing ContentProvider reads that query param and fetches
  *    buildPreviewApiUrl(...) → GET /api/public/landing/preview?token=<jwt>.
- * 3. SkillMark verifies the JWT and returns the draft SiteDocument as JSON.
+ * 3. ResilienceSoft Interview AI verifies the JWT and returns the draft SiteDocument as JSON.
  *
  * Do not open the API URL in a browser tab — it returns JSON, not HTML.
  */

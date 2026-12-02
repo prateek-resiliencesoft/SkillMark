@@ -227,7 +227,7 @@ export function ChatComposer({
               {...popoverMotion}
               id={`${uid}-mentions`}
               role="listbox"
-              aria-label="Mention a SkillMark scope"
+              aria-label="Mention a scope"
               className={cn(POPOVER, "left-2 w-60")}
             >
               {mentionOptions.map((m, i) => (

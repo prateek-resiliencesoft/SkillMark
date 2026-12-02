@@ -36,8 +36,8 @@ type LivePartSttState = {
   initLookups: Map<string, Promise<Uint8Array | null>>;
 };
 
-const g = globalThis as typeof globalThis & { __skillmarkR2LivePartStt?: LivePartSttState };
-const state: LivePartSttState = (g.__skillmarkR2LivePartStt ??= {
+const g = globalThis as typeof globalThis & { __resiliencesoftInterviewAiR2LivePartStt?: LivePartSttState };
+const state: LivePartSttState = (g.__resiliencesoftInterviewAiR2LivePartStt ??= {
   inflight: 0,
   queue: [],
   doneParts: new Set<string>(),

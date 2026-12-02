@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 
 import { w3Db } from "./sec-w3-db";
 
-const dir = mkdtempSync(path.join(os.tmpdir(), "skillmark-w3-media-"));
+const dir = mkdtempSync(path.join(os.tmpdir(), "resiliencesoft-interview-ai-w3-media-"));
 process.env.STORAGE_DIR = dir;
 process.env.STORAGE_CAP_GATE = "off";
 process.env.AUTH_SECRET = "test-secret-for-w3-media-0123456789";
@@ -47,7 +47,7 @@ function sharedFixture(folder: string) {
   return { a, b };
 }
 
-describe("SKILLMARK-CHAINED-SHARED-PREFIX-MEDIA-WIPE", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-CHAINED-SHARED-PREFIX-MEDIA-WIPE", () => {
   it("declining one session keeps sibling sessions' media and the shared CV", async () => {
     const folder = `orgs/${ORG}/projects/${PROJ}/candidates/Victim_deadbeef`;
     const { a, b } = sharedFixture(folder);
@@ -104,7 +104,7 @@ describe("SKILLMARK-CHAINED-SHARED-PREFIX-MEDIA-WIPE", () => {
   });
 });
 
-describe("SKILLMARK-CANDIDATE-DELETION-RESIDUAL-MEDIA-AND-PREFLIGHT", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-CANDIDATE-DELETION-RESIDUAL-MEDIA-AND-PREFLIGHT", () => {
   it("removes signed-URL audio, own recording parts and transcript backups in a shared folder, plus preflight rows", async () => {
     const folder = `orgs/${ORG}/projects/${PROJ}/candidates/Shared_11112222`;
     const audioKey = `${folder}/recordings/final-a.webm`;
@@ -143,7 +143,7 @@ describe("SKILLMARK-CANDIDATE-DELETION-RESIDUAL-MEDIA-AND-PREFLIGHT", () => {
   });
 });
 
-describe("SKILLMARK-ISOLATION-ANALYSIS-UNVALIDATED-MEDIA-URL-FALLBACK", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-ISOLATION-ANALYSIS-UNVALIDATED-MEDIA-URL-FALLBACK", () => {
   const SID = "cccccccc-cccc-cccc-cccc-cccccccccccc";
   const USER = "user-1";
 

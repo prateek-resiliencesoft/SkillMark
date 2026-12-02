@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 
 import { w3Db } from "./sec-w3-db";
 
-const dir = mkdtempSync(path.join(os.tmpdir(), "skillmark-reject-media-"));
+const dir = mkdtempSync(path.join(os.tmpdir(), "resiliencesoft-interview-ai-reject-media-"));
 process.env.STORAGE_DIR = dir;
 process.env.STORAGE_CAP_GATE = "off";
 process.env.AUTH_SECRET = "test-secret-for-reject-media-0123456789";

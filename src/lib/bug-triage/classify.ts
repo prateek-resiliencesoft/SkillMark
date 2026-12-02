@@ -27,7 +27,7 @@ export type ClassifyResult = {
   matchesBucketId: string | null;
 };
 
-const SYSTEM = `You triage product feedback and server error logs for SkillMark (AI interview platform).
+const SYSTEM = `You triage product feedback and server error logs for ResilienceSoft Interview AI (AI interview platform).
 Return ONLY compact JSON (no markdown) with keys:
 isBug (boolean), severity ("info"|"warning"|"error"|"critical"), bugKey (kebab-case slug),
 title (short), summary (1-3 sentences: what's happening + what to fix),

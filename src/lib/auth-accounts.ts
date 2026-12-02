@@ -6,7 +6,7 @@ import { decodeJwt } from "jose";
 import type { NextResponse } from "next/server";
 import { SESSION_COOKIE, sessionCookieOptions } from "@/lib/auth-session";
 
-export const ACCOUNTS_COOKIE = "skillmark_accounts";
+export const ACCOUNTS_COOKIE = "resiliencesoft_interview_ai_accounts";
 export const MAX_ACCOUNTS = 3;
 
 export function tokenSubject(token: string): { id: string; email: string } | null {

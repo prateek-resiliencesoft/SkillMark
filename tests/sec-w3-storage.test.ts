@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 
-const dir = mkdtempSync(path.join(os.tmpdir(), "skillmark-w3-storage-"));
+const dir = mkdtempSync(path.join(os.tmpdir(), "resiliencesoft-interview-ai-w3-storage-"));
 process.env.STORAGE_DIR = dir;
 process.env.STORAGE_CAP_GATE = "off";
 process.env.AUTH_SECRET = "test-secret-for-w3-storage-0123456789";
@@ -24,7 +24,7 @@ const PROJ_A2 = "proj-a2";
 const OWN_PREFIX = `orgs/${ORG_A}/projects/${PROJ_A1}/candidates/Jane_Doe_deadbeef`;
 const scope = { projectId: PROJ_A1, mediaStoragePrefix: OWN_PREFIX };
 
-describe("SKILLMARK-ISOLATION-TENANT-STORAGE-DOTDOT-TRAVERSAL", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-ISOLATION-TENANT-STORAGE-DOTDOT-TRAVERSAL", () => {
   const traversal = `orgs/${ORG_A}/projects/${PROJ_A1}/candidates/session-${SID}/recordings/../../../../../../orgs/${ORG_B}/projects/p/candidates/x/recordings/secret.webm`;
 
   it("pathBelongsToSession rejects '..' escapes from the session's own folder", () => {
@@ -71,7 +71,7 @@ describe("SKILLMARK-ISOLATION-TENANT-STORAGE-DOTDOT-TRAVERSAL", () => {
   });
 });
 
-describe("SKILLMARK-ISOLATION-SESSION-PATH-ORG-WILDCARD", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-ISOLATION-SESSION-PATH-ORG-WILDCARD", () => {
   it("rejects another project's or another candidate's folder in the same org", () => {
     const otherProject = `orgs/${ORG_A}/projects/${PROJ_A2}/candidates/Victim_12345678/recordings/a.webm`;
     const otherCandidate = `orgs/${ORG_A}/projects/${PROJ_A1}/candidates/Victim_12345678/recordings/a.webm`;
@@ -101,7 +101,7 @@ describe("SKILLMARK-ISOLATION-SESSION-PATH-ORG-WILDCARD", () => {
   });
 });
 
-describe("SKILLMARK-STORAGE-SIDECAR-FILENAME-QUOTA-BYPASS", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-STORAGE-SIDECAR-FILENAME-QUOTA-BYPASS", () => {
   it("refuses object names that collide with sidecar / temp names", async () => {
     const { localPathForKey, storage } = await import("@/lib/storage");
     assert.throws(() => localPathForKey(`orgs/${ORG_A}/p/rec.webm.meta`));
@@ -130,7 +130,7 @@ describe("SKILLMARK-STORAGE-SIDECAR-FILENAME-QUOTA-BYPASS", () => {
   });
 });
 
-describe("SKILLMARK-STORAGE-UNBOUNDED-SUPPORT-QUOTA-EXHAUSTION: upload quota reservation", () => {
+describe("RESILIENCESOFT-INTERVIEW-AI-STORAGE-UNBOUNDED-SUPPORT-QUOTA-EXHAUSTION: upload quota reservation", () => {
   it("concurrent uploads see each other's in-flight bytes at the cap gate", async () => {
     const { setUploadGate, storage } = await import("@/lib/storage");
     const QUOTA = 100;

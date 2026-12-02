@@ -1094,7 +1094,7 @@ export default function IntegrationsSettingsPage() {
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Destination URL">
                   <Input
-                    placeholder="https://api.yourdomain.com/webhooks/skillmark"
+                    placeholder="https://api.yourdomain.com/webhooks/resiliencesoft"
                     value={outboundWebhookUrl}
                     onChange={(e) => setOutboundWebhookUrl(e.target.value)}
                     disabled={!canEdit}
