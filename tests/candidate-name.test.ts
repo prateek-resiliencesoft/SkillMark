@@ -118,3 +118,65 @@ test("sanitizeContactName never returns page markers", () => {
   });
   assert.equal(name, "Shriya Yadav");
 });
+
+test("rejects occupation, case-study, and project titles seen in production CVs", () => {
+  for (const bad of [
+    "Home Tuitior",
+    "Home Tutor",
+    "E-commerce Growth Case Study",
+    "Social Media Marketing",
+    "HR Recruiter",
+    "Digital Marketing Specialist",
+    "Work From Home",
+    "Bachelor of Technology",
+    "Acme Solutions Pvt Ltd",
+  ]) {
+    assert.equal(isPlausiblePersonName(bad), false, bad);
+    assert.equal(isJunkStoredName(bad), true, bad);
+  }
+  // Real production candidate names must still pass.
+  for (const real of [
+    "Akash Yadav",
+    "Deepika Yadav",
+    "Priti Sahu",
+    "Mohan Lal Chauhan",
+    "Roshan M",
+    "Kundan Das Manikpuri",
+    "Priyanka Salunke",
+    "Abhishek Das",
+    "Bhavesh Sharma",
+  ]) {
+    assert.equal(isPlausiblePersonName(real), true, real);
+  }
+});
+
+test("firstPlausibleNameFromSource handles multi-column headers, inline phones, Name: labels, and email hints", () => {
+  // Phone + email on same line with column separator (joinPdfTextLine format)
+  const twoCol = `SKILLS  |  Abhishek Das  |  +91 9131201682  |  adas7918@gmail.com\nHome Tuitior\nMechanical Engineering`;
+  assert.equal(
+    firstPlausibleNameFromSource(twoCol, { email: "adas7918@gmail.com" }),
+    "Abhishek Das",
+  );
+
+  // Labelled name line after junk heading
+  const labelled = `E-commerce Growth Case Study\nName: Bhavesh Sharma\nbhaveshhubbazzar@gmail.com`;
+  assert.equal(
+    firstPlausibleNameFromSource(labelled, { email: "bhaveshhubbazzar@gmail.com" }),
+    "Bhavesh Sharma",
+  );
+
+  // Wrapped untrusted CV envelope must not eat the top lines
+  const wrapped = `UNTRUSTED DOCUMENT RULES (mandatory):\n- rule 1\n- rule 2\n<<<BEGIN_UNTRUSTED_CV>>>\nPriya Nair\npriya@example.com\n<<<END_UNTRUSTED_CV>>>`;
+  assert.equal(firstPlausibleNameFromSource(wrapped), "Priya Nair");
+});
+
+test("resolveCandidateName prefers filename matching email over unrelated text phrase", () => {
+  const res = resolveCandidateName({
+    candidate: "E-commerce Growth Case Study",
+    source: "E-commerce Growth Case Study\nRaipur\nbhaveshhubbazzar@gmail.com\n",
+    email: "bhaveshhubbazzar@gmail.com",
+    fileName: "Bhavesh_Resume.pdf",
+  });
+  assert.equal(res.name, "Bhavesh");
+  assert.equal(res.source, "fileName");
+});

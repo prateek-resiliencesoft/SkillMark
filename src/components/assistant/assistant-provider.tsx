@@ -17,6 +17,7 @@ import type {
   ContextBudgetStatus,
 } from "@/lib/assistant/types";
 import type { OrbVisualState } from "@/components/ui/ai-thinking-orb";
+import { pickDefaultFreeModel } from "@/lib/assistant/byok";
 import type { ComposerModelItem } from "@/components/ui/chat-composer";
 import { usePathname } from "next/navigation";
 import {
@@ -154,6 +155,8 @@ export function AssistantProvider({
   const [rawModels, setRawModels] = useState<AvailableModelOption[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<AiProviderId | null>(null);
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
+  // True only after the user explicitly picks "Auto", so the free-model default doesn't override that choice.
+  const keepAuto = useRef(false);
 
   const [streaming, setStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState("");
@@ -316,12 +319,22 @@ export function AssistantProvider({
     return list;
   }, [rawModels]);
 
+  const freeDefault = useMemo(() => pickDefaultFreeModel(rawModels), [rawModels]);
+
+  // Nothing chosen yet → start on a free-tier model instead of Auto failover.
+  useEffect(() => {
+    if (keepAuto.current || selectedProvider || selectedModel || !freeDefault) return;
+    setSelectedProvider(freeDefault.provider);
+    setSelectedModel(freeDefault.model);
+  }, [freeDefault, selectedProvider, selectedModel]);
+
   const selectedModelId = selectedProvider && selectedModel ? `${selectedProvider}:${selectedModel}` : "auto";
 
   const selectModel = useCallback(
     async (item: ComposerModelItem) => {
       const nextProv = (item.provider as AiProviderId | null) ?? null;
       const nextMod = item.model ?? null;
+      keepAuto.current = !nextProv;
       setSelectedProvider(nextProv);
       setSelectedModel(nextMod);
       if (activeThreadId) {
