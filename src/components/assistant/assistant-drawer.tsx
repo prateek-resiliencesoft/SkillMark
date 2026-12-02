@@ -25,7 +25,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { ReasoningTimeline } from "@/components/ai/reasoning-timeline";
-import { AiAuroraLauncherPill, DottedThinkingOrb, OrbStatusLabel } from "@/components/ui/ai-thinking-orb";
+import { DottedThinkingOrb, OrbStatusLabel } from "@/components/ui/ai-thinking-orb";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ChatComposer, type ComposerMentionItem } from "@/components/ui/chat-composer";
@@ -801,16 +801,6 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
 
   return (
     <>
-      <AiAuroraLauncherPill
-        hidden={open}
-        streaming={streaming}
-        onOpenDrawer={() => setOpen(true)}
-        onAsk={(q) => {
-          setOpen(true);
-          window.setTimeout(() => void sendMessage(q), 60);
-        }}
-      />
-
       {isDesktop ? (
         <aside
           ref={asideRef}
