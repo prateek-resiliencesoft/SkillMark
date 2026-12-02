@@ -1,4 +1,5 @@
 import { checkRateLimit } from "@/lib/api-rate-limit";
+import { sanitizeDeviceInfo } from "@/lib/device-info";
 import { isPreflightEventStatus, isPreflightEventType } from "@/lib/preflight";
 import { authorizePreflightSource, recordPreflightEvent } from "@/lib/preflight-server";
 import { clientIp } from "@/lib/client-ip";
@@ -42,7 +43,7 @@ export async function POST(req: Request) {
         : null;
     const device =
       body?.device && typeof body.device === "object" && !Array.isArray(body.device)
-        ? sanitizeDevice(body.device as Record<string, unknown>)
+        ? (sanitizeDeviceInfo(body.device as Record<string, unknown>) as Record<string, unknown>)
         : null;
 
     const result = await recordPreflightEvent({
@@ -76,23 +77,5 @@ function sanitizeDetail(input: Record<string, unknown>): Record<string, unknown>
   delete out.image;
   delete out.dataUrl;
   delete out.thumbnail;
-  return out;
-}
-
-function sanitizeDevice(input: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (typeof input.userAgent === "string") out.userAgent = input.userAgent.slice(0, 400);
-  if (typeof input.language === "string") out.language = input.language.slice(0, 40);
-  if (typeof input.platform === "string") out.platform = input.platform.slice(0, 80);
-  if (typeof input.vendor === "string") out.vendor = input.vendor.slice(0, 80);
-  if (typeof input.timezone === "string") out.timezone = input.timezone.slice(0, 80);
-  const screen = input.screen as { width?: unknown; height?: unknown } | undefined;
-  if (screen && typeof screen === "object") {
-    const width = Number(screen.width);
-    const height = Number(screen.height);
-    if (Number.isFinite(width) && Number.isFinite(height)) {
-      out.screen = { width: Math.round(width), height: Math.round(height) };
-    }
-  }
   return out;
 }

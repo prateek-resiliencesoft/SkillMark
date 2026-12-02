@@ -3,6 +3,7 @@
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { PreflightProvider, usePreflightReport } from "@/hooks/use-preflight-tracker";
+import { collectDeviceInfo, parseDeviceSummary } from "@/lib/device-info";
 import {
   getStoredScreenStream,
   setStoredScreenStream,
@@ -110,23 +111,36 @@ export function ScreenSharePrompt({
   }, [onShared, report, reportSource]);
 
   if (!supported) {
+    const detected = parseDeviceSummary(collectDeviceInfo());
+    const detectedLabel = [detected?.browserLabel, detected?.osLabel].filter(Boolean).join(" on ");
     return (
       <Card className="overflow-hidden">
-        <CardContent className="space-y-4 p-5">
+        <CardContent className="space-y-4 p-4 sm:p-5">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400">
               <Monitor className="h-5 w-5" />
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 flex-1 space-y-1.5">
               <p className="text-sm font-medium">{SCREEN_SHARE_UNSUPPORTED_TITLE}</p>
               <p className="text-xs text-muted-foreground">{SCREEN_SHARE_UNSUPPORTED_BODY}</p>
+              {detectedLabel && (
+                <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                  Detected: {detectedLabel}
+                </p>
+              )}
               {url && (
-                <div className="space-y-1.5 pt-1">
-                  <p className="text-xs text-muted-foreground">Open this link on a computer:</p>
-                  <div className="flex items-center gap-2">
-                    <code className="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1 text-[11px]">{url}</code>
-                    <Button type="button" size="sm" variant="outline" onClick={() => void copyLink()}>
-                      {copied ? <Check className="mr-1 h-3.5 w-3.5" /> : <Copy className="mr-1 h-3.5 w-3.5" />}
+                <div className="space-y-2 pt-1">
+                  <p className="text-xs text-muted-foreground">Copy and open this link on a supported browser:</p>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <code className="min-w-0 flex-1 truncate rounded-md bg-muted px-2.5 py-2 text-[11px] sm:py-1">{url}</code>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-11 w-full shrink-0 sm:h-9 sm:w-auto"
+                      onClick={() => void copyLink()}
+                    >
+                      {copied ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
                       {copied ? "Copied" : "Copy link"}
                     </Button>
                   </div>
@@ -141,7 +155,7 @@ export function ScreenSharePrompt({
 
   return (
     <Card className="overflow-hidden">
-      <CardContent className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start">
+      <CardContent className="flex flex-col gap-4 p-4 sm:flex-row sm:items-start sm:p-5">
         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-muted">
           <ScreenShare className="h-5 w-5 text-muted-foreground" />
         </div>
@@ -158,7 +172,13 @@ export function ScreenSharePrompt({
               <span>{screenShareErrorHelp(errorKind)}</span>
             </div>
           )}
-          <Button type="button" size="sm" onClick={() => void requestShare()} disabled={busy}>
+          <Button
+            type="button"
+            size="sm"
+            className="h-11 w-full sm:h-9 sm:w-auto"
+            onClick={() => void requestShare()}
+            disabled={busy}
+          >
             {busy ? <RefreshCw className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Monitor className="mr-1.5 h-3.5 w-3.5" />}
             {errorKind ? "Retry" : "Share Screen"}
           </Button>

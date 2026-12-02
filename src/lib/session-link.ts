@@ -11,6 +11,7 @@
  * superseded). The recruiter's expiresAt deadline still applies.
  */
 
+import { collectDeviceInfo } from "@/lib/device-info";
 import { NEVER_STARTED_END_REASON } from "@/lib/session-report-policy";
 
 /** Client heartbeat cadence. */
@@ -159,10 +160,15 @@ export async function startSessionWithRetry(
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     let wait = delays[attempt];
     try {
+      const device = collectDeviceInfo();
       const res = await fetchFn("/api/session/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId, retry: !!opts.retry || attempt > 0 }),
+        body: JSON.stringify({
+          sessionId,
+          retry: !!opts.retry || attempt > 0,
+          ...(device ? { device } : {}),
+        }),
       });
       const body = (await res.json().catch(() => ({}))) as { expired?: boolean; status?: string };
       if (body.expired) return { ok: false, expired: true, status: body.status };

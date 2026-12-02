@@ -233,6 +233,7 @@ export const analysisRouter = router({
         ),
         lastHeartbeatAt: (session as { lastHeartbeatAt?: string | null }).lastHeartbeatAt ?? null,
         interviewBeganAt: (session as { interviewBeganAt?: string | null }).interviewBeganAt ?? null,
+        preflightDevice: (session as { preflightDevice?: unknown }).preflightDevice ?? null,
         audioRecordingUrl,
         audioDuration: (session as Record<string, unknown>).audioDuration as number | null,
         screenshots,

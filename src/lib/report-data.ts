@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import type { DeviceInfo } from "@/lib/device-info";
 import { countStrikes, MAX_STRIKES } from "@/lib/head-movement";
 import { getSessionOverallScore, getSessionScoreBreakdown } from "@/lib/session-score";
 import { interviewLanguageLabel } from "@/lib/interview-language";
@@ -66,6 +67,8 @@ export interface ReportData {
   integrityStrikes: number;
   maxStrikes: number;
   disqualified: boolean;
+  /** Candidate device & browser metadata recorded during preflight / start. */
+  device: DeviceInfo | null;
   transcript: { id: string; role: "USER" | "ASSISTANT" | string; content: string; timestamp: string }[];
 }
 
@@ -268,6 +271,7 @@ export function buildReportData(d: any): ReportData {
     integrityStrikes: countStrikes(log),
     maxStrikes: MAX_STRIKES,
     disqualified,
+    device: (d?.preflightDevice ?? d?.session?.preflightDevice ?? null) as DeviceInfo | null,
     transcript: rawMessages.map((m) => ({
       id: String(m.id),
       role: String(m.role),

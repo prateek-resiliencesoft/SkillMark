@@ -1,4 +1,5 @@
 import { checkRateLimit } from "@/lib/api-rate-limit";
+import { sanitizeDeviceInfo } from "@/lib/device-info";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { clientIp } from "@/lib/client-ip";
 import { latestPreflightEvent, recordPreflightEvent } from "@/lib/preflight-server";
@@ -74,25 +75,58 @@ export async function POST(req: Request) {
       }
     }
 
+    const device =
+      body?.device && typeof body.device === "object" && !Array.isArray(body.device)
+        ? sanitizeDeviceInfo(body.device as Record<string, unknown>)
+        : null;
+    const devicePatch = device && Object.keys(device).length > 0 ? { preflightDevice: device } : {};
+
     const now = new Date().toISOString();
     if (decision.action === "resume") {
       const { error: touchError } = await supabaseAdmin
         .from("sessions")
-        .update({ lastHeartbeatAt: now, lastActivityAt: now })
+        .update({ lastHeartbeatAt: now, lastActivityAt: now, ...devicePatch })
         .eq("id", sessionId)
         .eq("status", "IN_PROGRESS");
-      if (touchError) return NextResponse.json({ error: START_FAILED }, { status: 503 });
+      if (touchError) {
+        if (devicePatch.preflightDevice) {
+          const { error: retryErr } = await supabaseAdmin
+            .from("sessions")
+            .update({ lastHeartbeatAt: now, lastActivityAt: now })
+            .eq("id", sessionId)
+            .eq("status", "IN_PROGRESS");
+          if (retryErr) return NextResponse.json({ error: START_FAILED }, { status: 503 });
+        } else {
+          return NextResponse.json({ error: START_FAILED }, { status: 503 });
+        }
+      }
       return NextResponse.json({ ok: true, resumed: true });
     }
 
-    const { data: began, error: updateError } = await supabaseAdmin
+    let { data: began, error: updateError } = await supabaseAdmin
       .from("sessions")
-      .update({ interviewBeganAt: now, lastHeartbeatAt: now, lastActivityAt: now, preflightStep: "interview_started" })
+      .update({
+        interviewBeganAt: now,
+        lastHeartbeatAt: now,
+        lastActivityAt: now,
+        preflightStep: "interview_started",
+        ...devicePatch,
+      })
       .eq("id", sessionId)
       .eq("status", "IN_PROGRESS")
       .is("interviewBeganAt", null)
       .is("supersededAt", null)
       .select("id");
+    if (updateError && devicePatch.preflightDevice) {
+      ({ data: began, error: updateError } = await supabaseAdmin
+        .from("sessions")
+        .update({ interviewBeganAt: now, lastHeartbeatAt: now, lastActivityAt: now, preflightStep: "interview_started" })
+        .eq("id", sessionId)
+        .eq("status", "IN_PROGRESS")
+        .is("interviewBeganAt", null)
+        .is("supersededAt", null)
+        .select("id"));
+    }
     // Never answer ok without interviewBeganAt: an un-begun session is later swept as
     // preflight-idle. No row = lost a race (parallel start / abandon); the retry re-reads.
     if (updateError || !began?.length) return NextResponse.json({ error: START_FAILED }, { status: 503 });

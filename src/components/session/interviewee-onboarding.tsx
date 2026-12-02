@@ -39,6 +39,7 @@ import {
     ScreenShare,
     User,
 } from "lucide-react";
+import { collectDeviceInfo } from "@/lib/device-info";
 import { formatDateTime } from "@/lib/messaging/templates";
 import { mediaErrorCode } from "@/lib/preflight";
 import { PreflightProvider, usePreflightReport } from "@/hooks/use-preflight-tracker";
@@ -1407,8 +1408,42 @@ function OnboardingBody({
     onComplete();
   }, [cameraDone, micDone, screenDone, onComplete, report, oneTimeLink]);
 
+  const [inAppBrowser, setInAppBrowser] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+  useEffect(() => {
+    setInAppBrowser(!!collectDeviceInfo()?.isInAppBrowser);
+  }, []);
+
+  const copyCurrentUrl = useCallback(async () => {
+    if (typeof window === "undefined") return;
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const inAppBanner = inAppBrowser ? (
+    <div className="mx-auto mt-3 w-full max-w-2xl px-4 sm:px-6">
+      <div className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-start gap-2">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            You opened this interview inside an in-app browser, which can block microphone, camera, or screen sharing.
+            Copy the link and open it in Safari or Chrome.
+          </span>
+        </div>
+        <Button type="button" size="sm" variant="outline" className="h-9 shrink-0" onClick={() => void copyCurrentUrl()}>
+          {linkCopied ? "Copied" : "Copy link"}
+        </Button>
+      </div>
+    </div>
+  ) : null;
+
   const header = (
-    <header className="sticky top-0 z-50 flex h-14 items-center border-b bg-card px-4 sm:px-6">
+    <header className="sticky top-0 z-50 flex min-h-14 items-center border-b bg-card px-4 pt-[env(safe-area-inset-top)] sm:px-6">
       <div className="flex items-center gap-1">
         <ProductLogo size={28} className="shrink-0 sm:hidden" />
         <BrandWordmark height={36} className="hidden sm:inline-flex" />
@@ -1420,6 +1455,7 @@ function OnboardingBody({
     return (
       <div className="flex min-h-[100dvh] flex-col bg-muted/30">
         {header}
+        {inAppBanner}
         <StepIndicator current="info" />
         <div className="mx-auto w-full max-w-2xl flex-1 px-4 pb-8 sm:px-6">
           <Card>
