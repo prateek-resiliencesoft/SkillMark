@@ -39,7 +39,7 @@ import {
     ScreenShare,
     User,
 } from "lucide-react";
-import { collectDeviceInfo } from "@/lib/device-info";
+import { collectDeviceInfo, parseDeviceSummary } from "@/lib/device-info";
 import { formatDateTime } from "@/lib/messaging/templates";
 import { mediaErrorCode } from "@/lib/preflight";
 import { PreflightProvider, usePreflightReport } from "@/hooks/use-preflight-tracker";
@@ -1259,8 +1259,71 @@ function ScreenCheck({
     onDone();
   }, [errorKind, captureThumbnail, onDone, report]);
 
+  // On mobile / browsers without getDisplayMedia, record an unsupported skip so
+  // the candidate can proceed while recruiters still see the browser capability.
+  const [unsupportedRecorded, setUnsupportedRecorded] = useState(false);
+  const [unsupportedSaveError, setUnsupportedSaveError] = useState(false);
+
+  const recordUnsupportedSkip = useCallback(async () => {
+    setUnsupportedSaveError(false);
+    const saved = await report("screen_share", "skipped", { reason: "unsupported" });
+    if (saved) {
+      setUnsupportedRecorded(true);
+      onDoneRef.current();
+    } else {
+      setUnsupportedSaveError(true);
+    }
+  }, [report]);
+
+  useEffect(() => {
+    if (isSupported || done || unsupportedRecorded) return;
+    void recordUnsupportedSkip();
+  }, [isSupported, done, unsupportedRecorded, recordUnsupportedSkip]);
+
   if (!isSupported) {
-    return <ScreenSharePrompt />;
+    const detected = parseDeviceSummary(collectDeviceInfo());
+    const detectedLabel = [detected?.browserLabel, detected?.osLabel].filter(Boolean).join(" on ");
+    return (
+      <Card className="overflow-hidden">
+        <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:p-5">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400">
+            <CheckCircle2 className="h-5 w-5" />
+          </div>
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-medium">Screen sharing not required on mobile</p>
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2 className="h-3 w-3" />
+                {done ? "Ready" : "Checking…"}
+              </span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              This mobile browser does not support screen sharing. Your camera, microphone, and tab-switch monitoring
+              will remain active — you can continue the interview on this device.
+            </p>
+            {detectedLabel && (
+              <p className="text-[11px] text-muted-foreground">
+                Detected: <span className="font-medium text-foreground">{detectedLabel}</span>
+              </p>
+            )}
+            {unsupportedSaveError && (
+              <div className="pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-10 w-full sm:h-9 sm:w-auto"
+                  onClick={() => void recordUnsupportedSkip()}
+                >
+                  <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                  Retry check
+                </Button>
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+    );
   }
 
   return (
@@ -1698,7 +1761,9 @@ function OnboardingBody({
           </Button>
         </div>
         <p className="text-center text-xs text-muted-foreground">
-          Clear photo, microphone test, and entire-screen share are all required — none can be skipped.
+          {typeof navigator !== "undefined" && !canUseDisplayMedia(navigator.mediaDevices)
+            ? "Clear photo and microphone test are required before starting."
+            : "Clear photo, microphone test, and entire-screen share are all required — none can be skipped."}
         </p>
       </div>
     </div>

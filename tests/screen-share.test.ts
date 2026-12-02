@@ -67,9 +67,11 @@ describe("interview entry cannot be bypassed", () => {
     assert.equal(canEnterInterview({ hasActiveScreenShare: false }), false);
     assert.equal(canEnterInterview({ hasActiveScreenShare: false, isPreview: false }), false);
   });
-  it("allows entry once a live share is in hand, and in interviewer preview", () => {
+  it("allows entry once a live share is in hand, in interviewer preview, or when getDisplayMedia is unsupported", () => {
     assert.equal(canEnterInterview({ hasActiveScreenShare: true }), true);
     assert.equal(canEnterInterview({ hasActiveScreenShare: false, isPreview: true }), true);
+    assert.equal(canEnterInterview({ hasActiveScreenShare: false, displayMediaSupported: false }), true);
+    assert.equal(canEnterInterview({ hasActiveScreenShare: false, displayMediaSupported: true }), false);
   });
 });
 
@@ -81,7 +83,7 @@ describe("server start requires photo + mic + screen share", () => {
     latestScreenShare: { status: "started" },
   } as const;
 
-  it("rejects skipped, denied, stopped, or missing screen share", () => {
+  it("rejects skipped (without unsupported reason), denied, stopped, or missing screen share", () => {
     for (const status of ["skipped", "denied", "stopped", "failed", "error"]) {
       const r = canBeginInterviewFromPreflight({ ...ready, latestScreenShare: { status } });
       assert.equal(r.ok, false, status);
@@ -89,6 +91,13 @@ describe("server start requires photo + mic + screen share", () => {
     }
     const missing = canBeginInterviewFromPreflight({ ...ready, latestScreenShare: null });
     assert.equal(missing.ok, false);
+  });
+  it("allows start on mobile/unsupported browsers when screen_share was skipped as unsupported", () => {
+    const r = canBeginInterviewFromPreflight({
+      ...ready,
+      latestScreenShare: { status: "skipped", detail: { reason: "unsupported" } },
+    });
+    assert.equal(r.ok, true);
   });
   it("rejects missing or skipped photo / mic", () => {
     assert.equal(
