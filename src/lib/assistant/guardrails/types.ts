@@ -25,6 +25,9 @@ export interface GuardrailDecision {
   blockedMessage?: string;
   usedJudge?: boolean;
   tokensUsed?: number;
+  providerUsed?: string;
+  modelUsed?: string;
+  keyTier?: "free" | "paid";
 }
 
 export interface GuardrailConfig {
@@ -67,6 +70,9 @@ export interface JudgeVerdict {
   category?: GuardrailCategory;
   reason: string;
   tokensUsed: number;
+  providerUsed?: string;
+  modelUsed?: string;
+  keyTier?: "free" | "paid";
 }
 
 export type RuleMatch = {

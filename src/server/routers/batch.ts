@@ -20,7 +20,7 @@ import type { GeneratedInterview } from "@/lib/ai/types";
 const GENERATE_CANDIDATE_BUDGET_MS = 70_000;
 import { resolveJobRole } from "@/lib/job-role";
 import { LANGUAGES } from "@/lib/constants";
-import { cleanInterviewTitle, sanitizeContactName } from "@/lib/documents/candidate-name";
+import { cleanInterviewTitle, sanitizeContactName, spokenInterviewTitle } from "@/lib/documents/candidate-name";
 import { experienceBucket, profileToResumeText, type CandidateProfile } from "@/lib/documents/cv-profile";
 import { sanitizeCvMarkdown } from "@/lib/documents/cv-sanitize";
 import { nanoid } from "@/lib/id";
@@ -345,7 +345,7 @@ export const batchRouter = router({
         settings.premadeQuestions,
       );
       const messages = buildGeneratorPrompt(
-        `${settings.roleDescription}\n\nInterview type: ${interviewType}. This interview is for one specific candidate (${contactName}). Tailor questions to their tech stack, experience and projects listed in the resume, while still assessing the role requirements.`,
+        `${settings.roleDescription}\n\nInterview type: ${interviewType}. This interview is for one specific candidate (${contactName}). Tailor questions to their tech stack, experience and projects listed in the resume, while still assessing the role requirements. Do not include the candidate's name in the title.`,
         settings.durationMinutes,
         LANGUAGES.find((l) => l.value === settings.language)?.label ?? settings.language,
         settings.jobDescription,
@@ -408,10 +408,11 @@ export const batchRouter = router({
         .maybeSingle();
       const inheritAutoFollowup = !!(siblingIv as { autoLeftFollowup?: boolean } | null)?.autoLeftFollowup;
 
+      const cleanedTitle = spokenInterviewTitle(generated.title, contactName);
       const { data: interview, error: ivError } = await ctx.supabase
         .from("interviews")
         .insert({
-          title: `${generated.title} · ${contactName}`.slice(0, 200),
+          title: `${cleanedTitle} · ${contactName}`.slice(0, 200),
           description: generated.description,
           objective: generated.objective,
           jobRole: resolveJobRole({

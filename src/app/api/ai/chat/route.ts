@@ -73,6 +73,8 @@ export async function POST(req: Request) {
       organizationId,
       idOrModel: interview.llmProvider,
       task: taskFromFollowUpDepth(interview.followUpDepth as string | undefined),
+      flow: "round1-chat",
+      subject: { type: "session", id: access.sessionId },
     });
 
     const questionCount = ((interview.questions ?? []) as unknown[]).length;

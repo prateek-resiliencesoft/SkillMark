@@ -1,12 +1,10 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { langfuseTraceUrl } from "@/lib/ai/tracing";
-import type { AiFlow, AiRunView, ReasoningStep } from "@/lib/ai/graph/types";
+import { AI_FLOWS, type AiFlow, type AiRunView, type ReasoningStep } from "@/lib/ai/graph/types";
 import { loadRoundAccess } from "../round-two/access";
 import { getOrgMembership, hasMinRole, hasProjectAccess, protectedProcedure, router } from "../trpc";
 import type { Context } from "../context";
-
-const FLOWS = ["question-generation", "question-refine", "round2-plan", "round2-copilot", "round2-report", "round1-summary"] as const;
 
 /** Org id the subject belongs to, after checking the caller may read it. */
 async function authorizeSubject(ctx: Context & { user: { id: string } }, type: "round_two" | "session", id: string): Promise<string> {
@@ -37,7 +35,7 @@ export const aiRunsRouter = router({
       z.object({
         subjectType: z.enum(["round_two", "session"]),
         subjectId: z.string().min(1).max(64),
-        flows: z.array(z.enum(FLOWS)).max(FLOWS.length).optional(),
+        flows: z.array(z.enum(AI_FLOWS)).max(AI_FLOWS.length).optional(),
         limit: z.number().int().min(1).max(50).default(10),
       }),
     )

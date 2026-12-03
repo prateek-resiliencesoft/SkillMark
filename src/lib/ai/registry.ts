@@ -17,7 +17,8 @@ import { CompatibleOpenAIProvider } from "./providers/compatible";
 import { KimiProvider } from "./providers/kimi";
 import { MinimaxProvider } from "./providers/minimax";
 import { OpenAIProvider } from "./providers/openai";
-import { tracedGenerate, tracedStream } from "./tracing";
+import { stepUsage, tracedGenerate, tracedStream } from "./tracing";
+import { buildUsageStep, recordAiRun, taskToAiFlow } from "./usage-recorder";
 import type { LLMProvider } from "./types";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
@@ -307,6 +308,13 @@ export function modelFitsProvider(provider: LLMProvider, model?: string | null):
  * Wraps the chain: on 429/quota it moves to the next key/provider. The caller's
  * model is used only for the first entry; others use their own default model.
  */
+export type FailoverRunMeta = {
+  organizationId?: string | null;
+  task?: AiTaskKind;
+  flow?: string;
+  subject?: { type: string; id: string };
+};
+
 export class FailoverProvider implements LLMProvider {
   id: string;
   name: string;
@@ -327,7 +335,7 @@ export class FailoverProvider implements LLMProvider {
       at: new Date().toISOString(),
     });
   }
-  constructor(private chain: ChainEntry[]) {
+  constructor(private chain: ChainEntry[], private runMeta?: FailoverRunMeta) {
     this.last = chain[0];
     this.id = chain[0].provider.id;
     this.name = chain[0].provider.name;
@@ -361,10 +369,42 @@ export class FailoverProvider implements LLMProvider {
     if (requested && modelFitsProvider(e.provider, requested)) return requested;
     return e.model; // provider's own default (OPENAI_MODEL / GEMINI_MODEL / …)
   }
+  private recordDirectUsage(
+    e: ChainEntry,
+    model: string,
+    usage: { promptTokens: number; completionTokens: number; totalTokens: number },
+    ms: number,
+  ) {
+    // Runs inside runGraph() already aggregate step tokens into the parent ai_runs row.
+    if (stepUsage.getStore()) return;
+    const orgId = this.runMeta?.organizationId;
+    if (!orgId) return;
+    const flow = taskToAiFlow(this.runMeta?.task, this.runMeta?.flow);
+    void recordAiRun({
+      organizationId: orgId,
+      flow,
+      subject: this.runMeta?.subject,
+      steps: [
+        buildUsageStep({
+          node: flow,
+          label: `${flow} (${e.provider.id})`,
+          provider: e.provider.id,
+          model,
+          keyTier: e.keyTier ?? "paid",
+          promptTokens: usage.promptTokens,
+          completionTokens: usage.completionTokens,
+          totalTokens: usage.totalTokens,
+          ms,
+        }),
+      ],
+    });
+  }
+
   async generateResponse(params: Parameters<LLMProvider["generateResponse"]>[0]) {
     let lastErr: unknown;
     let sawQuota = false;
     let onlyQuotaOrAuth = true;
+    const t0 = Date.now();
     for (let i = 0; i < this.chain.length; i++) {
       params.signal?.throwIfAborted(); // budget spent: don't start another key
       const e = this.chain[i];
@@ -384,6 +424,15 @@ export class FailoverProvider implements LLMProvider {
           () => e.provider.generateResponse({ ...params, model }),
         );
         this.served = { provider: e.provider.id, source: e.source, keyIndex: e.keyIndex, failover: i > 0 };
+        const usedModel = res.model || model;
+        const estIn = Math.ceil(
+          params.messages.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : 1000), 0) / 4,
+        );
+        const estOut = Math.ceil((res.content?.length ?? 0) / 4);
+        const promptTokens = res.usage?.promptTokens ?? estIn;
+        const completionTokens = res.usage?.completionTokens ?? estOut;
+        const totalTokens = res.usage?.totalTokens ?? promptTokens + completionTokens;
+        this.recordDirectUsage(e, usedModel, { promptTokens, completionTokens, totalTokens }, Date.now() - t0);
         log.info(
           `AI call served by ${e.provider.id} (${e.source} key #${e.keyIndex + 1})${i > 0 ? " after failover" : ""}`,
         );
@@ -407,6 +456,7 @@ export class FailoverProvider implements LLMProvider {
     let lastErr: unknown;
     let sawQuota = false;
     let onlyQuotaOrAuth = true;
+    const t0 = Date.now();
     for (let i = 0; i < this.chain.length; i++) {
       params.signal?.throwIfAborted();
       const e = this.chain[i];
@@ -422,6 +472,7 @@ export class FailoverProvider implements LLMProvider {
             keyTier: e.keyTier ?? "paid",
             model,
             attempt: i + 1,
+            onUsage: (u) => this.recordDirectUsage(e, model, u, Date.now() - t0),
           },
           params,
           () => e.provider.streamResponse({ ...params, model }),
@@ -584,6 +635,8 @@ export async function resolveProvider(opts?: {
   /** @deprecated Soft hint only — Settings → AI task routing owns order. Kept for API compat. */
   idOrModel?: string | null;
   task?: AiTaskKind;
+  flow?: string;
+  subject?: { type: string; id: string };
 }): Promise<LLMProvider> {
   const chain = await resolveProviderChain(opts?.organizationId, opts?.task ?? "standard");
   if (!chain.length) {
@@ -599,12 +652,18 @@ export async function resolveProvider(opts?: {
       .map((e) => `${e.provider.id}/${e.source}#${e.keyIndex + 1}:${e.model}`)
       .join(" → ")}`,
   );
-  return new FailoverProvider(chain);
+  return new FailoverProvider(chain, {
+    organizationId: opts?.organizationId,
+    task: opts?.task ?? "standard",
+    flow: opts?.flow,
+    subject: opts?.subject,
+  });
 }
 
 export async function resolveTaskModels(
   organizationId?: string | null,
   task: AiTaskKind = "generate",
+  opts?: { flow?: string; subject?: { type: string; id: string } },
 ): Promise<{
   provider: LLMProvider;
   generatorModel: string;
@@ -612,7 +671,7 @@ export async function resolveTaskModels(
 }> {
   const mapped: AiTaskKind =
     task === "report" ? "report" : task === "resume" ? "resume" : task === "generate" ? "generate" : task;
-  const provider = (await resolveProvider({ organizationId, task: mapped })) as FailoverProvider;
+  const provider = (await resolveProvider({ organizationId, task: mapped, flow: opts?.flow, subject: opts?.subject })) as FailoverProvider;
   const head = (provider as unknown as { chain: ChainEntry[] }).chain[0].provider;
   return { provider, generatorModel: modelFor(head), reportModel: modelFor(head, "report") };
 }

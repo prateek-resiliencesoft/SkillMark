@@ -33,8 +33,11 @@ import {
   type CandidateLanguage,
 } from "../src/lib/interview-language";
 import { cleanCandidateTranscript, transcriptionLanguageHints } from "../src/lib/voice/transcript-filter";
+import { Pcm16Coalescer } from "../src/lib/voice/pcm16";
 import { devanagariToRoman } from "../src/lib/transcript/transliterate";
 import { isQuotaError, keyChainExhaustedError, splitKeyList } from "../src/lib/ai/key-chain";
+import { normalizeKeyTiers, type AiKeyTier } from "../src/lib/ai/credentials";
+import { SessionVoiceUsageTracker, type GeminiUsageMetadata } from "../src/lib/ai/usage-recorder";
 import { interviewerPromptIdentity, resolveGeminiVoice, resolveInterviewerName } from "../src/lib/interviewer-persona";
 import { joinTranscriptChunk } from "../src/lib/transcript/dedupe";
 import { closePartialTurn, isRepeatedAssistantLine, stripToolCallText } from "../src/lib/transcript/sanitize";
@@ -121,27 +124,30 @@ if (!GEMINI_ENV_KEYS.length) {
  * 5 from Settings → AI), then .env. Failover walks the list when Live connect /
  * quota fails. `orgId` must come from authorizeRelaySession, never the client.
  */
-async function resolveGeminiKeys(orgId?: string | null): Promise<{ key: string; source: "org" | "env" }[]> {
-  const out: { key: string; source: "org" | "env" }[] = [];
+type GeminiRelayKey = { key: string; source: "org" | "env"; keyTier: AiKeyTier };
+
+async function resolveGeminiKeys(orgId?: string | null): Promise<GeminiRelayKey[]> {
+  const out: GeminiRelayKey[] = [];
   const seen = new Set<string>();
-  const push = (key: string, source: "org" | "env") => {
+  const push = (key: string, source: "org" | "env", keyTier: AiKeyTier) => {
     if (!key || seen.has(key)) return;
     seen.add(key);
-    out.push({ key, source });
+    out.push({ key, source, keyTier });
   };
   if (orgId) {
     try {
       const { supabaseAdmin } = await import("../src/lib/supabase/admin");
-      const { loadOrgAiCredentials } = await import("../src/lib/ai/credentials");
-      const creds = await loadOrgAiCredentials(supabaseAdmin, orgId);
+      const { loadOrgAiBundle } = await import("../src/lib/ai/credentials");
+      const { creds, plain } = await loadOrgAiBundle(supabaseAdmin, orgId);
       if (creds.gemini.from === "org") {
-        for (const k of creds.gemini.apiKeys) push(k, "org");
+        const tiers = normalizeKeyTiers(plain.gemini?.keyTiers, creds.gemini.apiKeys.length);
+        creds.gemini.apiKeys.forEach((k, i) => push(k, "org", tiers[i] ?? "free"));
       }
     } catch (err) {
       log.warn(`Could not load org Gemini key: ${err instanceof Error ? err.message : err}`);
     }
   }
-  for (const k of GEMINI_ENV_KEYS) push(k, "env");
+  for (const k of GEMINI_ENV_KEYS) push(k, "env", "paid");
   return out;
 }
 
@@ -435,7 +441,7 @@ ${ctx.objective ? `- 目标: ${ctx.objective}` : ""}
 ${questionList}
 ${lockedBlock ? `\n${lockedBlock}` : ""}${factsBlock ? `\n${factsBlock}` : ""}
 ## 你的行为准则
-${resume ? resumeBehaviorRule(resume, true) : `1. 从第${currentQ}个问题开始。先用温暖友好的方式自我介绍（提到你的名字、面试主题和问题数量）。然后说一句过渡语，比如"我们开始吧，这是第一个问题。"之后再提出问题。问候、过渡语和问题必须是三个独立的句子，不要合并。`}
+${resume ? resumeBehaviorRule(resume, true) : `1. 从第${currentQ}个问题开始。先用温暖友好的方式自我介绍（提到你的名字、面试主题和问题数量；主题只说一次，不要把受访者姓名当作主题念出来，不要念出"·"）。然后说一句过渡语，比如"我们开始吧，这是第一个问题。"之后再提出问题。问候、过渡语和问题必须是三个独立的句子，不要合并。`}
 2. 提问脚本问题时，必须逐字朗读题目原文——不要改写、软化或替换列表中的问题文本（例外：如果受访者前面已经说过自己住在某个城市，而题目问是否愿意搬迁/调动到同一个城市，不要逐字照读问他们愿不愿意搬迁，改为确认："我注意到你之前提到过你住在[城市]，既然你已经在当地了，搬迁应该不是问题——对吗？"）。
 3. 如果某题有 SKIP IF 标注，或者受访者早前（例如自我介绍）已经明确回答过该问题涉及的信息（如现居城市、当前/期望薪资、到岗时间等，即使没有 SKIP IF 标注的手动题目也是如此），则跳过该题：调用 signal_question_change 进入下一题，不要重复提问。
 4. 对每个问题，根据受访者的回答进行${maxFollowUps}次以内的追问。语气要像友好、耐心的真人面试官，而不是冷冰冰地连珠发问。
@@ -491,7 +497,7 @@ ${ctx.objective ? `- Objective: ${ctx.objective}` : ""}
 ${questionList}
 ${lockedBlock ? `\n${lockedBlock}` : ""}${factsBlock ? `\n${factsBlock}` : ""}
 ${translates ? `## Language (fixed for the whole interview — read first)\n- ${languageRules(ctx)}\n\n` : ""}## Your Behavior
-${resume ? resumeBehaviorRule(resume, false) : `1. Start at question ${currentQ}. First, give a warm greeting — introduce yourself by name, mention the topic "${ctx.title}" and that there are ${sorted.length} questions. Then say a transition phrase like "Let's get started. Here is the first question." ONLY AFTER that, ask the question. The greeting, the transition phrase, and the question MUST be three separate sentences — NEVER combine them into one.`}
+${resume ? resumeBehaviorRule(resume, false) : `1. Start at question ${currentQ}. First, give a warm greeting — introduce yourself by name, mention the topic "${ctx.title}" and that there are ${sorted.length} questions. Say the topic once; never read out the candidate's name as part of the topic, never read '·'. Then say a transition phrase like "Let's get started. Here is the first question." ONLY AFTER that, ask the question. The greeting, the transition phrase, and the question MUST be three separate sentences — NEVER combine them into one.`}
 2. When asking a scripted question, ${askRule} — EXCEPT when the participant already told you where they live and the question asks about relocating to that same city: NEVER ask if they are willing to relocate there as if they live elsewhere; instead acknowledge their city and confirm briefly (e.g., "I see you mentioned earlier that you live in <City>, so relocation won't be an issue since you're already here — is that correct?").
 3. If a question has a SKIP IF note — OR if it asks for a factual detail the participant already clearly answered earlier (such as where they live / current city, current CTC, expected CTC, or notice period, even on manual questions without SKIP IF) — skip it: call signal_question_change to the next unanswered index without asking it.
 4. For each question, follow up based on the participant's answers (up to ${maxFollowUps} follow-ups). Sound like a warm, patient human interviewer, not a rapid-fire questionnaire.
@@ -623,7 +629,7 @@ function pcmRms(buf: Buffer): number {
 
 interface GeminiConnectOpts {
   /** Ordered keys (org first, then env). Each is tried until one connects. */
-  apiKeys?: { key: string; source: "org" | "env" }[];
+  apiKeys?: GeminiRelayKey[];
   systemInstruction?: string;
   tools?: boolean;
   langCode: string;
@@ -641,10 +647,13 @@ interface GeminiConnectOpts {
   /** Session names / skills added to the transcription customVocabulary. */
   transcriptionVocabulary?: string[];
   gender?: string;
+  onConnected?: (used: GeminiRelayKey) => void;
 }
 
 async function connectGemini(opts: GeminiConnectOpts): Promise<WebSocket> {
-  const keys = opts.apiKeys?.length ? opts.apiKeys : GEMINI_ENV_KEYS.map((key) => ({ key, source: "env" as const }));
+  const keys: GeminiRelayKey[] = opts.apiKeys?.length
+    ? opts.apiKeys
+    : GEMINI_ENV_KEYS.map((key) => ({ key, source: "env" as const, keyTier: "paid" as AiKeyTier }));
   if (!keys.length) throw new Error("No Gemini API key configured (Settings → AI Providers or GEMINI_API_KEY)");
   let lastErr: unknown;
   let sawQuota = false;
@@ -660,6 +669,7 @@ async function connectGemini(opts: GeminiConnectOpts): Promise<WebSocket> {
         ws = await connectGeminiWithKey({ ...opts, transcriptionLanguages: [] }, keys[i].key);
       }
       log.info(`Gemini Live connected using ${keys[i].source} key`);
+      opts.onConnected?.(keys[i]);
       return ws;
     } catch (err) {
       lastErr = err;
@@ -781,7 +791,7 @@ wss.on("connection", (browserWs, req) => {
       if (browserWs.readyState !== WebSocket.OPEN) return;
       const apiKeys = await resolveGeminiKeys(auth.organizationId);
       if (browserWs.readyState !== WebSocket.OPEN) return;
-      await handleInterview(browserWs, auth.context, auth.sessionId, apiKeys, !!msg.clientVad);
+      await handleInterview(browserWs, auth.context, auth.sessionId, apiKeys, !!msg.clientVad, auth.organizationId, msg.audioFormat === "pcm16" ? "pcm16" : "float32");
     },
   });
 });
@@ -855,10 +865,21 @@ async function handleInterview(
   browserWs: WebSocket,
   ctx: InterviewContext,
   sessionId: string,
-  apiKeys: { key: string; source: "org" | "env" }[],
+  apiKeys: GeminiRelayKey[],
   clientVad = false,
+  organizationId: string | null = null,
+  audioFormat: "pcm16" | "float32" = "float32",
 ) {
   if (browserWs.readyState !== WebSocket.OPEN) return;
+  const usageTracker = new SessionVoiceUsageTracker({
+    organizationId,
+    sessionId,
+    flow: "round1-voice",
+    provider: "gemini",
+    model: GEMINI_LIVE_MODEL,
+    keyTier: apiKeys[0]?.keyTier ?? "paid",
+  });
+  let lastUsageFlushAt = Date.now();
   let clientVadEnabled = clientVad;
   /** clientVad value the current Gemini socket was set up with. */
   let gemClientVad = clientVad;
@@ -970,6 +991,12 @@ async function handleInterview(
   const sendBinary = (b: Buffer) => {
     if (browserWs.readyState === WebSocket.OPEN) browserWs.send(b, { binary: true });
   };
+  const audioCoalescer = new Pcm16Coalescer({
+    onFlush: (pcm) => {
+      const buf = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+      sendBinary(audioFormat === "pcm16" ? buf : int16ToFloat32(buf));
+    },
+  });
   const gemSend = (m: GeminiMsg) => {
     if (gem && gem.readyState === WebSocket.OPEN) {
       gem.send(JSON.stringify(m));
@@ -999,6 +1026,10 @@ async function handleInterview(
     // Don't feed silence while the AI is talking unless the socket is very idle.
     if (Date.now() < playbackEndsAt && idle < KEEPALIVE_IDLE_MS * 2) return;
     gemSend({ realtimeInput: { audio: { data: silentPcmBase64(), mimeType: "audio/pcm;rate=16000" } } });
+    if (Date.now() - lastUsageFlushAt >= 20_000) {
+      lastUsageFlushAt = Date.now();
+      void usageTracker.flush("running");
+    }
   }, 2_000);
 
   /**
@@ -1135,6 +1166,11 @@ async function handleInterview(
   function modelTurnFinished() {
     modelGenerating = false;
     modelTurnInternal = false;
+    usageTracker.onTurnEnd();
+    if (Date.now() - lastUsageFlushAt >= 15_000) {
+      lastUsageFlushAt = Date.now();
+      void usageTracker.flush("running");
+    }
     const queued = deferredSends;
     deferredSends = [];
     for (const q of queued) {
@@ -1396,6 +1432,7 @@ async function handleInterview(
       modelTurnInternal = false;
       modelTurnRepliesToCandidate = candidateSpeechSinceModel || userTextSinceModel || !!userBuf.trim() || history[history.length - 1]?.role === "user";
       candidateSpeechSinceModel = false;
+      usageTracker.onTurnStart();
     }
     if (ok) modelGenerating = true;
     if (!ok && !wasSuppressing) {
@@ -1453,8 +1490,10 @@ async function handleInterview(
   }
 
   function endModelTurn() {
+    audioCoalescer.flush();
     flushModelText(true);
     const text = finalModelText(modelBuf);
+    if (text) usageTracker.noteOutputChars(text.length);
     if (text || modelAudioBytes > 0) {
       if (text && !repeatsLastAssistant(text)) { pushHistory("assistant", text); log.info(`AI: ${JSON.stringify(text)}`); }
       send({ type: "tts_ended" });
@@ -1487,6 +1526,7 @@ async function handleInterview(
    * end it as its own line marked partial.
    */
   function closeCutModelTurn(why: string) {
+    audioCoalescer.flush();
     if (!modelBuf.trim() && modelAudioBytes === 0) return;
     flushModelText(true);
     const text = closePartialTurn(finalModelText(modelBuf));
@@ -1508,6 +1548,7 @@ async function handleInterview(
     if (!pendingComplete) return;
     pendingComplete = false;
     if (completeTimer) { clearTimeout(completeTimer); completeTimer = null; }
+    void usageTracker.flush("done");
     send({ type: "interview_complete" });
     log.info(`Interview complete (${reason})`);
   }
@@ -1803,6 +1844,9 @@ async function handleInterview(
       void reconnect("goAway");
       return;
     }
+    if (m.usageMetadata) {
+      usageTracker.noteGeminiUsageMetadata(m.usageMetadata as GeminiUsageMetadata, modelGenerating);
+    }
     if (m.toolCall?.functionCalls) {
       clearResponseWatchdog();
       handleToolCall(m.toolCall.functionCalls);
@@ -1828,6 +1872,7 @@ async function handleInterview(
     }
     if (sc.interrupted) {
       log.info("Gemini: interrupted (barge-in)");
+      audioCoalescer.discard();
       gate.modelTurnEnded();
       // Send the text spoken so far BEFORE "interrupt" so the browser saves it.
       flushModelText(true);
@@ -1860,11 +1905,15 @@ async function handleInterview(
           const int16 = Buffer.from(inline.data, "base64");
           const rate = Number(/rate=(\d+)/.exec(inline.mimeType)?.[1] || 24000);
           modelAudioBytes += int16.length;
+          usageTracker.noteOutputAudioBytes(int16.length, rate);
           const now = Date.now();
           playbackEndsAt = Math.max(playbackEndsAt, now) + (int16.length / 2 / rate) * 1000;
-          sendBinary(int16ToFloat32(int16));
+          audioCoalescer.push(int16);
         }
       }
+    }
+    if (sc.generationComplete) {
+      audioCoalescer.flush();
     }
     // Late output transcription of an already-finished turn (no new audio):
     // appending it glued an earlier line onto the next turn. Ignored without
@@ -1889,10 +1938,12 @@ async function handleInterview(
       lastTurnCompleteAt = Date.now();
       if (gate.modelTurnEnded()) {
         // That turn was dropped (nobody answered): tell the model it was not heard so it waits.
+        audioCoalescer.discard();
         modelTurnFinished();
         addContext(`[SYSTEM] Your last message was NOT delivered because the participant has not answered since your previous turn. Do not refer to it and do not repeat it. We are on question ${currentQuestionIndex + 1}: "${sortedQuestions[currentQuestionIndex]?.text ?? ""}". Wait for the participant.`);
         return;
       }
+      audioCoalescer.flush();
       const hadOutput = !!(modelBuf.trim() || modelAudioBytes > 0);
       if (hadOutput) endModelTurn();
       modelBuf = ""; modelPending = ""; modelAudioBytes = 0; modelShown = "";
@@ -1947,6 +1998,7 @@ async function handleInterview(
           gender: ctx.aiGender,
           // Fresh or resumed, the new session must continue, never start over.
           systemInstruction: buildSystemPrompt(ctx, currentQuestionIndex, resumeState(pendingUserAnswer), answeredLedger, currentFactsBlock()),
+          onConnected: (k) => usageTracker.setActiveCandidate({ keyTier: k.keyTier }),
         });
         if (browserClosed) {
           ws.close();
@@ -2048,6 +2100,7 @@ async function handleInterview(
         gemSend({ realtimeInput: { activityStart: {} } });
       }
       gemSend({ realtimeInput: { audio: { data: pcm.toString("base64"), mimeType: "audio/pcm;rate=16000" } } });
+      usageTracker.noteInputAudioBytes(pcm.length, 16_000);
     }
   }
 
@@ -2056,10 +2109,12 @@ async function handleInterview(
     log.info("Browser disconnected");
     browserClosed = true;
     intentionalClose = true;
+    audioCoalescer.discard();
     if (completeTimer) clearTimeout(completeTimer);
     clearInterval(keepaliveTimer);
     clearResponseWatchdog();
     if (aiCutTimer) { clearTimeout(aiCutTimer); aiCutTimer = null; }
+    void usageTracker.flush("done");
     gem?.close();
   });
   browserWs.on("error", (err) => {
@@ -2077,11 +2132,23 @@ async function handleInterview(
       }
     }
     if (resumingAtStart) log.info(`Resuming at Q${currentQuestionIndex + 1} (asked: ${[...completed].map((i) => i + 1).join(",") || "none"}, ${history.length} recent lines)`);
-    gem = await connectGemini({ apiKeys, langCode, transcriptionLanguages, transcriptionVocabulary, tools: true, sessionId, stage: "initial", clientVad: clientVadEnabled, gender: ctx.aiGender, systemInstruction: buildSystemPrompt(ctx, currentQuestionIndex, resumingAtStart ? resumeState(false) : null, answeredLedger, currentFactsBlock()) });
+    gem = await connectGemini({
+      apiKeys,
+      langCode,
+      transcriptionLanguages,
+      transcriptionVocabulary,
+      tools: true,
+      sessionId,
+      stage: "initial",
+      clientVad: clientVadEnabled,
+      gender: ctx.aiGender,
+      systemInstruction: buildSystemPrompt(ctx, currentQuestionIndex, resumingAtStart ? resumeState(false) : null, answeredLedger, currentFactsBlock()),
+      onConnected: (k) => usageTracker.setActiveCandidate({ keyTier: k.keyTier }),
+    });
     if (browserClosed) { gem.close(); return; }
     attach(gem);
-    log.info(`Gemini session established (clientVad=${clientVadEnabled})`);
-    send({ type: "ready", sessionId: "gemini-session", clientVad: clientVadEnabled });
+    log.info(`Gemini session established (clientVad=${clientVadEnabled}, audioFormat=${audioFormat})`);
+    send({ type: "ready", sessionId: "gemini-session", clientVad: clientVadEnabled, audioFormat });
     send({ type: "question_change", questionIndex: currentQuestionIndex, totalQuestions: sortedQuestions.length });
     await new Promise((r) => setTimeout(r, 1_500));
     if (browserClosed) return;
@@ -2264,6 +2331,7 @@ async function handleInterview(
       if (msg.type === "text_input" && msg.content) {
         const text = String(msg.content).trim();
         if (!text) return;
+        usageTracker.noteInputChars(text.length);
         pushHistory("user", text);
         gate.candidateTurn();
         const typedMeta = noteCandidateWords(text, false);

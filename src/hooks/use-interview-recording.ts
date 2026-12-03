@@ -12,6 +12,11 @@ import {
 import fixWebmDuration from "fix-webm-duration";
 import { reportSessionError } from "@/lib/session-error-report-client";
 import { createMicTrackRecorder, type MicTrackRecorder } from "@/lib/mic-track-recorder";
+import {
+  RECORDING_TTS_SAMPLE_RATE,
+  applyTtsFadeIn,
+  nextTtsStart,
+} from "@/lib/recording-tts-schedule";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const log = createLogger("recording");
@@ -238,23 +243,29 @@ export function useInterviewRecording({
 
   /**
    * Feed a TTS PCM chunk (float32 @ 24 kHz) into the recording mixer.
-   * Chunks are scheduled sequentially to avoid overlapping audio.
+   * Chunks are scheduled contiguously with a short pre-roll and fade-in after gaps.
    */
   const addTtsChunk = useCallback((pcmData: ArrayBuffer) => {
     const ctx = mixCtxRef.current;
     const dest = mixDestRef.current;
     if (!ctx || !dest || pcmData.byteLength === 0) return;
 
-    const float32 = new Float32Array(pcmData);
-    const sampleRate = 24000;
-    const audioBuffer = ctx.createBuffer(1, float32.length, sampleRate);
-    audioBuffer.copyToChannel(float32, 0);
+    const rawFloat32 = new Float32Array(pcmData);
+    if (rawFloat32.length === 0) return;
+
+    const { startAt, afterGap } = nextTtsStart({
+      now: ctx.currentTime,
+      lastEnd: ttsPlayTimeRef.current,
+    });
+    const samples = afterGap ? applyTtsFadeIn(rawFloat32) : rawFloat32;
+
+    const audioBuffer = ctx.createBuffer(1, samples.length, RECORDING_TTS_SAMPLE_RATE);
+    audioBuffer.copyToChannel(samples, 0);
 
     const source = ctx.createBufferSource();
     source.buffer = audioBuffer;
     source.connect(dest);
 
-    const startAt = Math.max(ctx.currentTime, ttsPlayTimeRef.current);
     source.start(startAt);
     ttsPlayTimeRef.current = startAt + audioBuffer.duration;
 
@@ -452,8 +463,13 @@ export function useInterviewRecording({
       stoppedRef.current = false;
       ttsPlayTimeRef.current = 0;
 
-      // Create mixing AudioContext and destination
-      const ctx = new AudioContext();
+      // Create mixing AudioContext at 24 kHz where supported (matches TTS rate, avoids resample drift)
+      let ctx: AudioContext;
+      try {
+        ctx = new AudioContext({ sampleRate: RECORDING_TTS_SAMPLE_RATE });
+      } catch {
+        ctx = new AudioContext();
+      }
       mixCtxRef.current = ctx;
       // Created outside a click handler, so it can start suspended (= silent recording).
       if (ctx.state === "suspended") void ctx.resume().catch(() => {});

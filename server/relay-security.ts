@@ -20,6 +20,7 @@ import { normalizeCandidateLanguage } from "../src/lib/interview-language";
 import type { CandidateFocus } from "../src/lib/ai/prompts/candidate-focus";
 import type { RecentLine, ResumeHints } from "../src/lib/voice/resume-prompt";
 import { buildVocabulary } from "../src/lib/transcript/stt-vocab";
+import { spokenInterviewTitle } from "../src/lib/documents/candidate-name";
 
 type Logger = {
   info: (...args: unknown[]) => void;
@@ -308,6 +309,7 @@ export function parseClientMessage(data: RawData | string, maxBytes = RELAY_MAX_
     case "init":
     case "mic_test":
       if (m.sessionId !== undefined && m.sessionId !== null && !isStr(m.sessionId, 64)) return null;
+      if (m.audioFormat !== undefined && !isStr(m.audioFormat, 16)) return null;
       break;
   }
   return m as ClientMessage;
@@ -608,8 +610,10 @@ export async function buildRelayInterviewContext(
   if (auth.organizationId && store.getOrganizationName) {
     organizationName = await store.getOrganizationName(auth.organizationId).catch(() => null);
   }
+  const candidateName =
+    (typeof candidate?.name === "string" && candidate.name.trim()) || auth.session.participantName || null;
   const vocabulary = buildVocabulary({
-    candidateName: (typeof candidate?.name === "string" && candidate.name.trim()) || auth.session.participantName || null,
+    candidateName,
     companyName: organizationName,
     interviewTitle: typeof iv.title === "string" ? iv.title : null,
     terms: strArray(candidate?.skills).slice(0, 15),
@@ -623,7 +627,7 @@ export async function buildRelayInterviewContext(
       : null;
 
   return {
-    title: String(iv.title ?? ""),
+    title: spokenInterviewTitle(typeof iv.title === "string" ? iv.title : "", candidateName),
     objective: typeof iv.objective === "string" ? iv.objective : null,
     aiName: String(iv.aiName ?? "ResilienceSoft Interview"),
     aiGender: typeof iv.aiGender === "string" ? iv.aiGender : undefined,

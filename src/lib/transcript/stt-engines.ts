@@ -16,7 +16,7 @@
  *
  * Pure apart from `fetch` (injectable for tests).
  */
-import type { AiProviderId, AiRoutingStored, ResolvedAiCredentials } from "@/lib/ai/credentials";
+import { normalizeKeyTiers, type AiKeyTier, type AiProvidersStored, type AiProviderId, type AiRoutingStored, type ResolvedAiCredentials } from "@/lib/ai/credentials";
 import { GEMINI_FALLBACK_MODELS, normalizeGeminiModel } from "@/lib/ai/gemini-models";
 import { involvesHindi, resolveInterviewLanguage, sessionInterviewLanguage } from "@/lib/interview-language";
 
@@ -29,6 +29,7 @@ export type SttCandidate = {
   baseUrl?: string;
   /** For logs only, never the key itself. */
   label: string;
+  keyTier?: AiKeyTier;
 };
 
 export type SttLanguages = {
@@ -66,7 +67,11 @@ export class SttHttpError extends Error {
 export interface SttEngine {
   id: SttEngineId;
   label: string;
-  transcribeClip(candidate: SttCandidate, req: SttClipRequest, deps?: SttDeps): Promise<{ text: string; model: string }>;
+  transcribeClip(
+    candidate: SttCandidate,
+    req: SttClipRequest,
+    deps?: SttDeps,
+  ): Promise<{ text: string; model: string; usage?: { promptTokens: number; completionTokens: number } }>;
 }
 
 const REQUEST_TIMEOUT_MS = 90_000;
@@ -105,6 +110,7 @@ export type SttSelectionInput = {
   merged: ResolvedAiCredentials;
   /** The org's saved routing (stored entries only, no defaults). */
   routing: AiRoutingStored;
+  orgPlain?: AiProvidersStored;
   /** Max keys tried in one run. */
   maxCandidates?: number;
 };
@@ -115,7 +121,7 @@ export type SttSelectionInput = {
  * that can transcribe and have a key are used.
  */
 export function selectSttCandidates(input: SttSelectionInput): SttCandidate[] {
-  const { merged, routing } = input;
+  const { merged, routing, orgPlain } = input;
   const preferred: string[] = [...(routing.round2_transcript ?? []), ...(routing.report ?? []), ...DEFAULT_STT_ORDER];
   const order: SttEngineId[] = [];
   for (const id of preferred) {
@@ -128,6 +134,10 @@ export function selectSttCandidates(input: SttSelectionInput): SttCandidate[] {
     if (!creds || !creds.apiKeys.length) continue;
     // A tenant-supplied custom base URL is never contacted from the server.
     if (engine === "custom" && (!creds.baseUrl || creds.untrustedBaseUrl)) continue;
+    const tiers =
+      creds.from === "org" && orgPlain
+        ? normalizeKeyTiers(orgPlain[engine as AiProviderId]?.keyTiers, creds.apiKeys.length)
+        : creds.apiKeys.map(() => "paid" as AiKeyTier);
     creds.apiKeys.forEach((apiKey, i) => {
       if (!apiKey) return;
       out.push({
@@ -135,6 +145,7 @@ export function selectSttCandidates(input: SttSelectionInput): SttCandidate[] {
         apiKey,
         baseUrl: creds.baseUrl?.replace(/\/+$/, ""),
         label: `${engine}/${creds.from}#${i + 1}`,
+        keyTier: tiers[i] ?? "free",
       });
     });
   }
@@ -262,7 +273,11 @@ const geminiEngine: SttEngine = {
       await failIfBad(res, "Gemini transcribe");
       const text = geminiInteractionText(await res.json());
       // If 3.5-transcribe returned empty on a speech-detected clip, try general Gemini models before giving up.
-      if (text.trim()) return { text, model: GEMINI_TRANSCRIBE_MODEL };
+      if (text.trim()) {
+        const promptTokens = Math.max(15, Math.round((Math.max(0, req.audio.byteLength - 44) / 32_000) * 25));
+        const completionTokens = Math.max(1, Math.ceil(text.length / 4));
+        return { text, model: GEMINI_TRANSCRIBE_MODEL, usage: { promptTokens, completionTokens } };
+      }
     } catch (err) {
       const status = err instanceof SttHttpError ? err.status : 0;
       // A bad key won't work on the general models either. A 429 here is
@@ -286,9 +301,18 @@ const geminiEngine: SttEngine = {
           }),
         });
         await failIfBad(res, "Gemini");
-        const json = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+        const json = (await res.json()) as {
+          candidates?: { content?: { parts?: { text?: string }[] } }[];
+          usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
+        };
         const text = (json.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("").replace(/\s+/g, " ").trim();
-        return { text, model };
+        const promptTokens =
+          json.usageMetadata?.promptTokenCount ??
+          Math.max(25, Math.round((Math.max(0, req.audio.byteLength - 44) / 32_000) * 25));
+        const completionTokens =
+          (json.usageMetadata?.candidatesTokenCount ?? 0) + (json.usageMetadata?.thoughtsTokenCount ?? 0) ||
+          Math.ceil(text.length / 4);
+        return { text, model, usage: { promptTokens, completionTokens } };
       } catch (err) {
         lastErr = err;
         const status = err instanceof SttHttpError ? err.status : 0;
@@ -377,7 +401,10 @@ function makeCompatEngine(id: "openai" | "groq" | "custom", label: string): SttE
           });
           await failIfBad(res, `${label} transcribe`);
           const json = (await res.json()) as { text?: string };
-          return { text: String(json.text ?? "").replace(/\s+/g, " ").trim(), model };
+          const text = String(json.text ?? "").replace(/\s+/g, " ").trim();
+          const promptTokens = Math.max(15, Math.round((Math.max(0, req.audio.byteLength - 44) / 32_000) * 25));
+          const completionTokens = Math.ceil(text.length / 4);
+          return { text, model, usage: { promptTokens, completionTokens } };
         } catch (err) {
           lastErr = err;
           const status = err instanceof SttHttpError ? err.status : 0;
@@ -412,10 +439,21 @@ export function isHallucination(text: string): boolean {
 
 export type ClipResult = { text: string; model: string; label: string } | null;
 
+export type SttTokenBucket = {
+  provider: SttEngineId;
+  model: string;
+  keyTier: AiKeyTier;
+  promptTokens: number;
+  completionTokens: number;
+  calls: number;
+};
+
 export type ClipRunSummary = {
   results: ClipResult[];
   /** Engine/model → clips it transcribed. */
   usage: Record<string, number>;
+  /** Estimated/actual token usage per engine/model/tier. */
+  usageTokens?: SttTokenBucket[];
   /** Short reasons candidates failed (no keys). */
   failures: string[];
 };
@@ -436,6 +474,18 @@ export async function transcribeClips(
   const strikes = new Map<number, number>();
   const failures: string[] = [];
   const usage: Record<string, number> = {};
+  const tokenMap = new Map<string, SttTokenBucket>();
+  const noteClipTokens = (cand: SttCandidate, model: string, u: { promptTokens: number; completionTokens: number } | undefined, text: string, audioBytes: number) => {
+    const tier: AiKeyTier = cand.keyTier ?? "paid";
+    const key = `${cand.engine}::${model}::${tier}`;
+    const promptTokens = u?.promptTokens ?? Math.max(15, Math.round((Math.max(0, audioBytes - 44) / 32_000) * 25));
+    const completionTokens = u?.completionTokens ?? Math.ceil(text.length / 4);
+    const cur = tokenMap.get(key) ?? { provider: cand.engine, model, keyTier: tier, promptTokens: 0, completionTokens: 0, calls: 0 };
+    cur.promptTokens += promptTokens;
+    cur.completionTokens += completionTokens;
+    cur.calls += 1;
+    tokenMap.set(key, cur);
+  };
   const results: ClipResult[] = new Array(clips.length).fill(null);
   let next = 0;
 
@@ -446,8 +496,9 @@ export async function transcribeClips(
         if (dead.has(c)) continue;
         const cand = candidates[c];
         try {
-          const { text, model } = await engines[cand.engine].transcribeClip(cand, req, deps);
+          const { text, model, usage: clipUsage } = await engines[cand.engine].transcribeClip(cand, req, deps);
           strikes.set(c, 0);
+          noteClipTokens(cand, model, clipUsage, text, clips[i].audio.byteLength);
           if (cand.engine !== "gemini" && isHallucination(text)) {
             results[i] = { text: "", model, label: cand.label };
             usage[`${cand.engine}:${model}`] = (usage[`${cand.engine}:${model}`] ?? 0) + 1;
@@ -480,5 +531,5 @@ export async function transcribeClips(
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(deps?.concurrency ?? 3, clips.length || 1)) }, worker));
-  return { results, usage, failures };
+  return { results, usage, usageTokens: [...tokenMap.values()], failures };
 }

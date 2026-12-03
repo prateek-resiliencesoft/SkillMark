@@ -80,6 +80,15 @@ export function isRateLimitError(err: unknown): boolean {
   return /\b429\b|quota|RESOURCE_EXHAUSTED|rate.?limit/i.test(msg);
 }
 
+function extractErrorCode(err: unknown, rate: boolean): string | undefined {
+  const msg = typeof err === "string" ? err : String((err as Error)?.message ?? "");
+  if (rate && /RESOURCE_EXHAUSTED/i.test(msg)) return "RESOURCE_EXHAUSTED";
+  if (rate && /AI quota exhausted/i.test(msg)) return "AI_QUOTA_EXHAUSTED";
+  const rawCode = (err as { code?: unknown })?.code;
+  if (typeof rawCode === "string" && rawCode.trim()) return rawCode;
+  return rate ? "RATE_LIMITED" : undefined;
+}
+
 /** Build a normalized entry from a thrown error (category auto-promoted to rate_limit on 429). */
 export function entryFromError(
   sessionId: string,
@@ -88,17 +97,58 @@ export function entryFromError(
 ): SessionErrorEntry {
   const rate = isRateLimitError(err);
   const status = errorStatus(err) ?? (rate ? 429 : undefined);
-  const rawCode = (err as { code?: unknown })?.code;
-  const code = rate && /RESOURCE_EXHAUSTED/.test(String((err as Error)?.message ?? "")) ? "RESOURCE_EXHAUSTED" : typeof rawCode === "string" ? rawCode : rate ? "RATE_LIMITED" : undefined;
+  const code = extractErrorCode(err, rate);
   return {
     sessionId,
-    category: rate && (opts.category === "ai" || opts.category === "voice" || opts.category === "report") ? "rate_limit" : opts.category,
+    category: rate && (opts.category === "ai" || opts.category === "voice" || opts.category === "report" || opts.category === "tts_stt") ? "rate_limit" : opts.category,
     severity: opts.severity ?? "error",
     source: opts.source,
     message: redactSecrets(err),
     status: status ?? null,
     code: code ?? null,
     context: sanitizeContext({ ...(opts.context ?? {}), ...(rate ? { originalCategory: opts.category } : {}) }),
+  };
+}
+
+/** Classify a flow/stage failure (ai_runs, round_two_ai_events) into Error Logs fields + stable signature. */
+export function inferAiErrorFields(
+  flowOrStage: string,
+  errOrMsg: unknown,
+  sourcePrefix = "ai_runs",
+): {
+  category: ErrorCategory;
+  severity: ErrorSeverity;
+  source: string;
+  message: string;
+  status: number | null;
+  code: string | null;
+  signature: string;
+} {
+  const baseCategory: ErrorCategory =
+    flowOrStage === "round2-report" || flowOrStage === "round1-summary"
+      ? "report"
+      : flowOrStage === "round2-stt" || flowOrStage === "transcript-stt"
+        ? "tts_stt"
+        : flowOrStage === "round1-voice"
+          ? "voice"
+          : "ai";
+  const rate = isRateLimitError(errOrMsg);
+  const category: ErrorCategory = rate ? "rate_limit" : baseCategory;
+  const message = redactSecrets(errOrMsg, 1000) || "AI request failed";
+  const severity: ErrorSeverity = /AI quota exhausted|All AI keys failed|quota.*exhausted/i.test(message)
+    ? "critical"
+    : "error";
+  const source = `${sourcePrefix}/${flowOrStage || "unknown"}`.slice(0, 100);
+  const status = errorStatus(errOrMsg) ?? (rate ? 429 : null);
+  const code = extractErrorCode(errOrMsg, rate) ?? null;
+  return {
+    category,
+    severity,
+    source,
+    message,
+    status,
+    code,
+    signature: errorSignature({ category, source, message }),
   };
 }
 

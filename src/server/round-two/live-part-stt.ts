@@ -1,6 +1,7 @@
 import "server-only";
 import path from "node:path";
 import { loadCredsPair } from "@/lib/ai/registry";
+import { buildUsageStep, recordAiRun } from "@/lib/ai/usage-recorder";
 import { listRoomIdentities, sendToIdentities } from "@/lib/livekit";
 import { createLogger } from "@/lib/logger";
 import {
@@ -149,8 +150,8 @@ async function transcribeLivePart(input: LivePartSttInput): Promise<void> {
     return;
   }
 
-  const { merged, routing } = await loadCredsPair(round.organizationId);
-  const candidates = selectSttCandidates({ merged, routing });
+  const { merged, routing, orgPlain } = await loadCredsPair(round.organizationId);
+  const candidates = selectSttCandidates({ merged, routing, orgPlain });
   if (!candidates.length) {
     log.warn("no STT keys for live part", round.id, describeNoSttReason(merged));
     return;
@@ -184,6 +185,27 @@ async function transcribeLivePart(input: LivePartSttInput): Promise<void> {
     promptHint: buildPromptHint(vocabulary, { hindi: languages.hindi }),
   };
   const res = await transcribeAudioClips(wav, ctx, { deadlineAt: Date.now() + 45_000 });
+  if (res.usageTokens?.length && round.organizationId) {
+    const steps = res.usageTokens.map((u, idx) =>
+      buildUsageStep({
+        id: idx === 0 ? "r2_stt" : `r2_stt#${idx + 1}`,
+        node: "r2_stt",
+        label: `Round 2 live STT (${u.provider})`,
+        provider: u.provider,
+        model: u.model,
+        keyTier: u.keyTier,
+        promptTokens: u.promptTokens,
+        completionTokens: u.completionTokens,
+        totalTokens: u.promptTokens + u.completionTokens,
+      }),
+    );
+    void recordAiRun({
+      organizationId: round.organizationId,
+      flow: "round2-stt",
+      subject: { type: "round_two", id: round.id },
+      steps,
+    });
+  }
   if (!res.clips.length) {
     log.info("live part silent/empty", round.id, track, `seq=${seq}`, `durMs=${durationMs}`);
     state.doneParts.add(storageKey);

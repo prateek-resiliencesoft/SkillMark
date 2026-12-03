@@ -14,9 +14,12 @@ import {
   JITTER_BUFFER_MAX_WAIT_MS,
   JITTER_BUFFER_TARGET_MS,
   PLAYBACK_SAMPLE_RATE,
+  decayJitterTargetMs,
   nextJitterTargetMs,
   shouldFlushPlaybackQueue,
 } from "@/lib/voice/playback-jitter-buffer";
+import { int16BytesToFloat32 } from "@/lib/voice/pcm16";
+import { UnderrunStatsTracker } from "@/lib/voice/underrun-stats";
 import { BargeInDetector, SilenceCheck, stuckTurnReason, hasRecentVoiceEnergy } from "@/lib/voice/turn-guard";
 import { VAD_FAILSAFE_CONFIG } from "@/lib/voice/vad-failsafe";
 import { decideEndpoint } from "@/lib/voice/endpointing";
@@ -250,6 +253,9 @@ export function useVoice({
   /** Monotonic floor (epoch ms) so tracked messages never sort out of spoken order. */
   const lastTrackedTsMsRef = useRef(0);
   const underrunsThisReplyRef = useRef(0);
+  const cleanRepliesRef = useRef(0);
+  const underrunStatsRef = useRef(new UnderrunStatsTracker());
+  const relayAudioFormatRef = useRef<"float32" | "pcm16">("float32");
   const playbackReportsRef = useRef(0);
   const bargeInReportsRef = useRef(0);
 
@@ -314,6 +320,22 @@ export function useVoice({
   }, []);
 
   const cleanup = useCallback(() => {
+    const finalUnderruns = underrunStatsRef.current.flushSummary();
+    if (finalUnderruns) {
+      reportSessionError(sessionId, {
+        category: "client",
+        severity: "warning",
+        message: `AI audio underrun summary (${finalUnderruns.count} gaps, max ${finalUnderruns.maxGapMs}ms)`,
+        context: {
+          stage: "audio_underrun",
+          count: finalUnderruns.count,
+          totalGapMs: finalUnderruns.totalGapMs,
+          maxGapMs: finalUnderruns.maxGapMs,
+          jitterTargetMs: finalUnderruns.jitterTargetMs,
+          replies: finalUnderruns.replies,
+        },
+      });
+    }
     stopListening();
     interruptPlayback();
     relayConnectorRef.current?.close();
@@ -366,6 +388,7 @@ export function useVoice({
     bargeInFramesRef.current = 0;
     bargeInDetectorRef.current.reset();
     aiReplyPlayingRef.current = false;
+    underrunStatsRef.current.endReply();
     isSpeakingRef.current = false;
     setState((s) => ({ ...s, isSpeaking: false }));
     onInterruptRef.current?.();
@@ -381,11 +404,12 @@ export function useVoice({
   const scheduleQueuedAudioFlush = useCallback(
     (flushQueuedAudio: (force?: boolean) => void) => {
       if (playbackFlushTimerRef.current) return;
+      const maxWaitMs = Math.max(JITTER_BUFFER_MAX_WAIT_MS, jitterTargetMsRef.current + 50);
       const firstQueuedAt = firstQueuedAudioAtRef.current;
       const delayMs =
         typeof firstQueuedAt === "number"
-          ? Math.max(0, JITTER_BUFFER_MAX_WAIT_MS - (performance.now() - firstQueuedAt))
-          : JITTER_BUFFER_MAX_WAIT_MS;
+          ? Math.max(0, maxWaitMs - (performance.now() - firstQueuedAt))
+          : maxWaitMs;
       playbackFlushTimerRef.current = setTimeout(() => {
         playbackFlushTimerRef.current = null;
         flushQueuedAudio(true);
@@ -437,9 +461,31 @@ export function useVoice({
     if (coldStart && aiReplyPlayingRef.current) {
       // Ran dry in the middle of an AI reply → audible gap. Build a bigger
       // cushion from now on so the voice doesn't break up again.
+      const gapMs = playTimeRef.current > 0 ? Math.max(0, (now - playTimeRef.current) * 1000) : 0;
       underrunsThisReplyRef.current += 1;
+      cleanRepliesRef.current = 0;
       jitterTargetMsRef.current = nextJitterTargetMs(jitterTargetMsRef.current);
       log.warn(`AI audio underrun (gap) — pre-roll now ${jitterTargetMsRef.current}ms`);
+      const report = underrunStatsRef.current.recordUnderrun({
+        gapMs,
+        jitterTargetMs: jitterTargetMsRef.current,
+        nowMs: performance.now(),
+      });
+      if (report) {
+        reportSessionError(sessionId, {
+          category: "client",
+          severity: "warning",
+          message: `AI audio underrun (${report.count} gaps, max ${report.maxGapMs}ms)`,
+          context: {
+            stage: "audio_underrun",
+            count: report.count,
+            totalGapMs: report.totalGapMs,
+            maxGapMs: report.maxGapMs,
+            jitterTargetMs: report.jitterTargetMs,
+            replies: report.replies,
+          },
+        });
+      }
     }
     aiReplyPlayingRef.current = true;
     silenceCheckRef.current.aiStarted();
@@ -487,15 +533,15 @@ export function useVoice({
         setState((s) => ({ ...s, isSpeaking: false }));
       }
     };
-  }, [clearPlaybackFlushTimer, scheduleQueuedAudioFlush]);
+  }, [clearPlaybackFlushTimer, scheduleQueuedAudioFlush, sessionId]);
 
   /** Queue incoming float32 PCM audio chunk and flush through a small jitter buffer. */
   const playAudio = useCallback(
-    (pcmData: ArrayBuffer) => {
+    (pcmData: ArrayBuffer | Float32Array) => {
       const ctx = audioContextRef.current;
       if (!ctx) return;
 
-      const float32 = new Float32Array(pcmData);
+      const float32 = pcmData instanceof Float32Array ? pcmData : new Float32Array(pcmData);
       if (float32.length === 0) return;
 
       if (firstQueuedAudioAtRef.current === null) {
@@ -597,28 +643,39 @@ export function useVoice({
         // Same-origin socket, so the session capability cookie rides on the upgrade.
         // The relay loads the interview script from the database by sessionId;
         // only the candidate's position and language are taken from here.
-        buildInitMessage: () => ({
-          type: "init",
-          sessionId,
-          clientVad: clientVadEnabledRef.current,
-          context: {
-            candidateLanguage: candidateLanguageRef.current ?? interviewContext.candidateLanguage ?? null,
-            startQuestionIndex: currentQuestionIndexRef.current,
-            // On a reconnect the relay rebuilds the AI session from this:
-            // where we are, what was asked, and the last few lines.
-            resume: buildResumeHints(
-              currentQuestionIndexRef.current,
-              recentLinesRef.current,
-              [...askedQuestionsRef.current],
-            ),
-          },
-        }),
+        buildInitMessage: () => {
+          relayAudioFormatRef.current = "float32";
+          return {
+            type: "init",
+            sessionId,
+            clientVad: clientVadEnabledRef.current,
+            audioFormat: "pcm16",
+            context: {
+              candidateLanguage: candidateLanguageRef.current ?? interviewContext.candidateLanguage ?? null,
+              startQuestionIndex: currentQuestionIndexRef.current,
+              // On a reconnect the relay rebuilds the AI session from this:
+              // where we are, what was asked, and the last few lines.
+              resume: buildResumeHints(
+                currentQuestionIndexRef.current,
+                recentLinesRef.current,
+                [...askedQuestionsRef.current],
+              ),
+            },
+          };
+        },
         onJsonMessage: (msg) => {
           handleRelayMessage(msg);
         },
         onBinaryMessage: (data) => {
-          playAudio(data);
-          onTtsChunk?.(data);
+          if (relayAudioFormatRef.current === "pcm16") {
+            const float32 = int16BytesToFloat32(data);
+            if (float32.length === 0) return;
+            playAudio(float32);
+            onTtsChunk?.(float32.buffer as ArrayBuffer);
+          } else {
+            playAudio(data);
+            onTtsChunk?.(data);
+          }
         },
         onConnected: ({ target, isFailover, connector: activeConnector }) => {
           log.info(
@@ -901,6 +958,7 @@ export function useVoice({
     (msg: Record<string, any>) => {
       switch (msg.type) {
         case "ready":
+          relayAudioFormatRef.current = msg.audioFormat === "pcm16" ? "pcm16" : "float32";
           log.info("Session ready:", msg.sessionId);
           setState((s) => ({ ...s, isConnected: true }));
           break;
@@ -1077,8 +1135,16 @@ export function useVoice({
         case "tts_ended": {
           if (msg.type === "tts_ended") {
             aiReplyPlayingRef.current = false;
+            underrunStatsRef.current.endReply();
             const gaps = underrunsThisReplyRef.current;
             underrunsThisReplyRef.current = 0;
+            if (gaps === 0) {
+              const decayed = decayJitterTargetMs(jitterTargetMsRef.current, cleanRepliesRef.current);
+              jitterTargetMsRef.current = decayed.targetMs;
+              cleanRepliesRef.current = decayed.cleanReplies;
+            } else {
+              cleanRepliesRef.current = 0;
+            }
             if (gaps > 0 && playbackReportsRef.current < 8) {
               playbackReportsRef.current += 1;
               reportSessionError(sessionId, {

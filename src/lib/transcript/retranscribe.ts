@@ -30,6 +30,8 @@ import os from "node:os";
 import path from "node:path";
 import { extractJson } from "@/lib/ai/extract-json";
 import { callJson } from "@/lib/ai/json-call";
+import { normalizeKeyTiers, type AiKeyTier } from "@/lib/ai/credentials";
+import { buildUsageStep, recordAiRun } from "@/lib/ai/usage-recorder";
 import { loadCredsPair } from "@/lib/ai/registry";
 import { createLogger } from "@/lib/logger";
 import { recordSessionError } from "@/lib/session-error-log-server";
@@ -253,7 +255,7 @@ async function callGemini(opts: {
   model: string;
   prompt: string;
   audio: { inline: string; mime: string } | { uri: string; mime: string };
-}): Promise<string> {
+}): Promise<CallGeminiResult> {
   const audioPart =
     "inline" in opts.audio
       ? { inline_data: { mime_type: opts.audio.mime, data: opts.audio.inline } }
@@ -279,13 +281,23 @@ async function callGemini(opts: {
   }
   const json = (await res.json()) as {
     candidates?: { finishReason?: string; content?: { parts?: { text?: string }[] } }[];
+    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
   };
   const cand = json.candidates?.[0];
   const text = (cand?.content?.parts ?? []).map((p) => p.text ?? "").join("");
   if (cand?.finishReason === "MAX_TOKENS") throw new Error("Transcript too long for one pass (MAX_TOKENS)");
   if (!text.trim()) throw new Error(`Gemini returned no transcript (finishReason=${cand?.finishReason ?? "none"})`);
-  return text;
+  return {
+    text,
+    usage: {
+      promptTokens: json.usageMetadata?.promptTokenCount ?? 0,
+      completionTokens:
+        (json.usageMetadata?.candidatesTokenCount ?? 0) + (json.usageMetadata?.thoughtsTokenCount ?? 0),
+    },
+  };
 }
+
+type CallGeminiResult = { text: string; usage: { promptTokens: number; completionTokens: number } };
 
 export async function transcribeAudio(
   apiKeys: string[],
@@ -293,7 +305,7 @@ export async function transcribeAudio(
   mime: string,
   prompt: string,
   opts: { forceUpload?: boolean } = {},
-): Promise<{ turns: TranscribedTurn[]; model: string }> {
+): Promise<{ turns: TranscribedTurn[]; model: string; usage?: { promptTokens: number; completionTokens: number } }> {
   let lastErr: unknown;
   keys: for (const apiKey of apiKeys) {
     models: for (const model of geminiModels()) {
@@ -307,16 +319,16 @@ export async function transcribeAudio(
             uploaded = await uploadToGeminiFiles(apiKey, audio, m);
             audioRef = { uri: uploaded.uri, mime: m };
           }
-          let raw: string;
+          let out: CallGeminiResult;
           try {
-            raw = await callGemini({ apiKey, model, prompt, audio: audioRef });
+            out = await callGemini({ apiKey, model, prompt, audio: audioRef });
           } catch (err) {
             const st = (err as { status?: number }).status;
             if (st !== 503 && st !== 429) throw err;
             await new Promise((r) => setTimeout(r, 5000)); // brief overload / per-minute limit
-            raw = await callGemini({ apiKey, model, prompt, audio: audioRef });
+            out = await callGemini({ apiKey, model, prompt, audio: audioRef });
           }
-          const parsed = extractJson<{ turns?: TranscribedTurn[] }>(raw);
+          const parsed = extractJson<{ turns?: TranscribedTurn[] }>(out.text);
           const turns = Array.isArray(parsed.turns) ? parsed.turns : [];
           // The interviewer's voice is always on the recording; if the model heard
           // nobody, it couldn't decode this format — try the next mime type.
@@ -325,7 +337,7 @@ export async function transcribeAudio(
             log.warn((lastErr as Error).message);
             continue;
           }
-          return { turns, model };
+          return { turns, model, usage: out.usage };
         } catch (err) {
           lastErr = err;
           const status = (err as { status?: number }).status;
@@ -475,8 +487,8 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
   }
 
   // Engines come from the org's own keys (Settings → AI); env keys are only the platform fallback.
-  const { merged, routing } = await loadCredsPair(organizationId);
-  const candidates = selectSttCandidates({ merged, routing });
+  const { merged, routing, orgPlain } = await loadCredsPair(organizationId);
+  const candidates = selectSttCandidates({ merged, routing, orgPlain });
   if (!candidates.length) throw new RetranscribeError(describeNoSttReason(merged), 503);
 
   // Where this session's recordings live (mic parts sit next to the mixed recording).
@@ -529,6 +541,14 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
   const notes: string[] = [];
   const failures: string[] = [];
   const usage: Record<string, number> = {};
+  const sttSteps = new Map<string, { provider: string; model: string; keyTier: AiKeyTier; promptTokens: number; completionTokens: number }>();
+  const addSttUsage = (provider: string, model: string, keyTier: AiKeyTier, promptTokens: number, completionTokens: number) => {
+    const key = `${provider}::${model}::${keyTier}`;
+    const cur = sttSteps.get(key) ?? { provider, model, keyTier, promptTokens: 0, completionTokens: 0 };
+    cur.promptTokens += promptTokens;
+    cur.completionTokens += completionTokens;
+    sttSteps.set(key, cur);
+  };
   let turns: TranscribedTurn[] | null = null;
   let source: "mic" | "mixed" = "mixed";
 
@@ -549,6 +569,9 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
         segments += r.segments;
         missed += r.unTranscribed;
         mergeUsage(usage, r.usage);
+        for (const u of r.usageTokens ?? []) {
+          addSttUsage(u.provider, u.model, u.keyTier, u.promptTokens, u.completionTokens);
+        }
         failures.push(...r.failures);
         for (const c of r.clips) {
           clips.push({ text: c.text, startMs: run.runId + c.startSec * 1000, endMs: run.runId + c.endSec * 1000 });
@@ -591,6 +614,13 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
         );
         turns = out.turns;
         usage[`gemini:${out.model}`] = 1;
+        const gemTiers =
+          merged.gemini.from === "org"
+            ? normalizeKeyTiers(orgPlain.gemini?.keyTiers, merged.gemini.apiKeys.length)
+            : (["paid"] as AiKeyTier[]);
+        const promptTok = out.usage?.promptTokens || Math.max(500, Math.round(prepared.audio.byteLength / 600));
+        const compTok = out.usage?.completionTokens || Math.max(100, Math.ceil(JSON.stringify(out.turns).length / 4));
+        addSttUsage("gemini", out.model, gemTiers[0] ?? "free", promptTok, compTok);
       } catch (err) {
         failures.push(`gemini mixed: ${err instanceof Error ? err.message.slice(0, 160) : String(err)}`);
         engines = engines.filter((c) => c.engine !== "gemini");
@@ -603,6 +633,9 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
       const wav = await decodeToWav(rawAudio, path.extname(objectPath).slice(1) || "webm");
       const r = await transcribeAudioClips(wav, { ...ctx, candidates: engines }, sttDeps);
       mergeUsage(usage, r.usage);
+      for (const u of r.usageTokens ?? []) {
+        addSttUsage(u.provider, u.model, u.keyTier, u.promptTokens, u.completionTokens);
+      }
       failures.push(...r.failures);
       if (r.segments > 0 && r.unTranscribed / r.segments > MIC_MAX_UNTRANSCRIBED_SHARE) {
         throw new RetranscribeError(
@@ -617,6 +650,27 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
     }
   }
   const model = `${source}: ${usageLabel(usage) || "unknown"}`;
+  if (sttSteps.size > 0) {
+    const steps = [...sttSteps.values()].map((u, idx) =>
+      buildUsageStep({
+        id: idx === 0 ? "stt" : `stt#${idx + 1}`,
+        node: "stt",
+        label: `Speech transcription (${u.provider})`,
+        provider: u.provider,
+        model: u.model,
+        keyTier: u.keyTier,
+        promptTokens: u.promptTokens,
+        completionTokens: u.completionTokens,
+        totalTokens: u.promptTokens + u.completionTokens,
+      }),
+    );
+    void recordAiRun({
+      organizationId,
+      flow: "transcript-stt",
+      subject: { type: "session", id: sessionId },
+      steps,
+    });
+  }
 
   // Compute aligned timestamps and run clean-up before taking the final DB snapshot,
   // so long LLM clean-up calls don't widen a concurrent insert race window.
@@ -650,7 +704,16 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
       vocabulary,
     },
     async (system, user) =>
-      (await callJson({ organizationId, task: "report", system, messages: [{ role: "user", content: user }], maxTokens: 8000, temperature: 0 })).raw,
+      (await callJson({
+        organizationId,
+        task: "report",
+        flow: "transcript-stt",
+        subject: { type: "session", id: sessionId },
+        system,
+        messages: [{ role: "user", content: user }],
+        maxTokens: 8000,
+        temperature: 0,
+      })).raw,
     (raw) => extractJson<{ turns?: { id?: number; text?: string }[] }>(raw),
   );
   const finalTexts = cleanup.texts;

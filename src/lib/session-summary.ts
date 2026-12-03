@@ -41,6 +41,8 @@ export type SummaryOutcome = "scored" | "capture_failure" | "no_messages";
 export type SummaryRunOptions = {
   /** Aborts provider calls and stops between stages when the run's time budget is spent. */
   signal?: AbortSignal;
+  /** Organization owning the session (resolved automatically when omitted). */
+  organizationId?: string | null;
 };
 
 /** Load workExperience / skills / resume for experience-calibrated code review. */
@@ -131,7 +133,7 @@ export async function generateSummaryForSession(
   const { data, error } = await supabaseAdmin
     .from("sessions")
     .select(
-      `id, interview:interviews!inner(title, objective, language, assessmentCriteria, questions(text, order, type, description, validationRules, skipIf))`,
+      `id, interview:interviews!inner(title, objective, language, assessmentCriteria, project:projects(organizationId), questions(text, order, type, description, validationRules, skipIf))`,
     )
     .eq("id", sessionId)
     .order("order", { referencedTable: "interviews.questions", ascending: true })
@@ -147,6 +149,7 @@ export async function generateSummaryForSession(
         objective?: string | null;
         language?: string | null;
         assessmentCriteria?: { name: string; description: string }[] | null;
+        project?: { organizationId?: string | null } | null;
         questions?: {
           text: string;
           order: number;
@@ -158,6 +161,7 @@ export async function generateSummaryForSession(
       }
     | undefined;
   if (!interview) throw new Error("Session not found");
+  const organizationId = opts.organizationId !== undefined ? opts.organizationId : (interview.project?.organizationId ?? null);
   return generateSessionSummary(
     sessionId,
     interview.title,
@@ -165,7 +169,7 @@ export async function generateSummaryForSession(
     interview.language,
     interview.questions,
     interview.assessmentCriteria,
-    opts,
+    { ...opts, organizationId },
   );
 }
 
@@ -490,8 +494,21 @@ export async function generateSessionSummary(
   assessmentCriteria?: { name: string; description: string }[] | null,
   opts: SummaryRunOptions = {},
 ): Promise<SummaryOutcome> {
+  let organizationId = opts.organizationId;
+  if (organizationId === undefined) {
+    const { data: sessionMeta } = await supabaseAdmin
+      .from("sessions")
+      .select("interview:interviews!inner(project:projects(organizationId))")
+      .eq("id", sessionId)
+      .maybeSingle();
+    const rawIv = (sessionMeta as { interview?: { project?: { organizationId?: string | null } | null } | Array<{ project?: { organizationId?: string | null } | null }> } | null)?.interview;
+    const ivObj = Array.isArray(rawIv) ? rawIv[0] : rawIv;
+    organizationId = ivObj?.project?.organizationId ?? null;
+  }
+
   const r = await runGraph<SS>(buildSummaryGraph(), {
     flow: "round1-summary",
+    organizationId: organizationId ?? null,
     subject: { type: "session", id: sessionId },
     signal: opts.signal,
     traceInput: { sessionId, interviewTitle },
@@ -506,7 +523,7 @@ export async function generateSessionSummary(
       drawings: [],
       code: [],
       textMessages: [],
-      organizationId: undefined,
+      organizationId: organizationId ?? undefined,
       candidateContext: null,
       evidence: [],
       outcome: null,

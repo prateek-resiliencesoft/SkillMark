@@ -579,6 +579,7 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
                     steps={m.steps}
                     traceUrl={m.traceUrl}
                     title="Agent progress"
+                    icon={<DottedThinkingOrb state={m.steps.some((s) => s.status === "error") ? "error" : "idle"} size={20} />}
                     collapsible
                     defaultOpen={false}
                   />
@@ -688,7 +689,12 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
         {streaming ? (
           <div className="space-y-2">
             {liveSteps.length > 0 ? (
-              <ReasoningTimeline steps={liveSteps} title="Working on your request..." defaultOpen />
+              <ReasoningTimeline
+                steps={liveSteps}
+                title="Working on your request"
+                icon={<DottedThinkingOrb state={orbState} size={22} stageIndex={orbStageIndex} />}
+                defaultOpen
+              />
             ) : null}
             {streamingText ? (
               <div
@@ -697,7 +703,7 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
                   hasRichBlocks(streamingText) ? "w-full max-w-[98%]" : "max-w-[90%]",
                 )}
               >
-                <AssistantMarkdown text={splitSuggestions(streamingText).body} onNavigate={navigate} />
+                <AssistantMarkdown text={splitSuggestions(streamingText).body} onNavigate={navigate} animate />
               </div>
             ) : (
               <span

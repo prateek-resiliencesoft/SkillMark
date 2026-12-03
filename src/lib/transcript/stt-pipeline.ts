@@ -10,6 +10,7 @@ import {
   type SttEngine,
   type SttEngineId,
   type SttLanguages,
+  type SttTokenBucket,
 } from "./stt-engines";
 
 export type PipelineContext = {
@@ -24,6 +25,7 @@ export type TimedClip = { startSec: number; endSec: number; text: string };
 export type PipelineResult = {
   clips: TimedClip[];
   usage: Record<string, number>;
+  usageTokens?: SttTokenBucket[];
   failures: string[];
   /** Speech segments found / clips no engine could transcribe. */
   segments: number;
@@ -101,5 +103,5 @@ export async function transcribeAudioClips(
     if (!r) unTranscribed++;
     else if (r.text.trim()) clips.push({ startSec: segments[i].startSec, endSec: segments[i].endSec, text: r.text.trim() });
   });
-  return { clips, usage: run.usage, failures: run.failures, segments: segments.length, unTranscribed };
+  return { clips, usage: run.usage, usageTokens: run.usageTokens, failures: run.failures, segments: segments.length, unTranscribed };
 }

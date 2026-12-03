@@ -22,7 +22,9 @@ export async function enhanceCandidateFeedback(opts: {
   const { draft } = parseEnhanceFeedbackInput({ draft: opts.draft });
   const prompt = buildEnhanceFeedbackPrompt(draft);
   try {
-    const { provider, generatorModel } = await resolveTaskModels(opts.organizationId, "generate");
+    const { provider, generatorModel } = await resolveTaskModels(opts.organizationId, "generate", {
+      flow: "candidate-communication",
+    });
     const res = await provider.generateResponse({
       messages: [{ role: "user", content: prompt }],
       model: generatorModel,

@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
+import { BlurFadeText } from "@/components/ui/blur-fade-text";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { parseMarkdownBlocks, type MdBlock } from "@/lib/assistant/markdown-blocks";
 import { cn } from "@/lib/utils";
@@ -16,10 +17,13 @@ export function FormattedText({
   text,
   role,
   onNavigate,
+  animate = false,
 }: {
   text: string;
   role: Role;
   onNavigate: (href: string) => void;
+  /** Blur-fade each new word in (used while a reply streams). */
+  animate?: boolean;
 }) {
   // Parse markdown links `[label](url)`, bold `**text**`, `@mentions`, and inline code `` `code` `` safely without HTML injection.
   const parts = text.split(/(\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|`[^`]+`|@[\w-]+)/g);
@@ -81,7 +85,7 @@ export function FormattedText({
             </span>
           );
         }
-        return part;
+        return animate && part ? <BlurFadeText key={idx} text={part} /> : part;
       })}
     </span>
   );
@@ -285,7 +289,16 @@ export function hasRichBlocks(text: string): boolean {
   return parseMarkdownBlocks(text).some((b) => b.type === "table");
 }
 
-export function AssistantMarkdown({ text, onNavigate }: { text: string; onNavigate: (href: string) => void }) {
+export function AssistantMarkdown({
+  text,
+  onNavigate,
+  animate = false,
+}: {
+  text: string;
+  onNavigate: (href: string) => void;
+  /** Blur-fade each new word in (used while a reply streams). */
+  animate?: boolean;
+}) {
   const blocks = parseMarkdownBlocks(text);
   return (
     <div className="space-y-2">
@@ -300,7 +313,7 @@ export function AssistantMarkdown({ text, onNavigate }: { text: string; onNaviga
                   b.level <= 2 ? "pt-1 text-sm" : "text-[13px]",
                 )}
               >
-                <FormattedText text={b.text} role="assistant" onNavigate={onNavigate} />
+                <FormattedText text={b.text} role="assistant" onNavigate={onNavigate} animate={animate} />
               </p>
             );
           case "table":
@@ -312,7 +325,7 @@ export function AssistantMarkdown({ text, onNavigate }: { text: string; onNaviga
                   <li key={j} className="flex gap-2">
                     <span className="mt-[1px] w-4 shrink-0 text-right text-muted-foreground">{b.ordered ? `${j + 1}.` : "•"}</span>
                     <span className="min-w-0 flex-1">
-                      <FormattedText text={item} role="assistant" onNavigate={onNavigate} />
+                      <FormattedText text={item} role="assistant" onNavigate={onNavigate} animate={animate} />
                     </span>
                   </li>
                 ))}
@@ -332,7 +345,7 @@ export function AssistantMarkdown({ text, onNavigate }: { text: string; onNaviga
           default:
             return (
               <p key={i}>
-                <FormattedText text={b.text} role="assistant" onNavigate={onNavigate} />
+                <FormattedText text={b.text} role="assistant" onNavigate={onNavigate} animate={animate} />
               </p>
             );
         }

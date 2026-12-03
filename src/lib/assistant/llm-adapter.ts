@@ -1,9 +1,10 @@
 import OpenAI from "openai";
+import { isAbortError, budgetSignal } from "@/lib/ai/fail-fast";
 import { AI_AUTH_FAILED, AI_QUOTA_EXHAUSTED, isAuthError, isQuotaError } from "@/lib/ai/key-chain";
 import { geminiAcceptsTemperature, geminiModelChain, isModelRejection } from "@/lib/ai/gemini-models";
 import { unwrappingFetch } from "@/lib/ai/providers/compatible";
 import { parseLooseJsonObject } from "@/lib/ai/resume-parse";
-import { extractThinking } from "@/lib/ai/tracing";
+import { extractThinking, normalizeTokenUsage } from "@/lib/ai/tracing";
 import { startObservation } from "@langfuse/tracing";
 import type { AiProviderId, ProviderCandidate } from "./types";
 
@@ -111,15 +112,23 @@ class EmptyModelResponseError extends Error {
   }
 }
 
+function isTimeoutLike(err: unknown): boolean {
+  if (isAbortError(err)) return true;
+  const e = err as { status?: number; name?: string; message?: string } | null;
+  if (e?.status === 408 || e?.status === 504) return true;
+  if (e?.name === "APIConnectionTimeoutError" || e?.name === "APIConnectionError") return true;
+  return /timed?\s*out|timeout|ETIMEDOUT/i.test(e?.message ?? "");
+}
+
 function shouldFailoverCandidate(err: unknown): boolean {
   if (err instanceof EmptyModelResponseError) return true;
-  if (isQuotaError(err) || isAuthError(err)) return true;
+  if (isQuotaError(err) || isAuthError(err) || isTimeoutLike(err)) return true;
   const e = err as { status?: number; name?: string; message?: string };
   if (e?.status && [400, 401, 403, 404, 408, 410, 429, 500, 502, 503, 504].includes(e.status)) {
     return true;
   }
   const msg = e?.message ?? "";
-  return /rate limit|quota|timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed|not found|retired|unsupported/i.test(msg);
+  return /rate limit|quota|timed?\s*out|timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed|not found|retired|unsupported/i.test(msg);
 }
 
 function stripThinkBlocks(raw: string): { clean: string; thinking: string } {
@@ -184,10 +193,10 @@ function isToolUnsupportedError(err: unknown): boolean {
 
 /** Gemini overloaded/unavailable (503/429/timeout): another Flash model on the same key often still works. */
 function isGeminiTransient(err: unknown): boolean {
-  if (err instanceof EmptyModelResponseError) return true;
+  if (err instanceof EmptyModelResponseError || isTimeoutLike(err)) return true;
   const e = err as { status?: number; message?: string };
   if (e?.status && [408, 429, 500, 502, 503, 504].includes(e.status)) return true;
-  return /high demand|overloaded|unavailable|timed? ?out|ECONNRESET|ETIMEDOUT|fetch failed/i.test(e?.message ?? "");
+  return /high demand|overloaded|unavailable|timed?\s*out|ECONNRESET|ETIMEDOUT|fetch failed/i.test(e?.message ?? "");
 }
 
 /** Models that just failed transiently are tried last for a while, so one overloaded model doesn't cost every turn a timeout. */
@@ -222,8 +231,10 @@ async function invokeOpenAiCompat(
 }
 
 /** No bytes for this long = the model is hung/overloaded; give up on it and fail over instead of waiting out the full timeout. */
-const FIRST_CHUNK_TIMEOUT_MS = 20_000;
-const IDLE_CHUNK_TIMEOUT_MS = 25_000;
+const FIRST_CHUNK_TIMEOUT_MS = 25_000;
+const IDLE_CHUNK_TIMEOUT_MS = 30_000;
+const STREAM_TOTAL_TIMEOUT_MS = 90_000;
+const FALLBACK_CALL_TIMEOUT_MS = 60_000;
 
 /** Gemini 2.5+/3+ think by default, which makes simple chat turns slow. Tool routing and summaries don't need deep reasoning. */
 function geminiReasoningEffort(model: string): { reasoning_effort: "low" } | Record<string, never> {
@@ -238,7 +249,7 @@ async function invokeOpenAiCompatOnce(
   const client = new OpenAI({
     apiKey: candidate.apiKey || "ollama",
     baseURL,
-    timeout: 45_000,
+    timeout: STREAM_TOTAL_TIMEOUT_MS,
     maxRetries: 0,
     ...(candidate.provider === "gemini" ? { fetch: unwrappingFetch } : {}),
   });
@@ -334,11 +345,11 @@ async function invokeOpenAiCompatOnce(
         }
       }
       if (chunk.usage) {
-        usage = {
+        usage = normalizeTokenUsage({
           promptTokens: chunk.usage.prompt_tokens ?? 0,
           completionTokens: chunk.usage.completion_tokens ?? 0,
           totalTokens: chunk.usage.total_tokens ?? 0,
-        };
+        });
       }
     }
     thinkFilter.flush();
@@ -377,7 +388,7 @@ async function invokeOpenAiCompatOnce(
 
     return { text: clean, thinking, toolCalls, usage };
   } catch (err) {
-    if (stalled && !req.signal?.aborted) {
+    if ((stalled || isTimeoutLike(err)) && !req.signal?.aborted) {
       const timeoutErr = new Error(`${candidate.provider} ${candidate.model} timed out (no response)`) as Error & { status?: number };
       timeoutErr.status = 408;
       throw timeoutErr;
@@ -400,32 +411,42 @@ async function invokeJsonToolFallback(
   const toolSpec = req.tools
     .map((t) => `- ${t.name}: ${t.description} | schema=${JSON.stringify(t.parameters)}`)
     .join("\n");
-  const res = await client.chat.completions.create(
-    {
-      model,
-      messages: [
-        {
-          role: "system",
-          content: `${req.system}\n\nAvailable tools (if calling any, respond ONLY with JSON {"tool_calls":[{"name":"...","arguments":{...}}]}):\n${toolSpec}`,
-        },
-        ...req.messages.map((m) => ({
-          role: m.role === "tool" ? ("user" as const) : (m.role as "user" | "assistant"),
-          content: m.role === "tool" ? `[Tool ${m.name} output]: ${m.content}` : m.content,
-        })),
-      ],
-      temperature: req.temperature ?? 0.2,
-      max_tokens: req.maxTokens ?? 2_048,
-    },
-    { signal: req.signal },
-  );
+  const sig = budgetSignal(FALLBACK_CALL_TIMEOUT_MS, req.signal);
+  const res = await client.chat.completions
+    .create(
+      {
+        model,
+        messages: [
+          {
+            role: "system",
+            content: `${req.system}\n\nAvailable tools (if calling any, respond ONLY with JSON {"tool_calls":[{"name":"...","arguments":{...}}]}):\n${toolSpec}`,
+          },
+          ...req.messages.map((m) => ({
+            role: m.role === "tool" ? ("user" as const) : (m.role as "user" | "assistant"),
+            content: m.role === "tool" ? `[Tool ${m.name} output]: ${m.content}` : m.content,
+          })),
+        ],
+        temperature: req.temperature ?? 0.2,
+        max_tokens: req.maxTokens ?? 2_048,
+      },
+      { signal: sig },
+    )
+    .catch((err) => {
+      if (isTimeoutLike(err) && !req.signal?.aborted) {
+        const timeoutErr = new Error(`${model} timed out`) as Error & { status?: number };
+        timeoutErr.status = 408;
+        throw timeoutErr;
+      }
+      throw err;
+    });
   const raw = res.choices?.[0]?.message?.content ?? "";
   const { clean, thinking } = stripThinkBlocks(raw);
   const env = parseJsonToolEnvelope(clean);
-  const usage = {
+  const usage = normalizeTokenUsage({
     promptTokens: res.usage?.prompt_tokens ?? 0,
     completionTokens: res.usage?.completion_tokens ?? 0,
     totalTokens: res.usage?.total_tokens ?? 0,
-  };
+  });
   if (env) return { text: env.text, thinking, toolCalls: env.toolCalls, usage };
   if (clean) req.onToken?.(clean);
   return { text: clean, thinking, toolCalls: [], usage };
@@ -474,7 +495,14 @@ async function invokeAnthropic(
           }
         : {}),
     }),
-    signal: req.signal,
+    signal: budgetSignal(FALLBACK_CALL_TIMEOUT_MS, req.signal),
+  }).catch((err) => {
+    if (isTimeoutLike(err) && !req.signal?.aborted) {
+      const timeoutErr = new Error(`anthropic ${candidate.model} timed out`) as Error & { status?: number };
+      timeoutErr.status = 408;
+      throw timeoutErr;
+    }
+    throw err;
   });
 
   if (!res.ok) {
@@ -529,6 +557,7 @@ export async function runToolCapableTurn(
   let lastEmpty: { candidate: ProviderCandidate; result: ProviderInvokeResult; index: number } | null = null;
   let allQuota = true;
   let allAuth = true;
+  let allTimeout = true;
 
   for (let i = 0; i < candidates.length; i++) {
     const c = candidates[i];
@@ -572,6 +601,7 @@ export async function runToolCapableTurn(
       lastErr = err;
       if (!isQuotaError(err)) allQuota = false;
       if (!isAuthError(err)) allAuth = false;
+      if (!isTimeoutLike(err)) allTimeout = false;
       if (req.signal?.aborted || !shouldFailoverCandidate(err)) {
         throw err;
       }
@@ -587,6 +617,15 @@ export async function runToolCapableTurn(
       failoverUsed: lastEmpty!.index > 0,
       attempts: candidates.length,
     };
+  }
+
+  if (allTimeout) {
+    const timeoutErr = new Error(
+      "All configured AI models timed out before responding. Please try again or pick a faster model.",
+    ) as Error & { status?: number; code?: string };
+    timeoutErr.status = 504;
+    timeoutErr.code = "TIMEOUT";
+    throw timeoutErr;
   }
 
   const wrapped = (lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? "All AI providers failed"))) as Error & {

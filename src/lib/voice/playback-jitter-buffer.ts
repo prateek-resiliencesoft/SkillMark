@@ -1,7 +1,7 @@
 export const PLAYBACK_SAMPLE_RATE = 24_000;
-export const JITTER_BUFFER_TARGET_MS = 200;
+export const JITTER_BUFFER_TARGET_MS = 320;
 export const JITTER_BUFFER_LOW_WATER_MS = 120;
-export const JITTER_BUFFER_MAX_WAIT_MS = 250;
+export const JITTER_BUFFER_MAX_WAIT_MS = 400;
 export const JITTER_BUFFER_MAX_BATCH_MS = 260;
 
 export interface PlaybackFlushDecision {
@@ -15,13 +15,38 @@ export interface PlaybackFlushDecision {
 }
 
 /** Largest adaptive pre-roll after repeated underruns (choppy network). */
-export const JITTER_BUFFER_ADAPTIVE_MAX_MS = 450;
+export const JITTER_BUFFER_ADAPTIVE_MAX_MS = 1200;
 /** Pre-roll added after each underrun within a session. */
-export const JITTER_BUFFER_UNDERRUN_STEP_MS = 60;
+export const JITTER_BUFFER_UNDERRUN_STEP_MS = 80;
+/** Pre-roll decay step after consecutive clean replies (no underruns). */
+export const JITTER_BUFFER_DECAY_STEP_MS = 40;
+/** Number of consecutive clean replies required before decaying the target. */
+export const JITTER_BUFFER_DECAY_CLEAN_REPLIES = 3;
 
 /** Next pre-roll target after an underrun (gaps in the AI's voice). */
 export function nextJitterTargetMs(currentMs: number): number {
-  return Math.min(JITTER_BUFFER_ADAPTIVE_MAX_MS, Math.max(JITTER_BUFFER_TARGET_MS, currentMs) + JITTER_BUFFER_UNDERRUN_STEP_MS);
+  return Math.min(
+    JITTER_BUFFER_ADAPTIVE_MAX_MS,
+    Math.max(JITTER_BUFFER_TARGET_MS, currentMs) + JITTER_BUFFER_UNDERRUN_STEP_MS,
+  );
+}
+
+/** Slowly decay adaptive pre-roll back toward the initial target after clean replies. */
+export function decayJitterTargetMs(
+  currentMs: number,
+  cleanReplies: number,
+): { targetMs: number; cleanReplies: number } {
+  if (currentMs <= JITTER_BUFFER_TARGET_MS) {
+    return { targetMs: JITTER_BUFFER_TARGET_MS, cleanReplies: 0 };
+  }
+  const nextClean = cleanReplies + 1;
+  if (nextClean >= JITTER_BUFFER_DECAY_CLEAN_REPLIES) {
+    return {
+      targetMs: Math.max(JITTER_BUFFER_TARGET_MS, currentMs - JITTER_BUFFER_DECAY_STEP_MS),
+      cleanReplies: 0,
+    };
+  }
+  return { targetMs: currentMs, cleanReplies: nextClean };
 }
 
 export function samplesToDurationMs(

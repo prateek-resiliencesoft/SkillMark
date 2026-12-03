@@ -144,6 +144,9 @@ export async function runInputAndDialogRails(ctx: InputRailContext): Promise<Inp
 
   let usedJudge = false;
   let tokensUsed = 0;
+  let providerUsed: string | undefined;
+  let modelUsed: string | undefined;
+  let keyTier: "free" | "paid" | undefined;
   const borderline = [inj, safety, topic].find((m) => m.matched && m.severity === "borderline");
   if (borderline && cfg.llmJudgeEnabled && ctx.candidates.length > 0) {
     const verdict = await evaluateWithGuardJudge({
@@ -156,6 +159,9 @@ export async function runInputAndDialogRails(ctx: InputRailContext): Promise<Inp
     });
     usedJudge = true;
     tokensUsed = verdict.tokensUsed;
+    providerUsed = verdict.providerUsed;
+    modelUsed = verdict.modelUsed;
+    keyTier = verdict.keyTier;
     if (!verdict.safe) {
       const cat = verdict.category ?? borderline.category ?? "off_topic";
       return {
@@ -167,6 +173,9 @@ export async function runInputAndDialogRails(ctx: InputRailContext): Promise<Inp
           blockedMessage: buildRefusalMessage(cat, ctx.caller.audience, verdict.reason),
           usedJudge,
           tokensUsed,
+          providerUsed,
+          modelUsed,
+          keyTier,
         },
         sanitizedMessage: ctx.userMessage,
         sanitizedAttachments: ctx.attachments,
@@ -209,6 +218,9 @@ export async function runInputAndDialogRails(ctx: InputRailContext): Promise<Inp
       sanitizedText: scrubbedMsg.text,
       usedJudge,
       tokensUsed,
+      ...(providerUsed ? { providerUsed } : {}),
+      ...(modelUsed ? { modelUsed } : {}),
+      ...(keyTier ? { keyTier } : {}),
     },
     sanitizedMessage: scrubbedMsg.text,
     sanitizedAttachments,
@@ -311,6 +323,9 @@ export async function runOutputRails(ctx: OutputRailContext): Promise<GuardrailD
 
   let usedJudge = false;
   let tokensUsed = 0;
+  let providerUsed: string | undefined;
+  let modelUsed: string | undefined;
+  let keyTier: "free" | "paid" | undefined;
   if (safety.matched && safety.severity === "borderline" && cfg.llmJudgeEnabled && ctx.candidates.length > 0) {
     const verdict = await evaluateWithGuardJudge({
       stage: "output",
@@ -323,6 +338,9 @@ export async function runOutputRails(ctx: OutputRailContext): Promise<GuardrailD
     });
     usedJudge = true;
     tokensUsed = verdict.tokensUsed;
+    providerUsed = verdict.providerUsed;
+    modelUsed = verdict.modelUsed;
+    keyTier = verdict.keyTier;
     if (!verdict.safe) {
       const cat = verdict.category ?? safety.category ?? "toxicity";
       return {
@@ -333,6 +351,9 @@ export async function runOutputRails(ctx: OutputRailContext): Promise<GuardrailD
         blockedMessage: buildRefusalMessage(cat, ctx.caller.audience, verdict.reason),
         usedJudge,
         tokensUsed,
+        ...(providerUsed ? { providerUsed } : {}),
+        ...(modelUsed ? { modelUsed } : {}),
+        ...(keyTier ? { keyTier } : {}),
       };
     }
   }
@@ -351,5 +372,8 @@ export async function runOutputRails(ctx: OutputRailContext): Promise<GuardrailD
     sanitizedText: scrubbed.text,
     usedJudge,
     tokensUsed,
+    ...(providerUsed ? { providerUsed } : {}),
+    ...(modelUsed ? { modelUsed } : {}),
+    ...(keyTier ? { keyTier } : {}),
   };
 }

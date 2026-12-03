@@ -63,7 +63,8 @@ export async function enqueueFeedbackTriage(row: {
 export async function enqueueErrorLogTriage(
   rows: {
     id?: string | null;
-    sessionId: string;
+    sessionId?: string | null;
+    organizationId?: string | null;
     category: string;
     severity: string;
     source: string;
@@ -72,8 +73,9 @@ export async function enqueueErrorLogTriage(
   }[],
 ): Promise<void> {
   for (const r of rows) {
-    // Prefer DB id when returned; else signature+session as synthetic id (dedupe soft).
-    const sourceId = (r.id && String(r.id)) || `${r.signature ?? "sig"}:${r.sessionId}:${hashShort(r.message)}`;
+    // Prefer DB id when returned; else signature+scope as synthetic id (dedupe soft).
+    const scope = r.sessionId || r.organizationId || "platform";
+    const sourceId = (r.id && String(r.id)) || `${r.signature ?? "sig"}:${scope}:${hashShort(r.message)}`;
     await enqueueTriageEvent({
       source: "error_log",
       sourceId: sourceId.slice(0, 80),
@@ -82,7 +84,8 @@ export async function enqueueErrorLogTriage(
         category: r.category,
         severityHint: r.severity,
         sourceLabel: r.source,
-        sessionId: r.sessionId,
+        sessionId: r.sessionId ?? null,
+        organizationId: r.organizationId ?? null,
       },
     });
   }

@@ -28,6 +28,7 @@ export interface StepUsage {
   calls: number;
   thinking: string[];
   models: Set<string>;
+  providers?: Set<string>;
 }
 
 export const stepUsage = new AsyncLocalStorage<StepUsage>();
@@ -52,7 +53,23 @@ export function extractThinking(text: string): string {
 
 const MAX_THINKING_CHARS = 6_000;
 
+/**
+ * Normalizes provider token counts so hidden reasoning/thinking tokens
+ * (included in totalTokens by Gemini/o-series endpoints) are accounted for in
+ * completionTokens rather than becoming an unattributed remainder later.
+ */
+export function normalizeTokenUsage(
+  usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number } | null,
+): { promptTokens: number; completionTokens: number; totalTokens: number } {
+  const promptTokens = Math.max(0, usage?.promptTokens ?? 0);
+  const rawCompletion = Math.max(0, usage?.completionTokens ?? 0);
+  const totalTokens = Math.max(promptTokens + rawCompletion, usage?.totalTokens ?? 0);
+  const completionTokens = Math.max(rawCompletion, totalTokens - promptTokens);
+  return { promptTokens, completionTokens, totalTokens };
+}
+
 function noteUsage(
+  provider: string | undefined,
   model: string | undefined,
   usage: { promptTokens: number; completionTokens: number; totalTokens: number },
   content: string,
@@ -61,11 +78,10 @@ function noteUsage(
   const s = stepUsage.getStore();
   if (!s) return;
   s.calls++;
-  const prompt = Math.max(0, usage.promptTokens);
-  const completion = Math.max(0, usage.completionTokens);
+  const { promptTokens: prompt, completionTokens: completion, totalTokens: total } = normalizeTokenUsage(usage);
   s.promptTokens += prompt;
   s.completionTokens += completion;
-  s.tokens += Math.max(0, usage.totalTokens || prompt + completion);
+  s.tokens += total;
   if (keyTier === "free") {
     s.freePromptTokens += prompt;
     s.freeCompletionTokens += completion;
@@ -74,6 +90,10 @@ function noteUsage(
     s.paidCompletionTokens += completion;
   }
   if (model) s.models.add(model);
+  if (provider) {
+    s.providers ??= new Set();
+    s.providers.add(provider);
+  }
   const t = extractThinking(content);
   if (t) {
     const used = s.thinking.reduce((n, x) => n + x.length, 0);
@@ -101,6 +121,7 @@ interface CallMeta {
   keyTier?: "free" | "paid";
   model?: string;
   attempt: number;
+  onUsage?: (usage: { promptTokens: number; completionTokens: number; totalTokens: number }) => void;
 }
 
 function startGeneration(meta: CallMeta, params: GenerationParams, stream: boolean) {
@@ -141,6 +162,16 @@ function failGeneration(gen: ReturnType<typeof startGeneration>, err: unknown) {
   gen.end();
 }
 
+/** Rough token estimate when a stream or provider omits usage counts. */
+const estimateTokens = (chars: number) => Math.ceil(chars / 4);
+
+function countMessageChars(messages: LLMMessage[]): number {
+  return messages.reduce((total, m) => {
+    if (typeof m.content === "string") return total + m.content.length;
+    return total + m.content.reduce((n, p) => n + (p.type === "text" ? p.text.length : 1024), 0);
+  }, 0);
+}
+
 export async function tracedGenerate(
   meta: CallMeta,
   params: GenerationParams,
@@ -149,21 +180,38 @@ export async function tracedGenerate(
   const gen = startGeneration(meta, params, false);
   try {
     const res = await call();
-    const promptTokens = res.usage?.promptTokens ?? 0;
-    const completionTokens = res.usage?.completionTokens ?? 0;
-    const totalTokens = res.usage?.totalTokens ?? promptTokens + completionTokens;
+    const normalized = normalizeTokenUsage(res.usage);
+    let { promptTokens, completionTokens, totalTokens } = normalized;
+    let usageEstimated = false;
+    if (totalTokens <= 0 && (res.content.length > 0 || params.messages.length > 0)) {
+      promptTokens =
+        normalized.promptTokens > 0
+          ? normalized.promptTokens
+          : estimateTokens(countMessageChars(params.messages));
+      completionTokens =
+        normalized.completionTokens > 0
+          ? normalized.completionTokens
+          : estimateTokens(res.content.length);
+      totalTokens = promptTokens + completionTokens;
+      usageEstimated = totalTokens > 0;
+    }
     noteUsage(
+      meta.provider,
       meta.model,
       { promptTokens, completionTokens, totalTokens },
       res.content,
       meta.keyTier ?? "paid",
     );
+    meta.onUsage?.({ promptTokens, completionTokens, totalTokens });
     gen?.update({
       output: captureContent() ? res.content : undefined,
-      usageDetails: res.usage
+      usageDetails: totalTokens > 0
         ? { input: promptTokens, output: completionTokens, total: totalTokens }
         : undefined,
-      metadata: { finishReason: res.finishReason },
+      metadata: {
+        finishReason: res.finishReason,
+        ...(usageEstimated ? { usageEstimated: true } : {}),
+      },
     });
     gen?.end();
     return res;
@@ -172,9 +220,6 @@ export async function tracedGenerate(
     throw err;
   }
 }
-
-/** Rough token estimate for streams, which don't report usage. */
-const estimateTokens = (chars: number) => Math.ceil(chars / 4);
 
 export async function* tracedStream(
   meta: CallMeta,
@@ -193,15 +238,16 @@ export async function* tracedStream(
       out += t;
       yield t;
     }
-    const inChars = params.messages.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : 0), 0);
-    const promptTokens = estimateTokens(inChars);
+    const promptTokens = estimateTokens(countMessageChars(params.messages));
     const completionTokens = estimateTokens(out.length);
     noteUsage(
+      meta.provider,
       meta.model,
       { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens },
       out,
       meta.keyTier ?? "paid",
     );
+    meta.onUsage?.({ promptTokens, completionTokens, totalTokens: promptTokens + completionTokens });
     gen?.update({
       output: captureContent() ? out : undefined,
       usageDetails: { input: promptTokens, output: completionTokens },
