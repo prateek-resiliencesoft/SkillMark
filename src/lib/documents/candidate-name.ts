@@ -337,6 +337,85 @@ export function cleanInterviewTitle(title: string | null | undefined): string {
   return t;
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function endsWithPhrase(haystack: string, needle: string): boolean {
+  if (!needle) return false;
+  const h = haystack.toLowerCase();
+  const n = needle.toLowerCase();
+  if (!h.endsWith(n)) return false;
+  if (h.length === n.length) return true;
+  const prevChar = h[h.length - n.length - 1]!;
+  return /[\s,.:;·•\-–—(/]/.test(prevChar);
+}
+
+/**
+ * Clean interview title for spoken AI prompts and batch title deduplication.
+ * Reuses `cleanInterviewTitle`, strips trailing `· <candidateName>`, collapses
+ * repeated segments (`X · X` or `X, X`), removes `<role> at <name>` when the
+ * candidate name is known, strips `·`/`•` separators, and never returns empty
+ * for a non-empty input.
+ */
+export function spokenInterviewTitle(
+  title: string | null | undefined,
+  candidateName?: string | null,
+): string {
+  const raw = (title ?? "").trim();
+  if (!raw) return "";
+
+  const cleaned = cleanInterviewTitle(raw);
+  const rawParts = cleaned
+    .split(/\s*[·•]\s*/)
+    .map((p) => p.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+
+  const parts: string[] = [];
+  for (const p of rawParts) {
+    const prev = parts[parts.length - 1];
+    if (prev && prev.toLowerCase() === p.toLowerCase()) continue;
+    parts.push(p);
+  }
+
+  const normName = candidateName?.replace(/\s+/g, " ").trim() ?? "";
+
+  while (parts.length >= 2) {
+    const tail = parts[parts.length - 1]!;
+    const prev = parts[parts.length - 2]!;
+    if (normName && tail.toLowerCase() === normName.toLowerCase()) {
+      parts.pop();
+      continue;
+    }
+    if (endsWithPhrase(prev, tail)) {
+      parts.pop();
+      continue;
+    }
+    break;
+  }
+
+  let out = parts.join(" ").replace(/\s+/g, " ").trim();
+
+  // Collapse repeated trailing comma phrase ("X, X" or "... at Name, Name").
+  const commaIdx = out.lastIndexOf(",");
+  if (commaIdx > 0) {
+    const before = out.slice(0, commaIdx).trim();
+    const after = out.slice(commaIdx + 1).trim();
+    if (after && endsWithPhrase(before, after)) {
+      out = before;
+    }
+  }
+
+  if (normName) {
+    const namePattern = normName.split(/\s+/).map(escapeRegExp).join("\\s+");
+    const suffixRe = new RegExp(`(?:\\s+(?:at|for)\\s+|\\s*[-–—:,]\\s*)${namePattern}$`, "i");
+    out = out.replace(suffixRe, "").trim();
+  }
+
+  out = out.replace(/[·•]+/g, " ").replace(/\s+/g, " ").trim();
+  return out || raw;
+}
+
 /** Resolve a usable person name for batch create; never returns page-marker junk. */
 export function sanitizeContactName(opts: {
   name?: string | null;
