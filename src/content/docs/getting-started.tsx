@@ -9,7 +9,7 @@ export const gettingStartedArticles: DocArticle[] = [
   {
     slug: "what-is-resiliencesoft-interview",
     categorySlug: "getting-started",
-    title: "What is ResilienceSoft Interview?",
+    title: "What is ResilienceSoft Interview AI?",
     description: "AI-powered interview platform for hiring, research, and practice",
     audience: "both",
     order: 1,
@@ -17,7 +17,7 @@ export const gettingStartedArticles: DocArticle[] = [
       <>
         <h2>Product Overview</h2>
         <p>
-          ResilienceSoft Interview is an AI-powered interview platform that conducts structured interviews autonomously. You design an interview, share a link, and ResilienceSoft Interview handles the conversation — asking questions, probing with follow-ups, and generating detailed analysis when the session is complete.
+          ResilienceSoft Interview AI is an AI-powered interview platform that conducts structured interviews autonomously. You design an interview, share a link, and ResilienceSoft Interview AI handles the conversation — asking questions, probing with follow-ups, and generating detailed analysis when the session is complete.
         </p>
 
         <h3>Key Features</h3>
@@ -37,8 +37,17 @@ export const gettingStartedArticles: DocArticle[] = [
           <DocFeature title="AI Interview Generator">
             Describe your goals in plain language and the AI generates a full interview with questions, assessment criteria, and recommended settings.
           </DocFeature>
+          <DocFeature title="Bulk Hiring with Batches">
+            Upload up to 200 CVs, let AI read each one and generate a tailored interview per candidate, then send invites over Email and WhatsApp in one go.
+          </DocFeature>
+          <DocFeature title="Round 2 Live Panel Interviews">
+            Approve strong candidates and run a live video round with your panel, a shared code editor and whiteboard, live transcript, AI Copilot suggestions and scorecards.
+          </DocFeature>
+          <DocFeature title="AI Assistant">
+            Press <code>Ctrl/Cmd + /</code> anywhere in the app to ask questions, search these docs, review sessions, or create batches and interviews with your approval.
+          </DocFeature>
           <DocFeature title="Team Collaboration">
-            Share interviews and results across your organization. Multiple team members can create interviews, review sessions, and export reports.
+            Share interviews and results across your organization. Role presets and per-member permissions control who can view, create, decide and manage.
           </DocFeature>
         </DocFeatureGrid>
 
@@ -78,10 +87,14 @@ export const gettingStartedArticles: DocArticle[] = [
 
         <DocSteps>
           <DocStep step={1} title="Create or Join an Organization">
-            <p>Organizations group your projects and team members. Create one or join an existing one via invite link.</p>
+            <p>Organizations group your projects and team members. If you have none, you are taken to <strong>Name your organization</strong> to create one. If you were invited, accept the invite from <strong>Organizations</strong> (or the invite link).</p>
           </DocStep>
-          <DocStep step={2} title="Create Your First Project">
-            <p>Projects contain your interviews, sessions, and question library.</p>
+          <DocStep step={2} title="Choose an Organization After Login">
+            <p>When you belong to one or more organizations, every fresh login shows <strong>Choose an organization</strong>. Your most recent one is marked <strong>Last used</strong>, and each card shows member, project and interview counts. With more than four organizations a search box appears.</p>
+            <DocImage src="/images/docs/org-picker.webp" alt="Choose an organization screen with the last used organization highlighted" />
+          </DocStep>
+          <DocStep step={3} title="Create Your First Project">
+            <p>Projects contain your interviews, batches, sessions, and question library. A <strong>Default</strong> project is created with every new organization.</p>
           </DocStep>
         </DocSteps>
 
@@ -98,18 +111,29 @@ export const gettingStartedArticles: DocArticle[] = [
         <ul>
           <li><strong>Dashboard</strong> — Activity overview, recent sessions, and quick actions</li>
           <li><strong>Interviews</strong> — Create and manage interview templates</li>
-          <li><strong>Sessions</strong> — View and track individual interview sessions</li>
+          <li><strong>Batches</strong> — Bulk interviews generated from candidate CVs</li>
+          <li><strong>Sessions</strong> — Every candidate session across your interviews, with decisions and export</li>
           <li><strong>Questions</strong> — Browse and reuse your question library</li>
+          <li><strong>Interview Form Integration</strong>, <strong>Integrations</strong> and <strong>API</strong> — hosted application forms, email / WhatsApp / webhook setup, API keys and MCP</li>
+        </ul>
+
+        <h3>Project Settings</h3>
+        <ul>
+          <li><strong>General</strong> — project name, description and the WhatsApp contact number used for follow-ups</li>
+          <li><strong>Members</strong> and <strong>Access</strong> — who is in the project and what each person can do</li>
+          <li><strong>API Keys</strong> and <strong>AI Settings</strong> — developer keys and your own AI provider keys</li>
+          <li><strong>Organizations</strong> — switch organizations and manage projects</li>
         </ul>
 
         <h3>Organization Pages</h3>
-        <p>
-          Organization-level pages are accessible from the sidebar:
-        </p>
         <ul>
-          <li><strong>Usage</strong> — Monitor AI tokens, session hours, and template usage</li>
-          <li><strong>Usage</strong> — Monitor your resource consumption</li>
+          <li><strong>Usage</strong> — interview templates, session time and people over the last 7, 30 or 90 days</li>
+          <li><strong>Status</strong> — live uptime of the platform services</li>
         </ul>
+
+        <DocCallout variant="info" title="Round 2 and the AI Assistant">
+          Round 2 panel interviews are opened from an approved Round 1 result, or by pressing <code>Ctrl/Cmd + K</code> and choosing <strong>Round 2 Panel Interviews</strong>. The <strong>Ask AI</strong> button in the top bar opens the assistant.
+        </DocCallout>
 
         <h3>Switching Projects</h3>
         <p>
