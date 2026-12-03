@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { memoriesDeleteViaClient, memoriesListViaClient, memoriesSaveViaClient } from "@/lib/assistant/client";
+import { validateMemoryFact } from "@/lib/assistant/guardrails";
 import { assistantAudienceFromQuery, authorizeAssistantRequest } from "@/lib/assistant/http-auth";
 
 export const runtime = "nodejs";
@@ -26,10 +27,12 @@ const SaveMemoryBody = z.object({
 export async function POST(req: Request) {
   const parsed = SaveMemoryBody.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Invalid memory payload" }, { status: 400 });
+  const guard = validateMemoryFact(parsed.data.fact);
+  if (!guard.ok) return NextResponse.json({ error: guard.reason }, { status: 400 });
   const audience = assistantAudienceFromQuery(parsed.data.audience);
   const auth = await authorizeAssistantRequest(req, { orgId: parsed.data.orgId, audience });
   if (auth instanceof NextResponse) return auth;
-  return NextResponse.json(await memoriesSaveViaClient(auth.caller, parsed.data));
+  return NextResponse.json(await memoriesSaveViaClient(auth.caller, { ...parsed.data, fact: guard.sanitized }));
 }
 
 export async function DELETE(req: Request) {

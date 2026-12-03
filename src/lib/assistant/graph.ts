@@ -11,6 +11,14 @@ import {
 } from "./context-budget";
 import { hybridSearchKnowledge, indexGlobalKnowledge } from "./knowledge";
 import {
+  extractUuidsFromValues,
+  runExecutionRails,
+  runInputAndDialogRails,
+  runOutputRails,
+  runRetrievalRails,
+  type GuardrailDecision,
+} from "./guardrails";
+import {
   buildProviderOrder,
   runToolCapableTurn,
   type AdapterMessage,
@@ -101,8 +109,8 @@ function buildSystemPrompt(opts: {
     "- Never invent API fields, metrics, IDs, or documentation details. Use `search_docs` for how-to/API questions and read tools for live workspace facts.",
     "- Answer mode: cite doc/API links with markdown links like [Title](/docs/...). Guide mode: suggest concrete next steps and deep links (`navigate_to`).",
     "- Agent mode: read tools run immediately; write/bulk/destructive actions ALWAYS trigger a user Confirmation Card before taking effect. Never claim a write happened until the user approves it.",
-    "- Clarification: If the user's message is unclear, incomplete, gibberish, or a stray typo/character, do NOT call tools (including `save_memory`) or reply with \"Done.\" — say you didn't understand what they are asking and ask a brief clarifying question.",
-    "- Action confirmations: Never reply with only \"Done.\". State specifically what was completed (for example, after `save_memory`, confirm what was recorded and added to memory, such as \"Recorded and added to memory: ...\").",
+    "- Typos and unclear requests: Always speak directly to the user in second person (\"you\"); never output third-person self-narration (such as \"The user's input...\" or \"I need to ask...\"). If a short message looks like a minor typo for a product area (e.g. \"settins\" for \"settings\" or \"sessins\" for \"sessions\"), ask directly if they meant that area and offer the next step (for example, \"Did you mean Settings? What would you like to check or configure?\"). If genuinely ambiguous, briefly ask what they would like help with.",
+    "- Action confirmations: State specifically what was completed (for example, after `save_memory`, confirm what was recorded and added to memory, such as \"Recorded and added to memory: ...\"); never reply with just \"Done.\".",
     "- If the user uploaded CVs, extract their profiles/IDs from attachments and prepare `create_batch_from_cvs` cleanly (confirm target project & interview if unclear, or infer from page context).",
     "- Formatting: Use GitHub-flavored markdown. Present lists of records (sessions, candidates, batches, errors) as a markdown table with short headers such as Candidate | Status | Score | Completed | Link, put the candidate name and the full session UUID in separate columns, never use HTML tags such as `<br>`, write unknown values as `—`, and give links as `[View](/path)` inside the table. Use short `##` headings and bullets for the rest. Never write a 'Suggested Next Steps' section in the answer body.",
     "- Follow-ups: End every answer with exactly one line `<suggestions>[\"...\",\"...\"]</suggestions>` holding 2-4 short (max 8 words) imperative commands the user could send next, phrased as user requests (for example \"Show transcript for the completed session\"). Omit it only for errors and pure confirmations.",
@@ -179,11 +187,14 @@ function buildUnclearInputReply(userMessage: string, audience: AssistantCallerCo
   ].join("\n\n");
 }
 
+const META_REASONING_LEAK_RE =
+  /\bthe\s+user(?:'s)?\s+(?:input|message|prompt|query|request)\b|\b(?:i\s+(?:need|should|must|will)\s+(?:ask\s+a\s+brief\s+clarifying\s+question|not\s+call\s+tools|reply\s+instead)|instead\s+of\s+(?:executing|calling)\s+tools|replying\s+with\s+["']?done\.?["']?|according\s+to\s+(?:my|the)\s+(?:system\s+)?instructions)\b/i;
+
 function normalizeModelText(raw: string, smallTalk: boolean): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
   const { body } = splitSuggestions(trimmed);
-  if (!smallTalk && (!body || /^done[.!]*$/i.test(body))) return "";
+  if (!smallTalk && (!body || /^done[.!]*$/i.test(body) || META_REASONING_LEAK_RE.test(body))) return "";
   return trimmed;
 }
 
@@ -191,14 +202,25 @@ function buildEmptyReplyFallback(opts: {
   toolCalls: AssistantToolCallRecord[];
   pendingAction: PendingActionCard | null;
   smallTalk: boolean;
+  userMessage?: string;
+  audience?: AssistantCallerContext["audience"];
 }): string {
   if (opts.pendingAction) {
     return `Please review and approve **${opts.pendingAction.title}** below to proceed.`;
   }
   if (!opts.toolCalls.length) {
-    return opts.smallTalk
-      ? "Hi! How can I help you in ResilienceSoft Interview AI?"
+    if (opts.smallTalk) {
+      return "Hi! How can I help you in ResilienceSoft Interview AI?";
+    }
+    const suggestions =
+      opts.audience === "admin"
+        ? ["Summarize open error spikes", "Show bug triage clusters", "Check platform overview"]
+        : ["Open AI Settings", "Check my workspace setup", "Summarize recent sessions"];
+    const snippet = opts.userMessage?.trim().slice(0, 32);
+    const intro = snippet
+      ? `I'm not sure what you're asking from "${snippet}". Could you clarify what you'd like help with?`
       : "I didn't understand what you're asking, or I couldn't generate a response. Could you clarify what you'd like help with?";
+    return `${intro}\n\n<suggestions>${JSON.stringify(suggestions)}</suggestions>`;
   }
 
   const doneCalls = opts.toolCalls.filter((t) => t.status === "done");
@@ -255,7 +277,7 @@ function runMetaTool(
   if (toolName === "search_docs") {
     return (async () => {
       await ctx.kbReady;
-      const hits = await hybridSearchKnowledge(
+      const rawHits = await hybridSearchKnowledge(
         ctx.store,
         String(args.query ?? ""),
         {
@@ -266,6 +288,7 @@ function runMetaTool(
         },
         ctx.candidates,
       );
+      const { hits } = runRetrievalRails({ hits: rawHits });
       for (const h of hits) {
         if (!ctx.citations.some((c) => c.id === h.id)) ctx.citations.push(h);
       }
@@ -341,6 +364,17 @@ function candidatesOrEmpty(candidates: ProviderCandidate[]): ProviderCandidate[]
   return candidates ?? [];
 }
 
+function extractToolUrls(messages: AdapterMessage[]): string[] {
+  const urls = new Set<string>();
+  for (const m of messages) {
+    if (m.role !== "tool") continue;
+    for (const hit of m.content.matchAll(/"url"\s*:\s*"(\/[^"]+)"/g)) {
+      urls.add(hit[1]);
+    }
+  }
+  return Array.from(urls);
+}
+
 export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAssistantOutput> {
   const { store, caller, page, emit, candidates } = input;
   const hasAttachments = Boolean(input.attachments?.length);
@@ -349,19 +383,13 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
   const unclear = isUnclearInput(input.userMessage, hasAttachments, hasPriorAssistantTurn);
   const smallTalk = !unclear && isSmallTalk(input.userMessage, hasAttachments);
 
-  // Auto-name brand new thread from first meaningful user prompt cleanly.
-  if (!unclear && input.thread.title === "New conversation" && input.userMessage.trim()) {
-    store.updateThreadTitle(input.thread.id, caller.userId, input.userMessage.trim().slice(0, 72));
-  }
-
-  const savedUserMsg = store.appendMessage(input.thread.id, {
-    role: "user",
-    content: input.userMessage,
-    attachments: input.attachments,
-  });
-  let currentThread = store.getThread(input.thread.id, caller.userId, caller.orgId, caller.audience) ?? input.thread;
-
   if (unclear) {
+    const savedUserMsg = store.appendMessage(input.thread.id, {
+      role: "user",
+      content: input.userMessage,
+      attachments: input.attachments,
+    });
+    let currentThread = store.getThread(input.thread.id, caller.userId, caller.orgId, caller.audience) ?? input.thread;
     const savedAssistantMsg = store.appendMessage(currentThread.id, {
       role: "assistant",
       content: buildUnclearInputReply(input.userMessage, caller.audience),
@@ -388,6 +416,7 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
   let kbReady: Promise<unknown> = Promise.resolve();
   let traceId: string | null = null;
   let totalTokens = 0;
+  let loadedMemories: Array<{ id: string; scope: string; category: string; fact: string }> = [];
 
   const pushStep = (s: ReasoningStep) => {
     const idx = steps.findIndex((x) => x.id === s.id);
@@ -395,6 +424,85 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
     else steps.push(s);
     emit?.({ type: "step", step: { ...s } });
   };
+
+  const recordGuardrailOutcome = (d: GuardrailDecision, threadId: string) => {
+    if (d.action === "allow" && !d.usedJudge) return;
+    const status = d.action === "block" ? "denied" : "ok";
+    store.recordToolAudit({
+      threadId,
+      userId: caller.userId,
+      orgId: caller.orgId,
+      audience: caller.audience,
+      toolName: `guardrail:${d.stage}:${d.category ?? "policy"}`,
+      mode: "meta",
+      status,
+      latencyMs: 0,
+      resultSummary: d.reason?.slice(0, 200) ?? `${d.stage} ${d.action}`,
+      traceId,
+    });
+    pushStep({
+      id: `guardrail:${d.stage}:${randomUUID().slice(0, 6)}`,
+      node: `guardrail:${d.stage}`,
+      label: d.action === "block" ? `Blocked by ${d.stage} guardrail` : `Safety check (${d.stage})`,
+      status: "done",
+      detail: d.reason,
+      tokens: d.tokensUsed || undefined,
+      startedAt: Date.now(),
+      ms: 0,
+    });
+  };
+
+  const inputOutcome = await runInputAndDialogRails({
+    userMessage: input.userMessage,
+    attachments: input.attachments,
+    caller,
+    hasPriorAssistantTurn,
+    isSmallTalk: smallTalk,
+    candidates,
+    llmDeps: input.llmDeps,
+    signal: input.signal,
+  });
+  totalTokens += inputOutcome.decision.tokensUsed ?? 0;
+
+  // Auto-name brand new thread from first meaningful allowed user prompt cleanly.
+  if (
+    inputOutcome.decision.action !== "block" &&
+    input.thread.title === "New conversation" &&
+    inputOutcome.sanitizedMessage.trim()
+  ) {
+    store.updateThreadTitle(input.thread.id, caller.userId, inputOutcome.sanitizedMessage.trim().slice(0, 72));
+  }
+
+  const savedUserMsg = store.appendMessage(input.thread.id, {
+    role: "user",
+    content: inputOutcome.sanitizedMessage,
+    attachments: inputOutcome.sanitizedAttachments,
+  });
+  let currentThread = store.getThread(input.thread.id, caller.userId, caller.orgId, caller.audience) ?? input.thread;
+
+  recordGuardrailOutcome(inputOutcome.decision, currentThread.id);
+  if (inputOutcome.decision.action === "block") {
+    const savedAssistantMsg = store.appendMessage(currentThread.id, {
+      role: "assistant",
+      content: inputOutcome.decision.blockedMessage!,
+      steps,
+      toolCalls: [],
+      modelUsed: null,
+      tokens: totalTokens,
+    });
+    currentThread = store.getThread(currentThread.id, caller.userId, caller.orgId, caller.audience) ?? currentThread;
+    const activeAfter = store.listMessages(currentThread.id, { includeCompacted: false });
+    const budget = computeContextBudgetStatus(currentThread, activeAfter, 0);
+    emit?.({ type: "context_status", budget });
+    emit?.({ type: "done", message: savedAssistantMsg, thread: currentThread, budget });
+    return {
+      thread: currentThread,
+      userMessage: savedUserMsg,
+      assistantMessage: savedAssistantMsg,
+      budget,
+      steps,
+    };
+  }
 
   async function withStep<T>(node: string, label: string, fn: () => Promise<{ result: T; detail?: string; thinking?: string; tokens?: number; models?: string[] }>): Promise<T> {
     const s: ReasoningStep = { id: `${node}:${randomUUID().slice(0, 6)}`, node, label, status: "running", startedAt: Date.now() };
@@ -462,8 +570,12 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
         if (!smallTalk) {
           kbReady = indexGlobalKnowledge(store, candidates).catch(() => 0);
         }
-        const memories = store.listMemories({ orgId: caller.orgId, userId: caller.userId, limit: 20 });
-        const memoriesText = memories.map((m) => `- [${m.scope}:${m.category}] (id=${m.id}) ${m.fact}`).join("\n");
+        const rawMemories = store.listMemories({ orgId: caller.orgId, userId: caller.userId, limit: 20 });
+        const guardedMems = runRetrievalRails({ memories: rawMemories });
+        loadedMemories = guardedMems.memories;
+        const memoriesText = guardedMems.memories
+          .map((m) => `- [${m.scope}:${m.category}] (id=${m.id}) ${m.fact}`)
+          .join("\n");
         const systemPrompt = buildSystemPrompt({
           caller,
           page,
@@ -472,10 +584,10 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
         });
         const active = store.listMessages(currentThread.id, { includeCompacted: false });
         const llmMessages = active.map(formatMessageForLlm);
-        const toolDefs = smallTalk ? [] : selectToolsForCaller(caller, page, input.attachments);
+        const toolDefs = smallTalk ? [] : selectToolsForCaller(caller, page, inputOutcome.sanitizedAttachments);
         return {
           result: { systemPrompt, llmMessages, toolDefs, toolCalls: [], citations: [], pendingToolCalls: [], pendingAction: null, finalText: "", modelUsed: null, stepCount: 0 },
-          detail: `${toolDefs.length} authorized tools · ${memories.length} memo note(s)`,
+          detail: `${toolDefs.length} authorized tools · ${guardedMems.memories.length} memo note(s)`,
         };
       });
     })
@@ -554,6 +666,39 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
             content: JSON.stringify({ error: `Invalid tool arguments: ${checked.error}` }),
           });
           newRecords.push({ id: tc.id, name: tc.name, args: tc.args, mode: def.mode, status: "error", resultSummary: checked.error });
+          continue;
+        }
+
+        const execGuard = runExecutionRails(def.name, checked.data, caller);
+        if (execGuard.action === "block") {
+          const reason = execGuard.reason ?? "Blocked by execution guardrail";
+          store.recordToolAudit({
+            threadId: currentThread.id,
+            userId: caller.userId,
+            orgId: caller.orgId,
+            audience: caller.audience,
+            toolName: `guardrail:execution:${execGuard.category ?? "policy"}`,
+            mode: def.mode,
+            status: "denied",
+            latencyMs: 0,
+            argsRedactedJson: JSON.stringify(checked.data),
+            resultSummary: reason.slice(0, 200),
+            traceId,
+          });
+          appendedMsgs.push({
+            role: "tool",
+            toolCallId: tc.id,
+            name: def.name,
+            content: JSON.stringify({ error: reason }),
+          });
+          newRecords.push({
+            id: tc.id,
+            name: def.name,
+            args: checked.data,
+            mode: def.mode,
+            status: "error",
+            resultSummary: reason.slice(0, 120),
+          });
           continue;
         }
 
@@ -700,13 +845,59 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
   });
 
   const normalizedFinalText = normalizeModelText(finalState.finalText ?? "", smallTalk);
-  const finalContent =
+  const candidateContent =
     normalizedFinalText ||
     buildEmptyReplyFallback({
       toolCalls: finalState.toolCalls,
       pendingAction: finalState.pendingAction,
       smallTalk,
+      userMessage: inputOutcome.sanitizedMessage,
+      audience: caller.audience,
     });
+
+  const groundedUrls = [
+    page.pathname,
+    ...finalState.citations.map((c) => c.url),
+    ...extractToolUrls(finalState.llmMessages),
+  ];
+  const groundedUuids = extractUuidsFromValues([
+    page,
+    inputOutcome.sanitizedMessage,
+    ...priorActive,
+    ...loadedMemories,
+    ...finalState.citations,
+    ...finalState.toolCalls,
+    ...finalState.llmMessages.filter((m) => m.role === "tool"),
+  ]);
+  const outputGuard = await runOutputRails({
+    text: candidateContent,
+    userMessage: inputOutcome.sanitizedMessage,
+    caller,
+    page,
+    groundedUrls,
+    groundedUuids,
+    candidates,
+    llmDeps: input.llmDeps,
+    signal: input.signal,
+  });
+  totalTokens += outputGuard.tokensUsed ?? 0;
+  recordGuardrailOutcome(outputGuard, currentThread.id);
+
+  let finalContent = candidateContent;
+  if (outputGuard.action === "block") {
+    finalContent = outputGuard.blockedMessage!;
+  } else if (outputGuard.action === "sanitize" || outputGuard.usedJudge) {
+    const cleaned = normalizeModelText(outputGuard.sanitizedText ?? "", smallTalk);
+    finalContent =
+      cleaned ||
+      buildEmptyReplyFallback({
+        toolCalls: finalState.toolCalls,
+        pendingAction: finalState.pendingAction,
+        smallTalk,
+        userMessage: inputOutcome.sanitizedMessage,
+        audience: caller.audience,
+      });
+  }
 
   const traceUrl = traceId && (caller.orgRole === "OWNER" || caller.orgRole === "ADMIN" || caller.platformRole === "ADMIN")
     ? langfuseTraceUrl(traceId)
@@ -782,6 +973,27 @@ export async function confirmPendingAction(opts: {
     const failed = store.finishPendingAction(actionId, "failed", { error: "Unknown tool" })!;
     store.updateMessagePendingAction(failed.threadId, actionId, failed);
     throw new Error("Unknown tool");
+  }
+
+  const execGuard = runExecutionRails(action.toolName, action.args, caller);
+  if (execGuard.action === "block") {
+    const reason = execGuard.reason ?? "Blocked by execution guardrail";
+    const failed = store.finishPendingAction(actionId, "failed", { error: reason })!;
+    store.updateMessagePendingAction(failed.threadId, actionId, failed);
+    store.recordToolAudit({
+      threadId: failed.threadId,
+      userId: caller.userId,
+      orgId: caller.orgId,
+      audience: caller.audience,
+      toolName: `guardrail:execution:${execGuard.category ?? "policy"}`,
+      mode: "write",
+      status: "denied",
+      latencyMs: 0,
+      argsRedactedJson: JSON.stringify(action.args),
+      resultSummary: reason.slice(0, 200),
+      traceId: null,
+    });
+    throw new Error(reason);
   }
 
   const t0 = Date.now();

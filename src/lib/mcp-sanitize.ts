@@ -59,6 +59,11 @@ function scrubString(s: string): string {
   return s.replace(SECRET_VALUE, "[redacted]");
 }
 
+/** Redact known API key, token, and encrypted-blob patterns from arbitrary text. */
+export function scrubSecretStrings(s: string): string {
+  return scrubString(s);
+}
+
 /**
  * Deep-clone JSON-safe data with secrets removed/redacted.
  * Non-JSON values (bigint, function, undefined) are dropped.
