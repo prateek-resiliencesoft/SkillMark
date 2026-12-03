@@ -96,7 +96,4 @@ export function toAvailableModels(candidates: ProviderCandidate[]): AvailableMod
   return options;
 }
 
-/** Default picker choice: the first model served by a free-tier key, if one is connected. */
-export function pickDefaultFreeModel(models: AvailableModelOption[]): AvailableModelOption | null {
-  return models.find((m) => m.keyTier === "free") ?? null;
-}
+export { pickDefaultFreeModel } from "./default-model";

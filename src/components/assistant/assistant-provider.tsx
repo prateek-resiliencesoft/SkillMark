@@ -17,7 +17,7 @@ import type {
   ContextBudgetStatus,
 } from "@/lib/assistant/types";
 import type { OrbVisualState } from "@/components/ui/ai-thinking-orb";
-import { pickDefaultFreeModel } from "@/lib/assistant/byok";
+import { pickDefaultFreeModel } from "@/lib/assistant/default-model";
 import type { ComposerModelItem } from "@/components/ui/chat-composer";
 import { usePathname } from "next/navigation";
 import {
