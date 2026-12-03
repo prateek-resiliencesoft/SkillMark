@@ -773,13 +773,21 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
     </div>
   );
 
+  // Dragging selected text also fires drag events; only react to real file drags.
+  const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
   const dropHandlers = {
     onDragOver: (e: React.DragEvent) => {
+      if (!hasFiles(e)) return;
       e.preventDefault();
       setDraggingFiles(true);
     },
-    onDragLeave: () => setDraggingFiles(false),
+    onDragLeave: (e: React.DragEvent) => {
+      if (!hasFiles(e)) return;
+      if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+      setDraggingFiles(false);
+    },
     onDrop: (e: React.DragEvent) => {
+      if (!hasFiles(e)) return;
       e.preventDefault();
       setDraggingFiles(false);
       const dropped = Array.from(e.dataTransfer.files ?? []);
