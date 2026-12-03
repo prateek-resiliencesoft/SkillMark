@@ -1,6 +1,7 @@
 import "server-only";
 import { getAssistantInternalSecret } from "./bridge-auth";
 import { computeContextBudgetStatus } from "./context-budget";
+import { buildUsageStep, recordAiRun } from "@/lib/ai/usage-recorder";
 import { confirmPendingAction, runAssistantGraph, runCompactionPass } from "./graph";
 import { indexOrgDocument } from "./knowledge";
 import { getAssistantStore } from "./store";
@@ -37,7 +38,7 @@ async function callSidecarJson<T>(path: string, body: unknown): Promise<T> {
       "x-assistant-secret": secret,
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(45_000),
+    signal: AbortSignal.timeout(90_000),
   });
   const text = await res.text();
   let json: Record<string, unknown> = {};
@@ -140,6 +141,20 @@ export async function proxyOrRunChatStream(opts: {
           signal: opts.signal,
           emit,
           executeRemoteTool: async (name, args) => executeAssistantTool(opts.caller, name, args, opts.user),
+          recordUsage: async (u) => {
+            await recordAiRun({
+              organizationId: u.organizationId,
+              flow: "assistant",
+              userId: u.userId,
+              subject: { type: "assistant_thread", id: u.threadId },
+              status: u.status,
+              steps: u.steps,
+              tokens: u.tokens,
+              error: u.error ?? null,
+              startedAt: u.startedAt,
+              endedAt: u.endedAt,
+            });
+          },
         });
       } catch (err) {
         emit({ type: "error", error: err instanceof Error ? err.message : "Assistant error" });
@@ -221,7 +236,13 @@ export async function compactThreadViaClient(
   reset = false,
 ) {
   if (assistantServiceUrl()) {
-    return callSidecarJson("/v1/threads/compact", { caller, threadId, candidates, reset });
+    return callSidecarJson("/v1/threads/compact", {
+      caller,
+      threadId,
+      candidates,
+      reset,
+      appToolUrl: appCallbackUrl(),
+    });
   }
   const store = getAssistantStore();
   const thread = store.getThread(threadId, caller.userId, caller.orgId, caller.audience);
@@ -231,7 +252,33 @@ export async function compactThreadViaClient(
     const updated = store.getThread(thread.id, caller.userId, caller.orgId, caller.audience)!;
     return { reset: true, thread: updated, budget: computeContextBudgetStatus(updated, [], 800) };
   }
+  const startedAt = new Date().toISOString();
   const comp = await runCompactionPass({ store, thread, candidates });
+  if (comp.compacted && comp.tokens > 0 && caller.orgId && comp.providerUsed && comp.modelUsed) {
+    await recordAiRun({
+      organizationId: caller.orgId,
+      flow: "assistant",
+      userId: caller.userId,
+      subject: { type: "assistant_thread", id: thread.id },
+      status: "done",
+      steps: [
+        buildUsageStep({
+          id: "compact_context#1",
+          node: "compact_context",
+          label: "Assistant compaction",
+          provider: comp.providerUsed,
+          model: comp.modelUsed,
+          keyTier: comp.keyTier ?? "paid",
+          promptTokens: comp.promptTokens,
+          completionTokens: comp.completionTokens,
+          totalTokens: comp.tokens,
+        }),
+      ],
+      tokens: comp.tokens,
+      startedAt,
+      endedAt: new Date().toISOString(),
+    }).catch(() => undefined);
+  }
   const active = store.listMessages(comp.thread.id, { includeCompacted: false });
   return {
     compacted: comp.compacted,
@@ -294,8 +341,31 @@ export async function indexUploadedCvViaClient(opts: {
   candidates: ProviderCandidate[];
 }) {
   if (assistantServiceUrl()) {
-    await callSidecarJson("/v1/knowledge/index-doc", opts).catch(() => undefined);
+    await callSidecarJson("/v1/knowledge/index-doc", { ...opts, appToolUrl: appCallbackUrl() }).catch(() => undefined);
     return;
   }
-  await indexOrgDocument(getAssistantStore(), opts, opts.candidates).catch(() => undefined);
+  const startedAt = new Date().toISOString();
+  await indexOrgDocument(getAssistantStore(), opts, opts.candidates, async (u) => {
+    await recordAiRun({
+      organizationId: opts.organizationId,
+      flow: "assistant",
+      subject: { type: "knowledge_doc", id: opts.id },
+      status: "done",
+      steps: [
+        buildUsageStep({
+          id: "embed_doc#1",
+          node: "embed_doc",
+          label: "Knowledge document embedding",
+          provider: u.provider,
+          model: u.model,
+          keyTier: u.keyTier,
+          promptTokens: u.promptTokens,
+          totalTokens: u.totalTokens,
+        }),
+      ],
+      tokens: u.totalTokens,
+      startedAt,
+      endedAt: new Date().toISOString(),
+    });
+  }).catch(() => undefined);
 }

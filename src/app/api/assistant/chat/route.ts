@@ -8,6 +8,7 @@ import type { AssistantAttachment, AssistantPageContext } from "@/lib/assistant/
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 
 const ChatBody = z.object({
   threadId: z.string().uuid().nullable().optional(),

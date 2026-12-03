@@ -23,6 +23,7 @@ import {
     ExternalLink,
     FileText,
     MessageSquare,
+    Sparkles,
     Users,
 } from "lucide-react";
 import Link from "next/link";
@@ -702,7 +703,7 @@ export default function UsagePage() {
           ))}
         </div>
       ) : data ? (
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <UsageRing
             used={data.templates.used}
             limit={data.templates.limit ?? null}
@@ -726,6 +727,13 @@ export default function UsagePage() {
             icon={Users}
             hideProgress={data.seats.limit == null}
           />
+          <UsageRing
+            used={data.ai?.tokens ?? 0}
+            limit={null}
+            label={isZh ? "AI Token" : "AI Tokens"}
+            icon={Sparkles}
+            hideProgress
+          />
         </div>
       ) : null}
 
@@ -740,6 +748,42 @@ export default function UsagePage() {
         </div>
       ) : data?.daily ? (
         <div className="space-y-8">
+          <UsageDetailSection
+            title={isZh ? "AI 使用量" : "AI Token Usage"}
+            description={
+              isZh
+                ? "统计所有已记录的 AI 运行，涵盖问题生成、一二面、报告评分、简历解析、语音转写与 AI 助手。"
+                : "Tracks AI token consumption across providers (Gemini, Groq, OpenAI, etc.), covering question generation, Round 1 & 2 interviews, reports, CV parsing, transcription, and Assistant."
+            }
+            extraContent={
+              data.ai?.byProvider?.length ? (
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {data.ai.byProvider.map((p) => (
+                    <Badge key={p.provider} variant="secondary" className="gap-1.5 font-normal capitalize">
+                      <span>{p.provider}</span>
+                      <span className="tabular-nums text-muted-foreground">
+                        {p.tokens.toLocaleString()} tok
+                      </span>
+                    </Badge>
+                  ))}
+                </div>
+              ) : null
+            }
+            infoLinks={[
+              {
+                label: isZh ? "查看详细 AI 用量与费用" : "Open full AI Usage & Provider breakdown",
+                href: "/settings/ai/usage",
+              },
+            ]}
+            chartTitle={isZh ? "AI Token" : "AI Tokens"}
+            chartSubtitle={isZh ? "每日 AI Token 消耗" : "AI tokens consumed per day"}
+            total={`${(data.ai?.tokens ?? 0).toLocaleString()} tok`}
+            data={data.daily}
+            dataKey="aiTokens"
+            color="hsl(217, 91%, 60%)"
+            yLabel="tok"
+          />
+
           <UsageDetailSection
             title={isZh ? "会话时长" : "Session Time"}
             description={

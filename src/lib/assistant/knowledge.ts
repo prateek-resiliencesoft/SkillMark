@@ -17,13 +17,22 @@ export function qdrantBaseUrl(): string | null {
   return url ? url.replace(/\/+$/, "") : null;
 }
 
+export interface EmbeddingUsage {
+  provider: string;
+  model: string;
+  keyTier: "free" | "paid";
+  promptTokens: number;
+  totalTokens: number;
+}
+
 export async function embedTexts(
   texts: string[],
   candidates: ProviderCandidate[] = [],
   signal?: AbortSignal,
-): Promise<{ vectors: number[][]; dim: number } | null> {
+): Promise<{ vectors: number[][]; dim: number; usage?: EmbeddingUsage } | null> {
   if (!texts.length) return null;
   const bounded = texts.map((t) => t.slice(0, 8_000));
+  const fallbackPromptTokens = Math.max(1, Math.ceil(bounded.reduce((n, t) => n + t.length, 0) / 4));
 
   for (const c of candidates) {
     if (c.provider === "openai" && c.apiKey) {
@@ -38,10 +47,25 @@ export async function embedTexts(
           signal: signal ?? AbortSignal.timeout(8_000),
         });
         if (!res.ok) continue;
-        const json = (await res.json()) as { data?: Array<{ embedding: number[] }> };
+        const json = (await res.json()) as {
+          data?: Array<{ embedding: number[] }>;
+          usage?: { prompt_tokens?: number; total_tokens?: number };
+        };
         const vectors = json.data?.map((d) => d.embedding) ?? [];
         if (vectors.length === bounded.length && vectors[0]?.length) {
-          return { vectors, dim: vectors[0].length };
+          const promptTokens = json.usage?.prompt_tokens ?? json.usage?.total_tokens ?? fallbackPromptTokens;
+          const totalTokens = json.usage?.total_tokens ?? promptTokens;
+          return {
+            vectors,
+            dim: vectors[0].length,
+            usage: {
+              provider: "openai",
+              model: "text-embedding-3-small",
+              keyTier: c.keyTier,
+              promptTokens,
+              totalTokens,
+            },
+          };
         }
       } catch {
         // try next embedding-capable key
@@ -64,7 +88,17 @@ export async function embedTexts(
           vectors.push(json.embedding.values);
         }
         if (vectors.length === bounded.length && vectors[0]?.length) {
-          return { vectors, dim: vectors[0].length };
+          return {
+            vectors,
+            dim: vectors[0].length,
+            usage: {
+              provider: "gemini",
+              model: "text-embedding-004",
+              keyTier: c.keyTier,
+              promptTokens: fallbackPromptTokens,
+              totalTokens: fallbackPromptTokens,
+            },
+          };
         }
       } catch {
         // try next embedding-capable key
@@ -139,6 +173,7 @@ async function ensureQdrantCollection(baseUrl: string, collection: string, dim: 
 async function upsertQdrantDocs(
   docs: KbDocInput[],
   candidates: ProviderCandidate[],
+  onUsage?: (usage: EmbeddingUsage) => void | Promise<void>,
 ): Promise<void> {
   const baseUrl = qdrantBaseUrl();
   if (!baseUrl || !docs.length) return;
@@ -147,6 +182,7 @@ async function upsertQdrantDocs(
     candidates,
   );
   if (!embedded) return;
+  if (embedded.usage) await onUsage?.(embedded.usage);
 
   const collection = `resiliencesoft_interview_ai_kb_${embedded.dim}`;
   const ok = await ensureQdrantCollection(baseUrl, collection, embedded.dim);
@@ -180,11 +216,13 @@ async function searchQdrant(
   query: string,
   filter: { audience: AssistantAudience; organizationId?: string | null; projectIds?: string[]; limit?: number },
   candidates: ProviderCandidate[],
+  onUsage?: (usage: EmbeddingUsage) => void | Promise<void>,
 ): Promise<Array<DocCitation & { score: number }>> {
   const baseUrl = qdrantBaseUrl();
   if (!baseUrl || !candidates.length) return [];
   const embedded = await embedTexts([query], candidates);
   if (!embedded) return [];
+  if (embedded.usage) await onUsage?.(embedded.usage);
 
   const collection = `resiliencesoft_interview_ai_kb_${embedded.dim}`;
   try {
@@ -266,6 +304,7 @@ export async function indexOrgDocument(
   store: AssistantStore,
   doc: Omit<KbDocInput, "scope" | "audience" | "source"> & { source?: DocCitation["source"] },
   candidates: ProviderCandidate[] = [],
+  onUsage?: (usage: EmbeddingUsage) => void | Promise<void>,
 ): Promise<void> {
   const full: KbDocInput = {
     ...doc,
@@ -274,7 +313,7 @@ export async function indexOrgDocument(
     source: doc.source ?? "org_knowledge",
   };
   store.upsertKbDocs([full]);
-  await upsertQdrantDocs([full], candidates);
+  await upsertQdrantDocs([full], candidates, onUsage);
 }
 
 export async function hybridSearchKnowledge(
@@ -282,11 +321,12 @@ export async function hybridSearchKnowledge(
   query: string,
   filter: { audience: AssistantAudience; organizationId?: string | null; projectIds?: string[]; limit?: number },
   candidates: ProviderCandidate[] = [],
+  onUsage?: (usage: EmbeddingUsage) => void | Promise<void>,
 ): Promise<DocCitation[]> {
   const limit = filter.limit ?? 6;
   const [ftsHits, vecHits] = await Promise.all([
     Promise.resolve(store.searchKbFts(query, { ...filter, limit: limit * 2 })),
-    searchQdrant(query, { ...filter, limit: limit * 2 }, candidates),
+    searchQdrant(query, { ...filter, limit: limit * 2 }, candidates, onUsage),
   ]);
   if (!vecHits.length) return ftsHits.slice(0, limit).map(({ id, title, url, snippet, source }) => ({ id, title, url, snippet, source }));
   if (!ftsHits.length) return vecHits.slice(0, limit).map(({ id, title, url, snippet, source }) => ({ id, title, url, snippet, source }));

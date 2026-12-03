@@ -280,7 +280,7 @@ export default function AiUsagePage() {
           <Kpi
             label="AI runs"
             value={(totals?.runs ?? 0).toLocaleString()}
-            hint="Graph flows in this period"
+            hint="Tracked AI runs in this period"
             icon={Workflow}
             accent="#7c3aed"
           />
@@ -667,7 +667,7 @@ export default function AiUsagePage() {
           <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
             <Activity className="h-8 w-8 text-muted-foreground/50" />
             <p className="text-sm text-muted-foreground">
-              No runs yet. Generate questions, reports, or Round 2 plans to populate this feed.
+              No runs yet. Question generation, interviews, reports, resumes, STT, or Assistant turns populate this feed.
             </p>
             <Button asChild variant="outline" size="sm" className="mt-2">
               <Link href="/settings/ai/studio">Open Studio</Link>

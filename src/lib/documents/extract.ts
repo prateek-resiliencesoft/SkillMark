@@ -10,7 +10,8 @@ import { unwrappingFetch } from "@/lib/ai/providers/compatible";
 import "server-only";
 import OpenAI from "openai";
 import sharp from "sharp";
-import { loadOrgAiCredentials } from "@/lib/ai/credentials";
+import { loadOrgAiBundle, normalizeKeyTiers, type AiKeyTier } from "@/lib/ai/credentials";
+import { buildUsageStep, recordAiRun } from "@/lib/ai/usage-recorder";
 import { stripPageDecorations } from "@/lib/documents/candidate-name";
 import { sanitizeCvMarkdown } from "@/lib/documents/cv-sanitize";
 import { assertZipWithinLimits, htmlToMarkdown, normalise } from "@/lib/documents/docx-safety";
@@ -274,11 +275,13 @@ type VisionClient = {
   client: OpenAI;
   model: string;
   apiKey: string;
+  keyTier: AiKeyTier;
+  organizationId?: string | null;
 };
 
 /** Org Settings → AI: all OpenAI keys then Gemini keys (failover). .env only if no org vision key. */
 async function getVisionClients(organizationId?: string | null): Promise<VisionClient[]> {
-  const creds = await loadOrgAiCredentials(supabaseAdmin, organizationId);
+  const { creds, plain } = await loadOrgAiBundle(supabaseAdmin, organizationId);
   const preferOrg = (["openai", "gemini"] as const).some((id) => creds[id].from === "org");
   const out: VisionClient[] = [];
 
@@ -286,22 +289,28 @@ async function getVisionClients(organizationId?: string | null): Promise<VisionC
     const c = creds[id];
     if (!c.apiKeys.length) continue;
     if (preferOrg && c.from !== "org") continue;
+    const tiers =
+      c.from === "org" ? normalizeKeyTiers(plain[id]?.keyTiers, c.apiKeys.length) : c.apiKeys.map(() => "paid" as AiKeyTier);
     const model =
       id === "openai"
         ? process.env.OPENAI_VISION_MODEL || process.env.OPENAI_MODEL || "gpt-4o-mini"
         : configuredGeminiModel();
-    for (const apiKey of c.apiKeys) {
+    c.apiKeys.forEach((apiKey, i) => {
       out.push({
         kind: id,
         // maxRetries 0: we fail over across keys ourselves; SDK 429 backoff only burns the time budget.
         client: new OpenAI({ apiKey, baseURL: c.baseUrl, maxRetries: 0, fetch: unwrappingFetch }),
         model,
         apiKey,
+        keyTier: tiers[i] ?? "free",
+        organizationId,
       });
-    }
+    });
   }
   return out;
 }
+
+type VisionExtractOut = { markdown: string; promptTokens: number; completionTokens: number };
 
 /**
  * One attempt per key. Quota/auth on every key throws a tagged error (see `classifyAiFailure`)
@@ -310,15 +319,37 @@ async function getVisionClients(organizationId?: string | null): Promise<VisionC
 async function withVisionFailover(
   clients: VisionClient[],
   signal: AbortSignal | undefined,
-  run: (c: VisionClient, callSignal: AbortSignal) => Promise<string>,
+  run: (c: VisionClient, callSignal: AbortSignal) => Promise<VisionExtractOut>,
 ): Promise<string> {
   let lastErr: unknown;
   let sawQuota = false;
   let onlyQuotaOrAuth = true;
   for (let i = 0; i < clients.length; i++) {
     signal?.throwIfAborted();
+    const t0 = Date.now();
     try {
-      return await run(clients[i], budgetSignal(VISION_CALL_TIMEOUT_MS, signal));
+      const res = await run(clients[i], budgetSignal(VISION_CALL_TIMEOUT_MS, signal));
+      const c = clients[i];
+      if (c.organizationId) {
+        void recordAiRun({
+          organizationId: c.organizationId,
+          flow: "resume-parse",
+          steps: [
+            buildUsageStep({
+              node: "vision_extract",
+              label: "Document vision OCR",
+              provider: c.kind,
+              model: c.model,
+              keyTier: c.keyTier,
+              promptTokens: res.promptTokens,
+              completionTokens: res.completionTokens,
+              totalTokens: res.promptTokens + res.completionTokens,
+              ms: Date.now() - t0,
+            }),
+          ],
+        });
+      }
+      return res.markdown;
     } catch (err) {
       if (signal?.aborted) throw err;
       lastErr = err;
@@ -353,16 +384,19 @@ async function visionToMarkdown(
   vision: { client: OpenAI; model: string },
   signal: AbortSignal,
   parts: OpenAI.Chat.Completions.ChatCompletionContentPart[],
-): Promise<string> {
+): Promise<VisionExtractOut> {
   const res = await vision.client.chat.completions.create({
     model: vision.model,
     temperature: 0,
     max_tokens: 6000,
     messages: [{ role: "user", content: [{ type: "text", text: VISION_PROMPT }, ...parts] }],
   }, { signal });
-  return normalise(
+  const markdown = normalise(
     (res.choices[0]?.message?.content ?? "").replace(/^```(?:markdown|md)?\s*\n?|\n?```\s*$/g, ""),
   );
+  const promptTokens = res.usage?.prompt_tokens ?? 1_500;
+  const completionTokens = res.usage?.completion_tokens ?? Math.ceil(markdown.length / 4);
+  return { markdown, promptTokens, completionTokens };
 }
 
 /** Native Gemini path — OpenAI-compat rejects PDF `type:file` parts. */
@@ -371,7 +405,7 @@ async function geminiPdfToMarkdown(
   model: string,
   buffer: Buffer,
   signal: AbortSignal,
-): Promise<string> {
+): Promise<VisionExtractOut> {
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     {
@@ -397,13 +431,21 @@ async function geminiPdfToMarkdown(
     // Keep the HTTP status so quota (429) / auth (401, 403) are recognised by classifyAiFailure.
     throw Object.assign(new Error(body || `${res.status} status code (no body)`), { status: res.status });
   }
-  let json: { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+  let json: {
+    candidates?: { content?: { parts?: { text?: string }[] } }[];
+    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
+  };
   try {
     json = raw.trim() ? (JSON.parse(raw) as typeof json) : {};
   } catch {
     throw new Error("Vision model returned an empty or invalid response");
   }
   const text = (json.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
-  return normalise(text.replace(/^```(?:markdown|md)?\s*\n?|\n?```\s*$/g, ""));
+  const markdown = normalise(text.replace(/^```(?:markdown|md)?\s*\n?|\n?```\s*$/g, ""));
+  const promptTokens = json.usageMetadata?.promptTokenCount ?? Math.max(800, Math.round(buffer.byteLength / 150));
+  const completionTokens =
+    (json.usageMetadata?.candidatesTokenCount ?? 0) + (json.usageMetadata?.thoughtsTokenCount ?? 0) ||
+    Math.ceil(markdown.length / 4);
+  return { markdown, promptTokens, completionTokens };
 }
 

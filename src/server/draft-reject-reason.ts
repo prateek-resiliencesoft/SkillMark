@@ -25,7 +25,9 @@ export async function draftRejectReason(opts: {
   const prompt = buildDraftRejectReasonPrompt(draft, tags);
   try {
     // Uses Settings → AI "Question generation" provider priority (generate task).
-    const { provider, generatorModel } = await resolveTaskModels(opts.organizationId, "generate");
+    const { provider, generatorModel } = await resolveTaskModels(opts.organizationId, "generate", {
+      flow: "candidate-communication",
+    });
     const res = await provider.generateResponse({
       messages: [{ role: "user", content: prompt }],
       model: generatorModel,

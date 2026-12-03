@@ -3,13 +3,14 @@ import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import { getActiveTraceId, startActiveObservation } from "@langfuse/tracing";
 import type { ReasoningStep } from "@/lib/ai/graph/types";
 import { langfuseTraceUrl } from "@/lib/ai/tracing";
+import { buildUsageStep } from "@/lib/ai/usage-recorder";
 import {
   buildCompactionPrompt,
   computeContextBudgetStatus,
   needsCompaction,
   splitForCompaction,
 } from "./context-budget";
-import { hybridSearchKnowledge, indexGlobalKnowledge } from "./knowledge";
+import { hybridSearchKnowledge, indexGlobalKnowledge, type EmbeddingUsage } from "./knowledge";
 import {
   extractUuidsFromValues,
   runExecutionRails,
@@ -57,6 +58,19 @@ export type RemoteToolExecutor = (
   traceId: string | null,
 ) => Promise<Record<string, unknown>>;
 
+export interface AssistantUsageRecordPayload {
+  organizationId: string;
+  userId?: string | null;
+  threadId: string;
+  subjectType?: "assistant_thread" | "knowledge_doc";
+  steps: ReasoningStep[];
+  tokens: number;
+  status: "done" | "error";
+  error?: string | null;
+  startedAt: string;
+  endedAt: string;
+}
+
 export interface RunAssistantInput {
   store: AssistantStore;
   thread: AssistantThread;
@@ -70,6 +84,7 @@ export interface RunAssistantInput {
   emit?: (event: AssistantSseEvent) => void;
   executeRemoteTool: RemoteToolExecutor;
   llmDeps?: TurnAdapterDeps;
+  recordUsage?: (payload: AssistantUsageRecordPayload) => Promise<void> | void;
 }
 
 export interface RunAssistantOutput {
@@ -272,11 +287,14 @@ function runMetaTool(
     candidates: ProviderCandidate[];
     citations: DocCitation[];
     kbReady?: Promise<unknown>;
+    onEmbedUsage?: (usage: EmbeddingUsage) => void;
   },
 ): Promise<Record<string, unknown>> | Record<string, unknown> {
   if (toolName === "search_docs") {
     return (async () => {
-      await ctx.kbReady;
+      if (ctx.kbReady) {
+        await Promise.race([ctx.kbReady, new Promise<void>((r) => setTimeout(r, 3_000))]);
+      }
       const rawHits = await hybridSearchKnowledge(
         ctx.store,
         String(args.query ?? ""),
@@ -287,6 +305,7 @@ function runMetaTool(
           limit: typeof args.limit === "number" ? args.limit : 5,
         },
         ctx.candidates,
+        ctx.onEmbedUsage,
       );
       const { hits } = runRetrievalRails({ hits: rawHits });
       for (const h of hits) {
@@ -334,7 +353,17 @@ export async function runCompactionPass(opts: {
   candidates: ProviderCandidate[];
   llmDeps?: TurnAdapterDeps;
   signal?: AbortSignal;
-}): Promise<{ compacted: boolean; thread: AssistantThread; count: number; tokens: number }> {
+}): Promise<{
+  compacted: boolean;
+  thread: AssistantThread;
+  count: number;
+  tokens: number;
+  providerUsed?: string;
+  modelUsed?: string;
+  keyTier?: "free" | "paid";
+  promptTokens?: number;
+  completionTokens?: number;
+}> {
   const active = opts.store.listMessages(opts.thread.id, { includeCompacted: false });
   const { toCompact, toKeep } = splitForCompaction(active);
   if (!toCompact.length) return { compacted: false, thread: opts.thread, count: 0, tokens: 0 };
@@ -357,7 +386,17 @@ export async function runCompactionPass(opts: {
   const newActiveTokens = toKeep.reduce((n, m) => n + (m.tokens || Math.ceil(m.content.length / 4)), 0);
   opts.store.compactMessages(opts.thread.id, toCompact.map((m) => m.id), summary, newActiveTokens);
   const updated = opts.store.getThread(opts.thread.id, opts.thread.userId, opts.thread.orgId, opts.thread.audience) ?? opts.thread;
-  return { compacted: true, thread: updated, count: toCompact.length, tokens: res.usage.totalTokens };
+  return {
+    compacted: true,
+    thread: updated,
+    count: toCompact.length,
+    tokens: res.usage.totalTokens,
+    providerUsed: res.providerUsed,
+    modelUsed: res.modelUsed,
+    keyTier: res.keyTier,
+    promptTokens: res.usage.promptTokens,
+    completionTokens: res.usage.completionTokens,
+  };
 }
 
 function candidatesOrEmpty(candidates: ProviderCandidate[]): ProviderCandidate[] {
@@ -413,10 +452,80 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
   }
 
   const steps: ReasoningStep[] = [];
+  const usageSteps: ReasoningStep[] = [];
+  const runStartedAt = new Date().toISOString();
   let kbReady: Promise<unknown> = Promise.resolve();
   let traceId: string | null = null;
   let totalTokens = 0;
   let loadedMemories: Array<{ id: string; scope: string; category: string; fact: string }> = [];
+
+  const noteLlmUsage = (u: {
+    node: string;
+    label: string;
+    provider?: string | null;
+    model?: string | null;
+    keyTier?: "free" | "paid";
+    promptTokens?: number;
+    completionTokens?: number;
+    totalTokens?: number;
+  }) => {
+    const tok = Math.max(0, Math.round(u.totalTokens ?? (u.promptTokens ?? 0) + (u.completionTokens ?? 0)));
+    if (tok <= 0) return;
+    usageSteps.push(
+      buildUsageStep({
+        id: `${u.node}#${usageSteps.length + 1}`,
+        node: u.node,
+        label: u.label,
+        provider: u.provider,
+        model: u.model,
+        keyTier: u.keyTier ?? "paid",
+        promptTokens: u.promptTokens,
+        completionTokens: u.completionTokens,
+        totalTokens: tok,
+      }),
+    );
+  };
+
+  const noteGuardrailUsage = (node: string, label: string, decision: GuardrailDecision) => {
+    const tokens = decision.tokensUsed ?? 0;
+    if (tokens <= 0) return;
+    totalTokens += tokens;
+    const provider = decision.providerUsed ?? candidates[0]?.provider;
+    const model = decision.modelUsed ?? candidates[0]?.model;
+    const keyTier = decision.keyTier ?? candidates[0]?.keyTier;
+    if (!provider && !model) return;
+    noteLlmUsage({
+      node,
+      label,
+      provider,
+      model,
+      keyTier,
+      totalTokens: tokens,
+    });
+  };
+
+  let activeThreadId = input.thread.id;
+  let usageFlushed = false;
+  const flushUsage = async (status: "done" | "error", error?: string | null) => {
+    if (usageFlushed || !caller.orgId || usageSteps.length === 0 || !input.recordUsage) return;
+    usageFlushed = true;
+    await Promise.race([
+      Promise.resolve(
+        input.recordUsage({
+          organizationId: caller.orgId,
+          userId: caller.userId,
+          threadId: activeThreadId,
+          steps: usageSteps,
+          tokens: totalTokens,
+          status,
+          error: error ?? null,
+          startedAt: runStartedAt,
+          endedAt: new Date().toISOString(),
+        }),
+      ).catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+    ]);
+  };
 
   const pushStep = (s: ReasoningStep) => {
     const idx = steps.findIndex((x) => x.id === s.id);
@@ -462,7 +571,7 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
     llmDeps: input.llmDeps,
     signal: input.signal,
   });
-  totalTokens += inputOutcome.decision.tokensUsed ?? 0;
+  noteGuardrailUsage("guardrail:input", "Safety check (input)", inputOutcome.decision);
 
   // Auto-name brand new thread from first meaningful allowed user prompt cleanly.
   if (
@@ -479,6 +588,7 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
     attachments: inputOutcome.sanitizedAttachments,
   });
   let currentThread = store.getThread(input.thread.id, caller.userId, caller.orgId, caller.audience) ?? input.thread;
+  activeThreadId = currentThread.id;
 
   recordGuardrailOutcome(inputOutcome.decision, currentThread.id);
   if (inputOutcome.decision.action === "block") {
@@ -491,8 +601,10 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
       tokens: totalTokens,
     });
     currentThread = store.getThread(currentThread.id, caller.userId, caller.orgId, caller.audience) ?? currentThread;
+    activeThreadId = currentThread.id;
     const activeAfter = store.listMessages(currentThread.id, { includeCompacted: false });
     const budget = computeContextBudgetStatus(currentThread, activeAfter, 0);
+    await flushUsage("done");
     emit?.({ type: "context_status", budget });
     emit?.({ type: "done", message: savedAssistantMsg, thread: currentThread, budget });
     return {
@@ -555,6 +667,18 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
           });
           currentThread = comp.thread;
           totalTokens += comp.tokens;
+          if (comp.tokens > 0 && comp.providerUsed && comp.modelUsed) {
+            noteLlmUsage({
+              node: "compact_context",
+              label: "Assistant compaction",
+              provider: comp.providerUsed,
+              model: comp.modelUsed,
+              keyTier: comp.keyTier,
+              promptTokens: comp.promptTokens,
+              completionTokens: comp.completionTokens,
+              totalTokens: comp.tokens,
+            });
+          }
           return {
             result: null,
             detail: `Summarized ${comp.count} earlier messages`,
@@ -611,6 +735,16 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
           input.llmDeps,
         );
         totalTokens += turn.usage.totalTokens;
+        noteLlmUsage({
+          node: "plan_step",
+          label: `Assistant turn (step ${stepNum})`,
+          provider: turn.providerUsed,
+          model: turn.modelUsed,
+          keyTier: turn.keyTier,
+          promptTokens: turn.usage.promptTokens,
+          completionTokens: turn.usage.completionTokens,
+          totalTokens: turn.usage.totalTokens,
+        });
         return {
           result: turn,
           detail: turn.toolCalls.length
@@ -740,7 +874,25 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
           const resultPayload = await withStep(`tool:${def.name}`, def.progressLabel(checked.data), async () => {
             const payload =
               def.mode === "meta"
-                ? await runMetaTool(def.name, checked.data, { store, caller, candidates, citations, kbReady })
+                ? await runMetaTool(def.name, checked.data, {
+                    store,
+                    caller,
+                    candidates,
+                    citations,
+                    kbReady,
+                    onEmbedUsage: (u) => {
+                      totalTokens += u.totalTokens;
+                      noteLlmUsage({
+                        node: "search_docs:embed",
+                        label: "Knowledge query embedding",
+                        provider: u.provider,
+                        model: u.model,
+                        keyTier: u.keyTier,
+                        promptTokens: u.promptTokens,
+                        totalTokens: u.totalTokens,
+                      });
+                    },
+                  })
                 : await input.executeRemoteTool(def.name, checked.data, traceId);
             return { result: payload, detail: `${def.name} completed` };
           });
@@ -828,62 +980,70 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
     })
     .compile();
 
-  const finalState = await startActiveObservation("assistant.turn", async () => {
-    traceId = getActiveTraceId() ?? null;
-    return graph.invoke({
-      systemPrompt: "",
-      llmMessages: [],
-      toolDefs: [],
-      toolCalls: [],
-      citations: [],
-      pendingToolCalls: [],
-      pendingAction: null,
-      finalText: "",
-      modelUsed: null,
-      stepCount: 0,
+  let finalState: typeof State.State;
+  let outputGuard: GuardrailDecision;
+  try {
+    finalState = await startActiveObservation("assistant.turn", async () => {
+      traceId = getActiveTraceId() ?? null;
+      return graph.invoke({
+        systemPrompt: "",
+        llmMessages: [],
+        toolDefs: [],
+        toolCalls: [],
+        citations: [],
+        pendingToolCalls: [],
+        pendingAction: null,
+        finalText: "",
+        modelUsed: null,
+        stepCount: 0,
+      });
     });
-  });
 
-  const normalizedFinalText = normalizeModelText(finalState.finalText ?? "", smallTalk);
-  const candidateContent =
-    normalizedFinalText ||
-    buildEmptyReplyFallback({
-      toolCalls: finalState.toolCalls,
-      pendingAction: finalState.pendingAction,
-      smallTalk,
+    const normalizedFinalText = normalizeModelText(finalState.finalText ?? "", smallTalk);
+    const candidateContent =
+      normalizedFinalText ||
+      buildEmptyReplyFallback({
+        toolCalls: finalState.toolCalls,
+        pendingAction: finalState.pendingAction,
+        smallTalk,
+        userMessage: inputOutcome.sanitizedMessage,
+        audience: caller.audience,
+      });
+
+    const groundedUrls = [
+      page.pathname,
+      ...finalState.citations.map((c) => c.url),
+      ...extractToolUrls(finalState.llmMessages),
+    ];
+    const groundedUuids = extractUuidsFromValues([
+      page,
+      inputOutcome.sanitizedMessage,
+      ...priorActive,
+      ...loadedMemories,
+      ...finalState.citations,
+      ...finalState.toolCalls,
+      ...finalState.llmMessages.filter((m) => m.role === "tool"),
+    ]);
+    outputGuard = await runOutputRails({
+      text: candidateContent,
       userMessage: inputOutcome.sanitizedMessage,
-      audience: caller.audience,
+      caller,
+      page,
+      groundedUrls,
+      groundedUuids,
+      candidates,
+      llmDeps: input.llmDeps,
+      signal: input.signal,
     });
+    noteGuardrailUsage("guardrail:output", "Safety check (output)", outputGuard);
+    recordGuardrailOutcome(outputGuard, currentThread.id);
+    finalState = { ...finalState, finalText: candidateContent };
+  } catch (err) {
+    await flushUsage("error", err instanceof Error ? err.message : String(err));
+    throw err;
+  }
 
-  const groundedUrls = [
-    page.pathname,
-    ...finalState.citations.map((c) => c.url),
-    ...extractToolUrls(finalState.llmMessages),
-  ];
-  const groundedUuids = extractUuidsFromValues([
-    page,
-    inputOutcome.sanitizedMessage,
-    ...priorActive,
-    ...loadedMemories,
-    ...finalState.citations,
-    ...finalState.toolCalls,
-    ...finalState.llmMessages.filter((m) => m.role === "tool"),
-  ]);
-  const outputGuard = await runOutputRails({
-    text: candidateContent,
-    userMessage: inputOutcome.sanitizedMessage,
-    caller,
-    page,
-    groundedUrls,
-    groundedUuids,
-    candidates,
-    llmDeps: input.llmDeps,
-    signal: input.signal,
-  });
-  totalTokens += outputGuard.tokensUsed ?? 0;
-  recordGuardrailOutcome(outputGuard, currentThread.id);
-
-  let finalContent = candidateContent;
+  let finalContent = finalState.finalText;
   if (outputGuard.action === "block") {
     finalContent = outputGuard.blockedMessage!;
   } else if (outputGuard.action === "sanitize" || outputGuard.usedJudge) {
@@ -917,8 +1077,10 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
   });
 
   currentThread = store.getThread(currentThread.id, caller.userId, caller.orgId, caller.audience) ?? currentThread;
+  activeThreadId = currentThread.id;
   const activeAfter = store.listMessages(currentThread.id, { includeCompacted: false });
   const budget = computeContextBudgetStatus(currentThread, activeAfter, Math.ceil((finalState.systemPrompt?.length ?? 0) / 4));
+  await flushUsage("done");
   emit?.({ type: "context_status", budget });
   emit?.({ type: "done", message: savedAssistantMsg, thread: currentThread, budget });
 

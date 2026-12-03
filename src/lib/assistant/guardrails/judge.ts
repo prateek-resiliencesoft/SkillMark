@@ -79,7 +79,15 @@ export async function evaluateWithGuardJudge(opts: {
     const rawCat = typeof parsed?.category === "string" ? parsed.category.trim() : "";
     const category = VALID_CATEGORIES.has(rawCat as GuardrailCategory) ? (rawCat as GuardrailCategory) : undefined;
     const reason = typeof parsed?.reason === "string" && parsed.reason.trim() ? parsed.reason.trim().slice(0, 180) : "Judge evaluation";
-    return { safe, category, reason, tokensUsed: res.usage.totalTokens };
+    return {
+      safe,
+      category,
+      reason,
+      tokensUsed: res.usage.totalTokens,
+      providerUsed: res.providerUsed,
+      modelUsed: res.modelUsed,
+      keyTier: res.keyTier,
+    };
   } catch {
     return { safe: true, reason: "Judge unavailable; fell back to deterministic result", tokensUsed: 0 };
   } finally {

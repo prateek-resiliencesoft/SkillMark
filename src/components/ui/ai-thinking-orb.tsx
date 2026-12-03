@@ -141,7 +141,8 @@ export function DottedThinkingOrb({
         const alpha = clamp01(
           (thinking ? 0.25 : 0.18) + 0.45 * depth * depth + 0.65 * lit[i] + shimmer + g * 0.35,
         );
-        const dotR = Math.max(0.65, (size / 42) * (0.65 + 0.55 * depth) * proj + lit[i] * 0.45);
+        const minDot = size < 26 ? 0.42 : 0.65;
+        const dotR = Math.max(minDot, (size / 42) * (0.65 + 0.55 * depth) * proj + lit[i] * (size < 26 ? 0.25 : 0.45));
 
         points.push({
           x: center + x1 * radius * proj,
@@ -175,8 +176,8 @@ export function DottedThinkingOrb({
     <div
       className={cn(
         "relative inline-flex shrink-0 items-center justify-center rounded-full",
-        state === "thinking" && "ring-2 ring-primary/25",
-        state === "done" && "ring-2 ring-emerald-500/35",
+        state === "thinking" && (size < 26 ? "ring-1 ring-primary/25" : "ring-2 ring-primary/25"),
+        state === "done" && (size < 26 ? "ring-1 ring-emerald-500/35" : "ring-2 ring-emerald-500/35"),
         className,
       )}
       style={{ width: size, height: size }}

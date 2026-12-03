@@ -71,6 +71,7 @@ import {
   relaySessionStore,
   relayVerifyClient,
 } from "./relay-security";
+import { SessionVoiceUsageTracker } from "../src/lib/ai/usage-recorder";
 
 const log = createLogger("openai-relay");
 
@@ -512,7 +513,7 @@ wss.on("connection", (browserWs, req) => {
       const auth = await authorizeRelayInit(relayStore, msg, req.headers.cookie);
       if (!auth.ok) return rejectRelayInit(browserWs, auth, log);
       if (browserWs.readyState !== WebSocket.OPEN) return;
-      await handleInterview(browserWs, auth.context);
+      await handleInterview(browserWs, auth.context, auth.sessionId, auth.organizationId);
     },
   });
 });
@@ -775,8 +776,22 @@ async function handleMicTest(browserWs: WebSocket) {
 
 // ── Interview handler ───────────────────────────────────────────────
 
-async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
+async function handleInterview(
+  browserWs: WebSocket,
+  ctx: InterviewContext,
+  sessionId?: string,
+  organizationId?: string | null,
+) {
   if (browserWs.readyState !== WebSocket.OPEN) return;
+  const usageTracker = new SessionVoiceUsageTracker({
+    organizationId: organizationId ?? null,
+    sessionId: sessionId || "openai-voice",
+    flow: "round1-voice",
+    provider: "openai",
+    model: AZURE_DEPLOYMENT,
+    keyTier: "paid",
+  });
+  let lastUsageFlushAt = Date.now();
   const sortedQuestions = ctx.questions.sort((a, b) => a.order - b.order);
   const isZh = isChineseInterview(ctx);
   let currentQuestionIndex = ctx.startQuestionIndex ?? 0;
@@ -1472,6 +1487,7 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
       clearTimeout(interviewCompleteTimer);
       interviewCompleteTimer = null;
     }
+    void usageTracker.flush("done");
     send({ type: "interview_complete" });
     log.info(`Interview complete (${reason})`);
   }
@@ -1735,6 +1751,7 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
               const int16Buf = Buffer.from(msg.delta, "base64");
               const float32Buf = int16ToFloat32(int16Buf);
               responseTtsBytes += float32Buf.length;
+              usageTracker.noteOutputAudioBytes(int16Buf.length, 24_000);
               sendBinary(float32Buf);
             } else if (isTransitioning && msg.delta) {
               log.warn("Audio suppressed: isTransitioning=true");
@@ -1939,6 +1956,11 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
 
           // ── Response complete ──
           case "response.done": {
+            usageTracker.noteOpenAiUsage(msg.response?.usage);
+            if (Date.now() - lastUsageFlushAt >= 15_000) {
+              lastUsageFlushAt = Date.now();
+              void usageTracker.flush("running");
+            }
             const respStatus = msg.response?.status || "unknown";
             const respOutputCount = msg.response?.output?.length ?? 0;
             responseInFlight = false;
@@ -2304,6 +2326,7 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
     if (pendingInputFlush) clearTimeout(pendingInputFlush);
     if (pendingAsrUpdate) clearTimeout(pendingAsrUpdate);
     if (interviewCompleteTimer) clearTimeout(interviewCompleteTimer);
+    void usageTracker.flush("done");
     oaiWs?.close();
   });
 
@@ -2554,6 +2577,7 @@ async function handleInterview(browserWs: WebSocket, ctx: InterviewContext) {
         if (!inEchoCooldown || allowBargeInDuringTts) {
           lastAudioSentToOai = Date.now();
           const pcm24k = resample16to24(pcm16k);
+          usageTracker.noteInputAudioBytes(pcm16k.length, 16_000);
           oaiWs.send(JSON.stringify({
             type: "input_audio_buffer.append",
             audio: pcm24k.toString("base64"),

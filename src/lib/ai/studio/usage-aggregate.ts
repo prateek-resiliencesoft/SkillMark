@@ -2,7 +2,7 @@ import { FLOW_LABELS, type AiFlow, type ReasoningStep } from "@/lib/ai/graph/typ
 import type { CatalogModel } from "./suitability";
 import { estimateUsdFromIoTokens, formatInr, usdToInr } from "./pricing";
 
-export type UsagePeriod = "last7" | "last30" | "thisMonth";
+export type UsagePeriod = "last7" | "last30" | "thisMonth" | "last90";
 
 export type AiRunRow = {
   id: string;
@@ -65,28 +65,62 @@ export type DailyUsagePoint = {
 
 /** Guess provider from a model id when catalog has no row. */
 export function guessProvider(modelId: string): string {
+  const colon = modelId.indexOf(":");
+  if (colon > 0 && /^(openai|gemini|groq|anthropic|nvidia|custom)$/i.test(modelId.slice(0, colon))) {
+    return modelId.slice(0, colon).toLowerCase();
+  }
   const m = modelId.toLowerCase();
   if (m.includes("gemini") || m.startsWith("models/gemini")) return "gemini";
   if (m.includes("claude")) return "anthropic";
-  if (m.includes("groq") || m.includes("gpt-oss") || m.includes("llama-3") || m.includes("llama3")) return "groq";
+  if (
+    m.includes("groq") ||
+    m.includes("gpt-oss") ||
+    m.includes("llama-3") ||
+    m.includes("llama3") ||
+    m.includes("llama-4") ||
+    m.startsWith("meta-llama/") ||
+    m.startsWith("qwen") ||
+    m.includes("mixtral") ||
+    m.includes("whisper-large") ||
+    m.includes("deepseek-r1-distill") ||
+    m.startsWith("canopylabs/") ||
+    m.startsWith("moonshotai/")
+  ) {
+    return "groq";
+  }
   if (m.includes("nvidia") || m.startsWith("meta/") || m.startsWith("nvidia/")) return "nvidia";
-  if (m.includes("gpt") || m.includes("o1") || m.includes("o3") || m.includes("o4")) return "openai";
+  if (m.includes("gpt") || m.includes("whisper") || m.includes("o1") || m.includes("o3") || m.includes("o4") || m.includes("text-embedding")) {
+    return "openai";
+  }
   return "custom";
+}
+
+function normalizeCatalogModelId(modelId: string): string {
+  const colon = modelId.indexOf(":");
+  if (colon > 0 && /^(openai|gemini|groq|anthropic|nvidia|custom)$/i.test(modelId.slice(0, colon))) {
+    return modelId.slice(colon + 1);
+  }
+  return modelId;
 }
 
 function catalogRate(
   catalog: CatalogModel[],
   modelId: string,
-): { provider: string; inRate: number | null; outRate: number | null } {
-  const hit = catalog.find((c) => c.modelId === modelId);
+  providerHint?: string,
+): { provider: string; modelId: string; inRate: number | null; outRate: number | null } {
+  const cleanId = normalizeCatalogModelId(modelId);
+  const hit =
+    (providerHint ? catalog.find((c) => c.provider === providerHint && c.modelId === cleanId) : undefined) ??
+    catalog.find((c) => c.modelId === cleanId);
   if (hit) {
     return {
-      provider: hit.provider,
+      provider: providerHint || hit.provider,
+      modelId: cleanId,
       inRate: hit.inputUsdPerMtok ?? null,
       outRate: hit.outputUsdPerMtok ?? null,
     };
   }
-  return { provider: guessProvider(modelId), inRate: null, outRate: null };
+  return { provider: providerHint || guessProvider(modelId), modelId: cleanId, inRate: null, outRate: null };
 }
 
 /**
@@ -111,6 +145,7 @@ export function estimateUsdForTokens(
 
 type Attr = {
   modelId: string;
+  providerHint?: string;
   tokens: number;
   inputTokens: number;
   outputTokens: number;
@@ -134,15 +169,17 @@ function pushModelAttrs(
   splitEstimated: boolean,
   billable: boolean,
   legacyAssumedPaid = false,
+  providers?: string[],
 ) {
   const list = models.length ? models : ["unknown"];
   const tokens = inputTokens + outputTokens;
   const eachTok = tokens / list.length;
   const eachIn = inputTokens / list.length;
   const eachOut = outputTokens / list.length;
-  for (const modelId of list) {
+  list.forEach((modelId, i) => {
     attrs.push({
       modelId,
+      providerHint: providers?.[i] || providers?.[0],
       tokens: eachTok,
       inputTokens: eachIn,
       outputTokens: eachOut,
@@ -151,7 +188,7 @@ function pushModelAttrs(
       billable,
       legacyAssumedPaid,
     });
-  }
+  });
 }
 
 function attributeRun(run: AiRunRow): Attr[] {
@@ -169,6 +206,7 @@ function attributeRun(run: AiRunRow): Attr[] {
       s.freePromptTokens != null ||
       s.freeCompletionTokens != null;
     const models = s.models?.filter(Boolean) ?? [];
+    const providers = s.providers?.filter(Boolean);
     if (!tok && !hasIo && !hasTier && !models.length) continue;
 
     if (hasTier) {
@@ -177,11 +215,11 @@ function attributeRun(run: AiRunRow): Attr[] {
       const freeIn = Math.max(0, s.freePromptTokens ?? 0);
       const freeOut = Math.max(0, s.freeCompletionTokens ?? 0);
       if (paidIn > 0 || paidOut > 0) {
-        pushModelAttrs(attrs, models, paidIn, paidOut, 1, false, true);
+        pushModelAttrs(attrs, models, paidIn, paidOut, 1, false, true, false, providers);
         stepped += paidIn + paidOut;
       }
       if (freeIn > 0 || freeOut > 0) {
-        pushModelAttrs(attrs, models, freeIn, freeOut, paidIn || paidOut ? 0 : 1, false, false);
+        pushModelAttrs(attrs, models, freeIn, freeOut, paidIn || paidOut ? 0 : 1, false, false, false, providers);
         stepped += freeIn + freeOut;
       }
       continue;
@@ -190,7 +228,7 @@ function attributeRun(run: AiRunRow): Attr[] {
     // Legacy steps (no key-tier fields): assume paid unless caller reclassifies via freeOnlyProviders.
     const inputTokens = hasIo ? Math.max(0, prompt ?? 0) : tok * 0.7;
     const outputTokens = hasIo ? Math.max(0, completion ?? 0) : tok * 0.3;
-    pushModelAttrs(attrs, models, inputTokens, outputTokens, 1, !hasIo, true, true);
+    pushModelAttrs(attrs, models, inputTokens, outputTokens, 1, !hasIo, true, true, providers);
     stepped += inputTokens + outputTokens || tok;
   }
   const remainder = Math.max(0, (run.tokens ?? 0) - stepped);
@@ -235,6 +273,11 @@ export function resolveUsageRange(period: UsagePeriod): { start: Date; end: Date
   if (period === "last30") {
     const start = new Date(end);
     start.setDate(start.getDate() - 30);
+    return { start, end };
+  }
+  if (period === "last90") {
+    const start = new Date(end);
+    start.setDate(start.getDate() - 90);
     return { start, end };
   }
   return { start: new Date(end.getFullYear(), end.getMonth(), 1), end };
@@ -347,10 +390,10 @@ export function aggregateAiUsage(
     let runPriced = true;
 
     for (const a of attributeRun(run)) {
-      const rates = catalogRate(catalog, a.modelId);
+      const rates = catalogRate(catalog, a.modelId, a.providerHint);
       // Live Free/Paid badges (all Free on this provider) → tokens only, no ₹.
       const billable = isUsageBillable(a, rates.provider, freeOnlyProviders);
-      const key = `${rates.provider}::${a.modelId}`;
+      const key = `${rates.provider}::${rates.modelId}`;
       const bucket = modelMap.get(key) ?? {
         provider: rates.provider,
         tokens: 0,
@@ -550,6 +593,47 @@ export function aggregateAiUsage(
     usdInr,
   );
 
+  const byProvider = [...byModel.reduce((acc, m) => {
+    const cur = acc.get(m.provider) ?? {
+      provider: m.provider,
+      tokens: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      paidTokens: 0,
+      freeTokens: 0,
+      calls: 0,
+      usd: 0 as number | null,
+    };
+    cur.tokens += m.tokens;
+    cur.inputTokens += m.inputTokens;
+    cur.outputTokens += m.outputTokens;
+    cur.paidTokens += m.paidTokens;
+    cur.freeTokens += m.freeTokens;
+    cur.calls += m.calls;
+    if (m.paidTokens > 0) {
+      if (m.estimateUsd == null) cur.usd = null;
+      else if (cur.usd != null) cur.usd += m.estimateUsd;
+    }
+    acc.set(m.provider, cur);
+    return acc;
+  }, new Map<string, { provider: string; tokens: number; inputTokens: number; outputTokens: number; paidTokens: number; freeTokens: number; calls: number; usd: number | null }>()).values()]
+    .map((p) => {
+      const priced = p.paidTokens > 0;
+      const money = moneyLabel(priced ? p.usd : null, usdInr);
+      return {
+        provider: p.provider,
+        tokens: p.tokens,
+        inputTokens: p.inputTokens,
+        outputTokens: p.outputTokens,
+        paidTokens: p.paidTokens,
+        freeTokens: p.freeTokens,
+        calls: p.calls,
+        ...money,
+        estimateInrLabel: priced ? money.estimateInrLabel : "—",
+      };
+    })
+    .sort((a, b) => b.tokens - a.tokens);
+
   return {
     totals: {
       tokens: totalTokens,
@@ -567,6 +651,7 @@ export function aggregateAiUsage(
       outputCostInrLabel: outputMoney.estimateInrLabel,
       ...totalsMoney,
     },
+    byProvider,
     byModel,
     byFlow,
     daily,
@@ -575,7 +660,7 @@ export function aggregateAiUsage(
       const inputTokens = Math.round(attrs.reduce((n, a) => n + a.inputTokens, 0));
       const outputTokens = Math.round(attrs.reduce((n, a) => n + a.outputTokens, 0));
       const isBillable = (a: Attr) => {
-        const rates = catalogRate(catalog, a.modelId);
+        const rates = catalogRate(catalog, a.modelId, a.providerHint);
         return isUsageBillable(a, rates.provider, freeOnlyProviders);
       };
       const freeTokens = Math.round(attrs.filter((a) => !isBillable(a)).reduce((n, a) => n + a.tokens, 0));
@@ -585,7 +670,7 @@ export function aggregateAiUsage(
       let anyBillable = false;
       for (const a of attrs) {
         if (!isBillable(a)) continue;
-        const rates = catalogRate(catalog, a.modelId);
+        const rates = catalogRate(catalog, a.modelId, a.providerHint);
         anyBillable = true;
         const piece = estimateUsdForTokens(
           a.tokens,

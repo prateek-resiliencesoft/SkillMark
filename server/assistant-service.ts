@@ -4,7 +4,7 @@ import { startLangfuseTracing } from "@/lib/ai/otel";
 import { createLogger } from "@/lib/logger";
 import { signBridgePayload, verifyAssistantInternalHeader } from "@/lib/assistant/bridge-auth";
 import { computeContextBudgetStatus } from "@/lib/assistant/context-budget";
-import { confirmPendingAction, runAssistantGraph, runCompactionPass, type RemoteToolExecutor } from "@/lib/assistant/graph";
+import { confirmPendingAction, runAssistantGraph, runCompactionPass, type AssistantUsageRecordPayload, type RemoteToolExecutor } from "@/lib/assistant/graph";
 import { indexOrgDocument } from "@/lib/assistant/knowledge";
 import { getAssistantStore } from "@/lib/assistant/store";
 import type {
@@ -43,6 +43,78 @@ function sendJson(res: http.ServerResponse, status: number, data: unknown): void
   res.end(body);
 }
 
+function singleStepUsagePayload(opts: {
+  organizationId: string;
+  userId?: string | null;
+  threadId: string;
+  subjectType?: "assistant_thread" | "knowledge_doc";
+  node: string;
+  label: string;
+  provider: string;
+  model: string;
+  keyTier?: "free" | "paid";
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens: number;
+  startedAt: string;
+}): AssistantUsageRecordPayload {
+  const prompt = Math.max(0, Math.round(opts.promptTokens ?? 0));
+  const completion = Math.max(0, Math.round(opts.completionTokens ?? 0));
+  const total = Math.max(0, Math.round(opts.totalTokens || prompt + completion));
+  const tier = opts.keyTier ?? "paid";
+  return {
+    organizationId: opts.organizationId,
+    ...(opts.userId ? { userId: opts.userId } : {}),
+    threadId: opts.threadId,
+    ...(opts.subjectType ? { subjectType: opts.subjectType } : {}),
+    steps: [
+      {
+        id: `${opts.node}#1`,
+        node: opts.node,
+        label: opts.label,
+        status: "done",
+        startedAt: Date.parse(opts.startedAt) || Date.now(),
+        tokens: total,
+        promptTokens: prompt,
+        completionTokens: completion,
+        paidPromptTokens: tier === "paid" ? prompt : 0,
+        paidCompletionTokens: tier === "paid" ? completion : 0,
+        freePromptTokens: tier === "free" ? prompt : 0,
+        freeCompletionTokens: tier === "free" ? completion : 0,
+        models: [opts.model],
+        providers: [opts.provider],
+      },
+    ],
+    tokens: total,
+    status: "done",
+    startedAt: opts.startedAt,
+    endedAt: new Date().toISOString(),
+  };
+}
+
+function createHttpUsageRecorder(appToolUrl: string) {
+  const aiRunUrl = appToolUrl.replace(/\/tool-run(?:\?.*)?$/, "/ai-run");
+  return async (usage: AssistantUsageRecordPayload) => {
+    const payload = JSON.stringify(usage);
+    const ts = String(Date.now());
+    const secret = process.env.ASSISTANT_INTERNAL_SECRET?.trim() || "";
+    const sig = signBridgePayload(payload, ts);
+    await fetch(aiRunUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-assistant-secret": secret,
+        "x-assistant-ts": ts,
+        "x-assistant-sig": sig,
+      },
+      body: payload,
+      signal: AbortSignal.timeout(10_000),
+    }).catch((err) => {
+      log.warn("Could not post assistant AI usage:", err instanceof Error ? err.message : String(err));
+    });
+  };
+}
+
 function createHttpToolExecutor(
   appToolUrl: string,
   caller: AssistantCallerContext,
@@ -62,7 +134,7 @@ function createHttpToolExecutor(
         "x-assistant-sig": sig,
       },
       body: payload,
-      signal: AbortSignal.timeout(45_000),
+      signal: AbortSignal.timeout(90_000),
     });
     const text = await r.text();
     let parsed: Record<string, unknown> = {};
@@ -133,7 +205,9 @@ const server = http.createServer(async (req, res) => {
       sendEvent({ type: "thread", thread });
 
       const ac = new AbortController();
-      req.on("close", () => ac.abort());
+      res.on("close", () => {
+        if (!res.writableEnded) ac.abort();
+      });
       const heartbeat = setInterval(() => res.write(": ping\n\n"), 10_000);
 
       try {
@@ -149,6 +223,7 @@ const server = http.createServer(async (req, res) => {
           signal: ac.signal,
           emit: sendEvent,
           executeRemoteTool: createHttpToolExecutor(appToolUrl, caller, thread.id),
+          recordUsage: createHttpUsageRecorder(appToolUrl),
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Assistant run failed";
@@ -238,11 +313,31 @@ const server = http.createServer(async (req, res) => {
           budget: computeContextBudgetStatus(updated, [], 800),
         });
       }
+      const startedAt = new Date().toISOString();
       const resComp = await runCompactionPass({
         store,
         thread,
         candidates: (body.candidates as ProviderCandidate[]) ?? [],
       });
+      const appToolUrl = typeof body.appToolUrl === "string" && body.appToolUrl ? body.appToolUrl : defaultBridge;
+      if (resComp.compacted && resComp.tokens > 0 && caller.orgId && resComp.providerUsed && resComp.modelUsed) {
+        await createHttpUsageRecorder(appToolUrl)(
+          singleStepUsagePayload({
+            organizationId: caller.orgId,
+            userId: caller.userId,
+            threadId: thread.id,
+            node: "compact_context",
+            label: "Assistant compaction",
+            provider: resComp.providerUsed,
+            model: resComp.modelUsed,
+            keyTier: resComp.keyTier,
+            promptTokens: resComp.promptTokens,
+            completionTokens: resComp.completionTokens,
+            totalTokens: resComp.tokens,
+            startedAt,
+          }),
+        );
+      }
       const active = store.listMessages(resComp.thread.id, { includeCompacted: false });
       return sendJson(res, 200, {
         compacted: resComp.compacted,
@@ -287,11 +382,15 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/v1/knowledge/index-doc") {
+      const orgId = typeof body.organizationId === "string" ? body.organizationId : "";
+      const docId = String(body.id ?? "");
+      const appToolUrl = typeof body.appToolUrl === "string" && body.appToolUrl ? body.appToolUrl : defaultBridge;
+      const startedAt = new Date().toISOString();
       await indexOrgDocument(
         store,
         {
-          id: String(body.id),
-          organizationId: String(body.organizationId),
+          id: docId,
+          organizationId: orgId,
           projectId: typeof body.projectId === "string" ? body.projectId : null,
           title: String(body.title),
           url: String(body.url),
@@ -299,6 +398,25 @@ const server = http.createServer(async (req, res) => {
           contentHash: String(body.contentHash),
         },
         (body.candidates as ProviderCandidate[]) ?? [],
+        orgId
+          ? async (u) => {
+              await createHttpUsageRecorder(appToolUrl)(
+                singleStepUsagePayload({
+                  organizationId: orgId,
+                  threadId: docId,
+                  subjectType: "knowledge_doc",
+                  node: "embed_doc",
+                  label: "Knowledge document embedding",
+                  provider: u.provider,
+                  model: u.model,
+                  keyTier: u.keyTier,
+                  promptTokens: u.promptTokens,
+                  totalTokens: u.totalTokens,
+                  startedAt,
+                }),
+              );
+            }
+          : undefined,
       );
       return sendJson(res, 200, { ok: true });
     }

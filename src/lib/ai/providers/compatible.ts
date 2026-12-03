@@ -118,6 +118,7 @@ export class CompatibleOpenAIProvider implements LLMProvider {
         return {
           content: choice.message.content ?? "",
           finishReason: choice.finish_reason ?? "stop",
+          model,
           usage: response.usage
             ? {
                 promptTokens: response.usage.prompt_tokens,
