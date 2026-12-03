@@ -791,7 +791,7 @@ wss.on("connection", (browserWs, req) => {
       if (browserWs.readyState !== WebSocket.OPEN) return;
       const apiKeys = await resolveGeminiKeys(auth.organizationId);
       if (browserWs.readyState !== WebSocket.OPEN) return;
-      await handleInterview(browserWs, auth.context, auth.sessionId, apiKeys, !!msg.clientVad, auth.organizationId);
+      await handleInterview(browserWs, auth.context, auth.sessionId, apiKeys, !!msg.clientVad, auth.organizationId, msg.audioFormat === "pcm16" ? "pcm16" : "float32");
     },
   });
 });
@@ -868,6 +868,7 @@ async function handleInterview(
   apiKeys: GeminiRelayKey[],
   clientVad = false,
   organizationId: string | null = null,
+  audioFormat: "pcm16" | "float32" = "float32",
 ) {
   if (browserWs.readyState !== WebSocket.OPEN) return;
   const usageTracker = new SessionVoiceUsageTracker({
