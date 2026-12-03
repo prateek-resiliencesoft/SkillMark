@@ -17,6 +17,7 @@ import {
   type AdapterToolCall,
   type TurnAdapterDeps,
 } from "./llm-adapter";
+import { splitSuggestions } from "./markdown-blocks";
 import type { AssistantStore } from "./store";
 import {
   buildUntrustedDataEnvelope,
@@ -100,6 +101,8 @@ function buildSystemPrompt(opts: {
     "- Never invent API fields, metrics, IDs, or documentation details. Use `search_docs` for how-to/API questions and read tools for live workspace facts.",
     "- Answer mode: cite doc/API links with markdown links like [Title](/docs/...). Guide mode: suggest concrete next steps and deep links (`navigate_to`).",
     "- Agent mode: read tools run immediately; write/bulk/destructive actions ALWAYS trigger a user Confirmation Card before taking effect. Never claim a write happened until the user approves it.",
+    "- Clarification: If the user's message is unclear, incomplete, gibberish, or a stray typo/character, do NOT call tools (including `save_memory`) or reply with \"Done.\" — say you didn't understand what they are asking and ask a brief clarifying question.",
+    "- Action confirmations: Never reply with only \"Done.\". State specifically what was completed (for example, after `save_memory`, confirm what was recorded and added to memory, such as \"Recorded and added to memory: ...\").",
     "- If the user uploaded CVs, extract their profiles/IDs from attachments and prepare `create_batch_from_cvs` cleanly (confirm target project & interview if unclear, or infer from page context).",
     "- Formatting: Use GitHub-flavored markdown. Present lists of records (sessions, candidates, batches, errors) as a markdown table with short headers such as Candidate | Status | Score | Completed | Link, put the candidate name and the full session UUID in separate columns, never use HTML tags such as `<br>`, write unknown values as `—`, and give links as `[View](/path)` inside the table. Use short `##` headings and bullets for the rest. Never write a 'Suggested Next Steps' section in the answer body.",
     "- Follow-ups: End every answer with exactly one line `<suggestions>[\"...\",\"...\"]</suggestions>` holding 2-4 short (max 8 words) imperative commands the user could send next, phrased as user requests (for example \"Show transcript for the completed session\"). Omit it only for errors and pure confirmations.",
@@ -134,10 +137,108 @@ function formatMessageForLlm(m: AssistantMessage): AdapterMessage {
 }
 
 const SMALL_TALK = /^\s*(hi+|hey+|hello+|hola|yo|sup|thanks?( you)?|thx|ok(ay)?|cool|great|nice|good (morning|afternoon|evening)|who are you\??|what can you do\??)[\s!.?]*$/i;
+const EMOJI_RE = /\p{Emoji_Presentation}|\p{Extended_Pictographic}/u;
+const EDGE_PUNCT_RE = /^[\s\-*•.,:;!?'"`~()[\]{}<>/\\|@#$%^&*_+=]+|[\s\-*•.,:;!?'"`~()[\]{}<>/\\|@#$%^&*_+=]+$/g;
+const REPEATED_CHAR_RE = /^([a-z0-9])\1+$/i;
 
 /** Greetings and acknowledgements need no tools, so skip sending the tool catalog (faster, fewer tokens). */
 export function isSmallTalk(message: string, hasAttachments = false): boolean {
-  return !hasAttachments && message.length <= 40 && SMALL_TALK.test(message);
+  if (hasAttachments || message.length > 40) return false;
+  if (SMALL_TALK.test(message)) return true;
+  const trimmed = message.trim();
+  return trimmed.length > 0 && trimmed.length <= 8 && EMOJI_RE.test(trimmed) && !/[\p{L}\p{N}]/u.test(trimmed);
+}
+
+/** Stray single letters, pure punctuation, or repeated-character noise that carry no actionable question. */
+export function isUnclearInput(
+  message: string,
+  hasAttachments = false,
+  hasPriorAssistantTurn = false,
+): boolean {
+  if (hasAttachments || isSmallTalk(message, hasAttachments)) return false;
+  const trimmed = message.trim();
+  if (!trimmed) return true;
+  if (EMOJI_RE.test(trimmed)) return false;
+  const core = trimmed.replace(EDGE_PUNCT_RE, "");
+  if (!core || !/[\p{L}\p{N}]/u.test(core)) return true;
+  if (/^[a-z0-9]$/i.test(core)) {
+    return !(hasPriorAssistantTurn && /^[yn1-9]$/i.test(core));
+  }
+  return REPEATED_CHAR_RE.test(core);
+}
+
+function buildUnclearInputReply(userMessage: string, audience: AssistantCallerContext["audience"]): string {
+  const snippet = userMessage.trim().slice(0, 32);
+  const suggestions =
+    audience === "admin"
+      ? ["Summarize open error spikes", "Show bug triage clusters", "Check platform overview"]
+      : ["Check my workspace setup", "Summarize recent sessions", "How do CV batches work?"];
+  return [
+    `I didn't understand what you're asking from "${snippet}". Could you clarify what you'd like help with?`,
+    `<suggestions>${JSON.stringify(suggestions)}</suggestions>`,
+  ].join("\n\n");
+}
+
+function normalizeModelText(raw: string, smallTalk: boolean): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const { body } = splitSuggestions(trimmed);
+  if (!smallTalk && (!body || /^done[.!]*$/i.test(body))) return "";
+  return trimmed;
+}
+
+function buildEmptyReplyFallback(opts: {
+  toolCalls: AssistantToolCallRecord[];
+  pendingAction: PendingActionCard | null;
+  smallTalk: boolean;
+}): string {
+  if (opts.pendingAction) {
+    return `Please review and approve **${opts.pendingAction.title}** below to proceed.`;
+  }
+  if (!opts.toolCalls.length) {
+    return opts.smallTalk
+      ? "Hi! How can I help you in ResilienceSoft Interview AI?"
+      : "I didn't understand what you're asking, or I couldn't generate a response. Could you clarify what you'd like help with?";
+  }
+
+  const doneCalls = opts.toolCalls.filter((t) => t.status === "done");
+  const savedFacts = doneCalls
+    .filter((t) => t.name === "save_memory" && typeof t.args.fact === "string" && t.args.fact.trim())
+    .map((t) => String(t.args.fact).trim());
+  if (savedFacts.length === 1) return `Recorded and added to memory: "${savedFacts[0]}".`;
+  if (savedFacts.length > 1) {
+    return `Recorded and added to memory:\n${savedFacts.map((f) => `- ${f}`).join("\n")}`;
+  }
+
+  const deletedCalls = doneCalls.filter((t) => t.name === "delete_memory");
+  if (deletedCalls.length) {
+    return deletedCalls.some((d) => d.resultSummary === "deleted")
+      ? "Removed the selected note from memory."
+      : "No matching memory note was found to remove.";
+  }
+
+  const navCall = doneCalls.find((t) => t.name === "navigate_to" && typeof t.args.path === "string");
+  if (navCall) {
+    const label = String(navCall.args.label || navCall.args.path);
+    return `Open [${label}](${String(navCall.args.path)}).`;
+  }
+
+  const handoffCall = doneCalls.find((t) => t.name === "prepare_support_handoff");
+  if (handoffCall) {
+    return `Prepared support handoff summary for **${String(handoffCall.args.topic ?? "your issue")}**.`;
+  }
+
+  if (doneCalls.length) {
+    return "I checked the requested information, but the AI model didn't return a summary. Please try asking again or switch models.";
+  }
+
+  const errs = opts.toolCalls
+    .filter((t) => t.status === "error")
+    .map((t) => `${t.name}: ${t.resultSummary || "error"}`)
+    .slice(0, 3);
+  return errs.length
+    ? `I couldn't complete that request (${errs.join("; ")}).`
+    : "I didn't understand what you're asking. Could you clarify what you'd like help with?";
 }
 
 function runMetaTool(
@@ -242,9 +343,14 @@ function candidatesOrEmpty(candidates: ProviderCandidate[]): ProviderCandidate[]
 
 export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAssistantOutput> {
   const { store, caller, page, emit, candidates } = input;
+  const hasAttachments = Boolean(input.attachments?.length);
+  const priorActive = store.listMessages(input.thread.id, { includeCompacted: false });
+  const hasPriorAssistantTurn = priorActive.some((m) => m.role === "assistant");
+  const unclear = isUnclearInput(input.userMessage, hasAttachments, hasPriorAssistantTurn);
+  const smallTalk = !unclear && isSmallTalk(input.userMessage, hasAttachments);
 
-  // Auto-name brand new thread from first user prompt cleanly.
-  if (input.thread.title === "New conversation" && input.userMessage.trim()) {
+  // Auto-name brand new thread from first meaningful user prompt cleanly.
+  if (!unclear && input.thread.title === "New conversation" && input.userMessage.trim()) {
     store.updateThreadTitle(input.thread.id, caller.userId, input.userMessage.trim().slice(0, 72));
   }
 
@@ -254,6 +360,30 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
     attachments: input.attachments,
   });
   let currentThread = store.getThread(input.thread.id, caller.userId, caller.orgId, caller.audience) ?? input.thread;
+
+  if (unclear) {
+    const savedAssistantMsg = store.appendMessage(currentThread.id, {
+      role: "assistant",
+      content: buildUnclearInputReply(input.userMessage, caller.audience),
+      steps: [],
+      toolCalls: [],
+      modelUsed: null,
+      tokens: 0,
+    });
+    currentThread = store.getThread(currentThread.id, caller.userId, caller.orgId, caller.audience) ?? currentThread;
+    const activeAfter = store.listMessages(currentThread.id, { includeCompacted: false });
+    const budget = computeContextBudgetStatus(currentThread, activeAfter, 0);
+    emit?.({ type: "context_status", budget });
+    emit?.({ type: "done", message: savedAssistantMsg, thread: currentThread, budget });
+    return {
+      thread: currentThread,
+      userMessage: savedUserMsg,
+      assistantMessage: savedAssistantMsg,
+      budget,
+      steps: [],
+    };
+  }
+
   const steps: ReasoningStep[] = [];
   let kbReady: Promise<unknown> = Promise.resolve();
   let traceId: string | null = null;
@@ -329,7 +459,7 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
     .addNode("load_context", async () => {
       return withStep("load_context", "Loading page context, knowledge index & workspace memo", async () => {
         // Index docs in the background; only `search_docs` waits for it.
-        if (!isSmallTalk(input.userMessage, Boolean(input.attachments?.length))) {
+        if (!smallTalk) {
           kbReady = indexGlobalKnowledge(store, candidates).catch(() => 0);
         }
         const memories = store.listMemories({ orgId: caller.orgId, userId: caller.userId, limit: 20 });
@@ -342,7 +472,6 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
         });
         const active = store.listMessages(currentThread.id, { includeCompacted: false });
         const llmMessages = active.map(formatMessageForLlm);
-        const smallTalk = isSmallTalk(input.userMessage, Boolean(input.attachments?.length));
         const toolDefs = smallTalk ? [] : selectToolsForCaller(caller, page, input.attachments);
         return {
           result: { systemPrompt, llmMessages, toolDefs, toolCalls: [], citations: [], pendingToolCalls: [], pendingAction: null, finalText: "", modelUsed: null, stepCount: 0 },
@@ -392,7 +521,7 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
       return {
         llmMessages: nextMessages,
         pendingToolCalls: res.toolCalls,
-        finalText: res.text || state.finalText,
+        finalText: res.text,
         modelUsed: `${res.providerUsed}:${res.modelUsed}`,
         stepCount: stepNum,
       };
@@ -492,7 +621,22 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
             name: def.name,
             content: buildUntrustedDataEnvelope(def.name, resultPayload),
           });
-          newRecords.push({ id: tc.id, name: def.name, args: checked.data, mode: def.mode, status: "done" });
+          const recordSummary =
+            def.name === "delete_memory"
+              ? resultPayload.deleted
+                ? "deleted"
+                : "not_found"
+              : def.name === "save_memory" && typeof checked.data.fact === "string"
+                ? String(checked.data.fact).slice(0, 120)
+                : undefined;
+          newRecords.push({
+            id: tc.id,
+            name: def.name,
+            args: checked.data,
+            mode: def.mode,
+            status: "done",
+            ...(recordSummary ? { resultSummary: recordSummary } : {}),
+          });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           store.recordToolAudit({
@@ -555,11 +699,14 @@ export async function runAssistantGraph(input: RunAssistantInput): Promise<RunAs
     });
   });
 
+  const normalizedFinalText = normalizeModelText(finalState.finalText ?? "", smallTalk);
   const finalContent =
-    finalState.finalText?.trim() ||
-    (finalState.pendingAction
-      ? `Please review and approve **${finalState.pendingAction.title}** below to proceed.`
-      : "Done.");
+    normalizedFinalText ||
+    buildEmptyReplyFallback({
+      toolCalls: finalState.toolCalls,
+      pendingAction: finalState.pendingAction,
+      smallTalk,
+    });
 
   const traceUrl = traceId && (caller.orgRole === "OWNER" || caller.orgRole === "ADMIN" || caller.platformRole === "ADMIN")
     ? langfuseTraceUrl(traceId)

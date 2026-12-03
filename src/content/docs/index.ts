@@ -12,12 +12,15 @@ import { accountSecurityArticles } from "./account-security";
 import { troubleshootingArticles } from "./troubleshooting";
 import { faqArticles } from "./faq";
 import { integrationsArticles } from "./integrations";
+import { roundTwoArticles } from "./round-two";
+import { aiAssistantArticles } from "./ai-assistant";
+import { aiSettingsArticles } from "./ai-settings";
 
 export const categories: DocCategory[] = [
   {
     slug: "getting-started",
     title: "Getting Started",
-    description: "Learn the basics of ResilienceSoft Interview and set up your first interview",
+    description: "Learn the basics of ResilienceSoft Interview AI and set up your first interview",
     iconName: "Rocket",
     audience: "both",
     order: 1,
@@ -25,7 +28,7 @@ export const categories: DocCategory[] = [
   {
     slug: "creating-interviews",
     title: "Creating Interviews",
-    description: "Design interviews with AI or build them manually",
+    description: "Design interviews with AI, manually, or in bulk from CVs",
     iconName: "PenTool",
     audience: "creators",
     order: 2,
@@ -33,10 +36,18 @@ export const categories: DocCategory[] = [
   {
     slug: "managing-candidates",
     title: "Managing Candidates",
-    description: "Add candidates, share links, and track sessions",
+    description: "Batches, CV imports, invites by email and WhatsApp, sessions and decisions",
     iconName: "Users",
     audience: "creators",
     order: 3,
+  },
+  {
+    slug: "round-two",
+    title: "Round 2 Live Interviews",
+    description: "Panel video interviews with a live AI Copilot, tasks, scorecards and reports",
+    iconName: "Video",
+    audience: "creators",
+    order: 4,
   },
   {
     slug: "taking-an-interview",
@@ -44,7 +55,7 @@ export const categories: DocCategory[] = [
     description: "Guide for interviewees on voice, chat, and video sessions",
     iconName: "Mic",
     audience: "interviewees",
-    order: 4,
+    order: 5,
   },
   {
     slug: "results-analytics",
@@ -52,23 +63,39 @@ export const categories: DocCategory[] = [
     description: "Review transcripts, AI insights, and export reports",
     iconName: "BarChart3",
     audience: "creators",
-    order: 5,
+    order: 6,
+  },
+  {
+    slug: "ai-assistant",
+    title: "AI Assistant",
+    description: "Ask questions, search these docs and let the assistant act with your approval",
+    iconName: "Sparkles",
+    audience: "creators",
+    order: 7,
+  },
+  {
+    slug: "ai-settings",
+    title: "AI Keys & Studio",
+    description: "Bring your own AI keys, set failover, choose models and track usage",
+    iconName: "KeyRound",
+    audience: "creators",
+    order: 8,
   },
   {
     slug: "teams-organizations",
     title: "Teams & Organizations",
-    description: "Collaborate with your team and manage projects",
+    description: "Organizations, projects, roles and permissions",
     iconName: "Building2",
     audience: "creators",
-    order: 6,
+    order: 9,
   },
   {
     slug: "integrations",
     title: "Integrations & API",
-    description: "Interview forms, API keys, hosted forms and the integration API",
+    description: "Email, WhatsApp, webhooks, API keys, interview forms and MCP",
     iconName: "Plug",
     audience: "creators",
-    order: 7,
+    order: 10,
   },
   {
     slug: "account-security",
@@ -76,7 +103,7 @@ export const categories: DocCategory[] = [
     description: "Manage your profile, password, and data privacy",
     iconName: "Shield",
     audience: "both",
-    order: 8,
+    order: 11,
   },
   {
     slug: "troubleshooting",
@@ -84,7 +111,7 @@ export const categories: DocCategory[] = [
     description: "Fix common issues with audio, video, and connectivity",
     iconName: "Wrench",
     audience: "both",
-    order: 9,
+    order: 12,
   },
   {
     slug: "faq",
@@ -92,7 +119,7 @@ export const categories: DocCategory[] = [
     description: "Answers to frequently asked questions",
     iconName: "HelpCircle",
     audience: "both",
-    order: 10,
+    order: 13,
   },
 ];
 
@@ -107,6 +134,9 @@ const allArticles: DocArticle[] = [
   ...troubleshootingArticles,
   ...faqArticles,
   ...integrationsArticles,
+  ...roundTwoArticles,
+  ...aiAssistantArticles,
+  ...aiSettingsArticles,
 ];
 
 export function getCategory(slug: string): DocCategory | undefined {

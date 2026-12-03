@@ -102,7 +102,17 @@ export function parseJsonToolEnvelope(raw: string): { text: string; toolCalls: A
   return { text, toolCalls };
 }
 
+class EmptyModelResponseError extends Error {
+  readonly status = 502;
+  readonly emptyResult: ProviderInvokeResult;
+  constructor(provider: string, model: string, emptyResult: ProviderInvokeResult) {
+    super(`${provider} ${model} returned an empty response`);
+    this.emptyResult = emptyResult;
+  }
+}
+
 function shouldFailoverCandidate(err: unknown): boolean {
+  if (err instanceof EmptyModelResponseError) return true;
   if (isQuotaError(err) || isAuthError(err)) return true;
   const e = err as { status?: number; name?: string; message?: string };
   if (e?.status && [400, 401, 403, 404, 408, 410, 429, 500, 502, 503, 504].includes(e.status)) {
@@ -114,8 +124,56 @@ function shouldFailoverCandidate(err: unknown): boolean {
 
 function stripThinkBlocks(raw: string): { clean: string; thinking: string } {
   const thinking = extractThinking(raw);
-  const clean = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const clean = raw.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").trim();
   return { clean, thinking };
+}
+
+function createThinkStreamFilter(onToken?: (delta: string) => void) {
+  let inThink = false;
+  let pending = "";
+  const emitVisible = (s: string) => {
+    if (s) onToken?.(s);
+  };
+  return {
+    push(chunk: string) {
+      let rest = pending + chunk;
+      pending = "";
+      while (rest.length > 0) {
+        if (inThink) {
+          const end = rest.search(/<\/think>/i);
+          if (end >= 0) {
+            inThink = false;
+            rest = rest.slice(end + "</think>".length);
+            continue;
+          }
+          const lt = rest.lastIndexOf("<");
+          if (lt >= 0 && rest.length - lt < "</think>".length && "</think>".startsWith(rest.slice(lt).toLowerCase())) {
+            pending = rest.slice(lt);
+          }
+          return;
+        }
+        const start = rest.search(/<think>/i);
+        if (start >= 0) {
+          emitVisible(rest.slice(0, start));
+          inThink = true;
+          rest = rest.slice(start + "<think>".length);
+          continue;
+        }
+        const lt = rest.lastIndexOf("<");
+        if (lt >= 0 && rest.length - lt < "<think>".length && "<think>".startsWith(rest.slice(lt).toLowerCase())) {
+          emitVisible(rest.slice(0, lt));
+          pending = rest.slice(lt);
+          return;
+        }
+        emitVisible(rest);
+        return;
+      }
+    },
+    flush() {
+      if (!inThink && pending) emitVisible(pending);
+      pending = "";
+    },
+  };
 }
 
 function isToolUnsupportedError(err: unknown): boolean {
@@ -126,6 +184,7 @@ function isToolUnsupportedError(err: unknown): boolean {
 
 /** Gemini overloaded/unavailable (503/429/timeout): another Flash model on the same key often still works. */
 function isGeminiTransient(err: unknown): boolean {
+  if (err instanceof EmptyModelResponseError) return true;
   const e = err as { status?: number; message?: string };
   if (e?.status && [408, 429, 500, 502, 503, 504].includes(e.status)) return true;
   return /high demand|overloaded|unavailable|timed? ?out|ECONNRESET|ETIMEDOUT|fetch failed/i.test(e?.message ?? "");
@@ -246,16 +305,24 @@ async function invokeOpenAiCompatOnce(
     );
 
     let fullText = "";
+    let reasoningAcc = "";
+    const thinkFilter = createThinkStreamFilter(req.onToken);
     const tcAcc = new Map<number, { id: string; name: string; argStr: string }>();
     let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
     for await (const chunk of stream) {
       armStall(IDLE_CHUNK_TIMEOUT_MS);
       const choice = chunk.choices?.[0];
-      const delta = choice?.delta;
+      const delta = choice?.delta as
+        | (NonNullable<typeof choice>["delta"] & { reasoning?: string; reasoning_content?: string })
+        | undefined;
       if (delta?.content) {
         fullText += delta.content;
-        req.onToken?.(delta.content);
+        thinkFilter.push(delta.content);
+      }
+      const rDelta = delta?.reasoning ?? delta?.reasoning_content;
+      if (typeof rDelta === "string" && rDelta) {
+        reasoningAcc += rDelta;
       }
       if (delta?.tool_calls?.length) {
         for (const tc of delta.tool_calls) {
@@ -274,6 +341,7 @@ async function invokeOpenAiCompatOnce(
         };
       }
     }
+    thinkFilter.flush();
 
     const toolCalls: AdapterToolCall[] = Array.from(tcAcc.values())
       .filter((t) => t.name.trim())
@@ -288,10 +356,11 @@ async function invokeOpenAiCompatOnce(
         return { id: t.id, name: t.name.trim(), args };
       });
 
-    const { clean, thinking } = stripThinkBlocks(fullText);
+    const { clean, thinking: tagThinking } = stripThinkBlocks(fullText);
+    const thinking = [reasoningAcc.trim(), tagThinking].filter(Boolean).join("\n\n");
     if (thinking) req.onThinking?.(thinking);
     if (!usage.totalTokens) {
-      const estOut = Math.ceil((fullText.length + JSON.stringify(toolCalls).length) / 4);
+      const estOut = Math.ceil((fullText.length + reasoningAcc.length + JSON.stringify(toolCalls).length) / 4);
       const estIn = Math.ceil((req.system.length + JSON.stringify(req.messages).length) / 4);
       usage = { promptTokens: estIn, completionTokens: estOut, totalTokens: estIn + estOut };
     }
@@ -300,6 +369,10 @@ async function invokeOpenAiCompatOnce(
     if (!toolCalls.length && req.tools.length) {
       const env = parseJsonToolEnvelope(clean);
       if (env) return { text: env.text, thinking, toolCalls: env.toolCalls, usage };
+    }
+
+    if (!clean.trim() && !toolCalls.length) {
+      throw new EmptyModelResponseError(candidate.provider, candidate.model, { text: "", thinking, toolCalls: [], usage });
     }
 
     return { text: clean, thinking, toolCalls, usage };
@@ -453,6 +526,7 @@ export async function runToolCapableTurn(
     c.provider === "anthropic" ? invokeAnthropic(c, r) : invokeOpenAiCompat(c, r));
 
   let lastErr: unknown;
+  let lastEmpty: { candidate: ProviderCandidate; result: ProviderInvokeResult; index: number } | null = null;
   let allQuota = true;
   let allAuth = true;
 
@@ -469,6 +543,9 @@ export async function runToolCapableTurn(
 
     try {
       const result = await invoke(c, req);
+      if (!result.text.trim() && !result.toolCalls.length) {
+        throw new EmptyModelResponseError(c.provider, c.model, result);
+      }
       obs.update({
         output: result.text || `[${result.toolCalls.length} tool call(s)]`,
         usageDetails: {
@@ -489,6 +566,9 @@ export async function runToolCapableTurn(
     } catch (err) {
       obs.update({ level: "ERROR", statusMessage: err instanceof Error ? err.message : String(err) });
       obs.end();
+      if (err instanceof EmptyModelResponseError) {
+        lastEmpty = { candidate: c, result: err.emptyResult, index: i };
+      }
       lastErr = err;
       if (!isQuotaError(err)) allQuota = false;
       if (!isAuthError(err)) allAuth = false;
@@ -496,6 +576,17 @@ export async function runToolCapableTurn(
         throw err;
       }
     }
+  }
+
+  if (lastErr instanceof EmptyModelResponseError) {
+    return {
+      ...lastErr.emptyResult,
+      providerUsed: lastEmpty!.candidate.provider,
+      modelUsed: lastEmpty!.candidate.model,
+      keyTier: lastEmpty!.candidate.keyTier,
+      failoverUsed: lastEmpty!.index > 0,
+      attempts: candidates.length,
+    };
   }
 
   const wrapped = (lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? "All AI providers failed"))) as Error & {

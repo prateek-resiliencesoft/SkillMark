@@ -14,14 +14,15 @@ export const troubleshootingArticles: DocArticle[] = [
         <h2>Microphone Not Working</h2>
         <ol>
           <li>Check that the browser has permission to use your microphone (look for the mic icon in the address bar)</li>
-          <li>Make sure the correct input device is selected in the interview interface</li>
+          <li>Make sure the correct microphone is selected in your operating system or browser settings, then redo <strong>Test speaker &amp; mic</strong></li>
+          <li>Watch the level meter: <strong>No permission</strong> means the browser blocked the mic, <strong>No signal</strong> or <strong>Muted</strong> means it is silent or switched off, and <strong>Quiet</strong> or <strong>Loud</strong> means move closer or further away</li>
           <li>Close other apps that might be using the microphone (Zoom, Teams, etc.)</li>
           <li>Verify your mic works in your OS sound settings</li>
           <li>Try a different microphone or restart the browser</li>
         </ol>
 
         <DocCallout variant="tip" title="Tip">
-          Use the microphone test on the pre-interview setup screen before you start.
+          The <strong>Test speaker &amp; mic</strong> step is required before every interview. If you see <strong>We can&apos;t hear you.</strong> during the interview, check the mic permission and mute switch.
         </DocCallout>
 
         <hr />
@@ -41,7 +42,7 @@ export const troubleshootingArticles: DocArticle[] = [
 
         <h3>If You Get Disconnected</h3>
         <p>
-          ResilienceSoft Interview saves your progress automatically. Return to the same interview link to resume where you left off. If a reconnect button appears, click it. Otherwise, refresh the page.
+          Your answers are saved as you go. For personal invite links a lost connection of about 20 seconds ends the attempt and shows <strong>Your interview was interrupted</strong>; use <strong>Start the interview again</strong> if it appears. If it says <strong>This link has expired</strong> or the interview is already completed, ask the recruiter for a new link. On public links use <strong>Continue Interview</strong>.
         </p>
         <ul>
           <li>Use a stable network — avoid switching Wi-Fi mid-session</li>
@@ -62,16 +63,16 @@ export const troubleshootingArticles: DocArticle[] = [
       <>
         <h2>Browser Compatibility</h2>
         <p>
-          <strong>Google Chrome (desktop)</strong> is recommended for full voice, video, code editor, and whiteboard support.
+          <strong>Google Chrome (desktop)</strong> is recommended for full voice, video, code editor, and whiteboard support. Microsoft Edge, Firefox and Safari are also supported on desktop.
         </p>
         <ul>
-          <li><strong>Firefox</strong> — generally works, but some audio device selection features may behave differently</li>
-          <li><strong>Safari</strong> — limited support for some voice and video features</li>
-          <li><strong>Mobile browsers</strong> — ResilienceSoft Interview can run on mobile, but screen size and background tab behavior may affect the experience. Use desktop for important interviews.</li>
+          <li><strong>In-app browsers</strong> (LinkedIn, WhatsApp, Instagram, Facebook and similar) can block the camera and microphone. Use <strong>Copy link</strong> on the warning and open the link in Chrome or Safari.</li>
+          <li><strong>This interview needs a computer</strong> — the interview requires screen capture that your browser or device cannot provide. Open the link on a laptop or desktop.</li>
+          <li><strong>Mobile browsers</strong> — phones and tablets run in <strong>Mobile Browser Mode</strong> without screen capture. Staying on the page matters: leaving the app, splitting the screen or the OS pausing the camera counts as a violation, and the third one ends the interview.</li>
         </ul>
 
         <DocCallout variant="info">
-          Keep your browser up to date. Older versions may lack WebRTC and audio API fixes that ResilienceSoft Interview depends on.
+          Keep your browser up to date. Older versions may lack WebRTC and audio API fixes that ResilienceSoft Interview AI depends on.
         </DocCallout>
 
         <hr />
@@ -86,7 +87,7 @@ export const troubleshootingArticles: DocArticle[] = [
 
         <h3>Screen Sharing</h3>
         <p>
-          When prompted, choose the window, tab, or entire screen you want to share. If the picker doesn&apos;t appear, click anywhere on the page first and retry.
+          When prompted, you must choose <strong>Entire Screen</strong>. A single window or tab is rejected. If you stop sharing during the interview, it is paused behind a <strong>Screen sharing stopped</strong> prompt until you share again. If the picker doesn&apos;t appear, click anywhere on the page first and retry.
         </p>
 
         <h3>Common Errors</h3>

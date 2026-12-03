@@ -73,4 +73,39 @@ describe("assistant llm-adapter (BYOK failover + live model switch)", () => {
 
     assert.equal(parseJsonToolEnvelope("Normal markdown response without tools."), null);
   });
+
+  it("fails over when primary provider returns an empty response and degrades cleanly if all return empty", async () => {
+    const chain: ProviderCandidate[] = [
+      { provider: "gemini", apiKey: "k-gm", model: "gemini-3.6-flash", keyTier: "free", keyIndex: 0 },
+      { provider: "groq", apiKey: "k-gq", model: "llama-3.3-70b-versatile", keyTier: "free", keyIndex: 0 },
+    ];
+    const tried: string[] = [];
+    const recovered = await runToolCapableTurn(
+      chain,
+      { system: "Help.", messages: [{ role: "user", content: "Hi" }], tools: [] },
+      {
+        invokeProvider: async (c) => {
+          tried.push(c.provider);
+          if (c.provider === "gemini") {
+            return { text: "   ", toolCalls: [], usage: { promptTokens: 20, completionTokens: 0, totalTokens: 20 } };
+          }
+          return { text: "Hello! How can I help?", toolCalls: [], usage: { promptTokens: 20, completionTokens: 6, totalTokens: 26 } };
+        },
+      },
+    );
+    assert.deepEqual(tried, ["gemini", "groq"]);
+    assert.equal(recovered.providerUsed, "groq");
+    assert.equal(recovered.failoverUsed, true);
+    assert.equal(recovered.text, "Hello! How can I help?");
+
+    const allEmpty = await runToolCapableTurn(
+      [chain[0]],
+      { system: "Help.", messages: [{ role: "user", content: "Hi" }], tools: [] },
+      {
+        invokeProvider: async () => ({ text: "", toolCalls: [], usage: { promptTokens: 20, completionTokens: 0, totalTokens: 20 } }),
+      },
+    );
+    assert.equal(allEmpty.text, "");
+    assert.equal(allEmpty.toolCalls.length, 0);
+  });
 });
