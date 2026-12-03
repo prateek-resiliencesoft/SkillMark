@@ -516,8 +516,8 @@ export default function BatchDetailPage() {
                 <div>
                   <Label className="text-sm">Auto follow-up on abandon</Label>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    On by default. Left-early candidates get interview_incomplete_reminder with the resume
-                    link; failures show on the candidate row for manual send.
+                    On by default. Candidates who leave early and have not come back after about 30 minutes get
+                    interview_incomplete_reminder with the resume link (not sent if they finish); failures show on the candidate row for manual send.
                   </p>
                 </div>
                 <Switch

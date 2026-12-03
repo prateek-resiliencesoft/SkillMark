@@ -458,7 +458,7 @@ export default function NewInterviewPage() {
                       <p className="text-xs text-muted-foreground">
                         {isZh
                           ? "默认开启。候选人中途离开会自动收到未完成提醒（含恢复链接）。关闭后需手动发送。"
-                          : "On by default. Candidates who leave mid-interview get interview_incomplete_reminder with their resume link. Turn off for manual send only."}
+                          : "On by default. Candidates who leave mid-interview and have not returned after about 30 minutes get interview_incomplete_reminder with their resume link (not sent if they finish). Turn off for manual send only."}
                       </p>
                     </div>
                     <Switch checked={autoLeftFollowup} onCheckedChange={setAutoLeftFollowup} />

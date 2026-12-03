@@ -322,7 +322,7 @@ export const platformOpsRouter = router({
       if (session.status !== "IN_PROGRESS") {
         throw new TRPCError({ code: "BAD_REQUEST", message: "This session is already closed." });
       }
-      const result = await abandonSession(input.sessionId, "DISCONNECTED");
+      const result = await abandonSession(input.sessionId, "DISCONNECTED", "platform-ops.closeSession (admin)");
       await writePlatformAudit(ctx.supabase, {
         actorId: ctx.user.id,
         action: "session.close",

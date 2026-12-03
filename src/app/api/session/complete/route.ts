@@ -95,6 +95,9 @@ export async function POST(req: Request) {
 
     log.info(`Session ${sessionId} completed via safety-net (${duration}s)`);
     void notifySessionCompleted(supabaseAdmin, sessionId);
+    void import("@/server/left-interview-followup")
+      .then(({ cancelLeftFollowupForCompletedSession }) => cancelLeftFollowupForCompletedSession(sessionId))
+      .catch(() => undefined);
     scheduleSessionReport(sessionId, "completed:safety-net", REPORT_DELAY_AFTER_COMPLETE_MS, { force: wasAbandoned });
 
     return NextResponse.json({ ok: true });

@@ -127,6 +127,7 @@ export function sessionStatusNote(status: string | null | undefined, endReason?:
   }
 }
 
+/** Clear goodbyes (English and Hinglish). */
 const FAREWELL = [
   /\bgood\s*bye\b/,
   /\bbye for now\b/,
@@ -136,16 +137,47 @@ const FAREWELL = [
   /\bthat (?:wraps|concludes) (?:up )?(?:our|the|this)\b/,
   /\bwe will (?:be in touch|get back to you)\b/,
   /\bi wish you all the best\b/,
+  /\balvida\b/,
+  /\bnext week tak update\b/,
+  // "Thank you for joining" opens interviews too: it only closes one with a next-steps / bye cue.
+  /\bthank you for joining\b[\s\S]*\b(?:update|next steps?|in touch|get back|good\s*bye|bye|take care|all the best|denge|dengi|sampark)\b/,
 ];
 
-/** True when the interviewer's last line is a closing / goodbye. */
+/** Softer Hinglish closers: count only when the line has no question / next-question cue. */
+const SOFT_FAREWELL = [/\bdhanyavaad\b/, /\bdhanyawad\b/, /\btake care\b/];
+const QUESTION_CUE = /\b(?:bataiye|batayiye|bataye|btaiye|batao|boliye|sunaiye|kya|kaise|kyun|kyon|kab|kitne|kitna|agla|next question|tell me|could you|can you|would you|please share)\b/;
+
+function isQuestionLine(text: string): boolean {
+  return /[?？]/.test(text);
+}
+
+function isFarewellLine(raw: string | null | undefined): boolean {
+  const text = (raw ?? "").toLowerCase();
+  if (!text.trim() || /[?？]\s*$/.test(text)) return false;
+  if (FAREWELL.some((r) => r.test(text))) return true;
+  return !isQuestionLine(text) && !QUESTION_CUE.test(text) && SOFT_FAREWELL.some((r) => r.test(text));
+}
+
+/** How many of the interviewer's latest lines may hold the goodbye (it can be followed by a short "take care"). */
+const CLOSING_LOOKBACK_LINES = 3;
+
+/**
+ * True when the interviewer has said goodbye: one of the last few interviewer lines is a farewell
+ * and nothing after it is a question (a candidate's "Goodbye!" or a short closer is fine).
+ */
 export function reachedClosing(messages: ActivityMessage[]): boolean {
   const ai = messages.filter((m) => String(m.role).toUpperCase() === "ASSISTANT" && (m.content ?? "").trim());
+  if (!ai.length) return false;
   const last = ai[ai.length - 1];
-  if (!last) return false;
-  const text = (last.content ?? "").toLowerCase();
-  if (/[?？]\s*$/.test(text)) return false;
-  return FAREWELL.some((r) => r.test(text));
+  if (/[?？]\s*$/.test((last.content ?? "").trim())) return false;
+  const start = Math.max(0, ai.length - CLOSING_LOOKBACK_LINES);
+  for (let i = ai.length - 1; i >= start; i--) {
+    if (isFarewellLine(ai[i].content)) {
+      // Every interviewer line after the goodbye must be a statement, not a new question.
+      return ai.slice(i + 1).every((m) => !isQuestionLine(m.content ?? ""));
+    }
+  }
+  return false;
 }
 
 /**

@@ -125,7 +125,7 @@ export function LeftFollowupAction({
       ) : (
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            Candidate left early. Auto-send uses WhatsApp template interview_incomplete_reminder with the resume link.
+            Candidate left early. Auto-send (about 30 minutes after leaving, only if they have not returned or finished) uses WhatsApp template interview_incomplete_reminder with the resume link.
             {sendable ? " If auto-send failed or was skipped, send it manually below." : ""}
           </p>
           {reason && (

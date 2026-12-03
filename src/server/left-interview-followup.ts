@@ -16,6 +16,8 @@ import { inviteLink } from "./batch-access";
 import { setCandidateDecisionStatus } from "./candidate-decision";
 import { claimFollowup, releaseFollowup } from "./followup-claim";
 import { loadDeliveryConfig } from "./invite-delivery";
+import { followupSessionRefusal, leftFollowupDelayMs } from "@/lib/left-followup-policy";
+import type { QueueDeps } from "./left-followup-queue";
 
 const log = createLogger("left-interview-followup");
 
@@ -78,10 +80,26 @@ async function sendFollowupEmail(
   return r.ok ? "sent" : "failed";
 }
 
+async function latestSessionOf(candidateId: string): Promise<{ id: string; status: string | null } | null> {
+  const { data } = await supabaseAdmin
+    .from("sessions")
+    .select("id, status, createdAt")
+    .eq("candidateId", candidateId)
+    .order("createdAt", { ascending: false })
+    .limit(1);
+  const row = Array.isArray(data) ? data[0] : data;
+  return row ? { id: String(row.id), status: (row.status as string | null) ?? null } : null;
+}
+
+async function sessionById(sessionId: string): Promise<{ id: string; status: string | null } | null> {
+  const { data } = await supabaseAdmin.from("sessions").select("id, status").eq("id", sessionId).maybeSingle();
+  return data ? { id: String(data.id), status: (data.status as string | null) ?? null } : null;
+}
+
 /**
  * Incomplete-interview follow-up (`interview_incomplete_reminder`).
- * Auto on ABANDONED when interviews.autoLeftFollowup (default on); manual
- * from dashboard always. WhatsApp primary; email additive. Failures write
+ * Auto: scheduled on ABANDONED (delayed, see left-followup-queue) when interviews.autoLeftFollowup
+ * (default on); manual from the dashboard is immediate. WhatsApp primary; email additive. Failures write
  * followupError so the UI can offer Send manually.
  */
 export async function sendLeftInterviewFollowup(
@@ -95,13 +113,18 @@ export async function sendLeftInterviewFollowup(
       .eq("id", sessionId)
       .maybeSingle();
     if (!session) return { status: "skipped", error: "Session not found." };
-    if (opts.manual && session.status !== "ABANDONED") {
-      return { status: "skipped", error: "This candidate has not left the interview." };
-    }
     if (!session.candidateId || !session.interviewId) {
       return { status: "skipped", error: "This session has no candidate to message." };
     }
     const candidateId = String(session.candidateId);
+
+    // Only a candidate who is still gone gets the follow-up: never one who completed, is in the
+    // interview now, or came back on a newer attempt. Manual sends get the reason as an error.
+    const refusal = followupSessionRefusal({ session, latest: await latestSessionOf(candidateId) });
+    if (refusal) {
+      log.info(`skip (${refusal.reason}) — ${refusal.message}`, sessionId);
+      return { status: "skipped", error: refusal.message };
+    }
 
     const skip = async (error: string): Promise<LeftFollowupResult> => {
       log.info(`skip — ${error}`, sessionId);
@@ -185,6 +208,17 @@ export async function sendLeftInterviewFollowup(
       };
     }
 
+    // Re-check after the claim: a completion / new attempt can land while we were loading config.
+    const recheck = followupSessionRefusal({
+      session: await sessionById(sessionId),
+      latest: await latestSessionOf(candidateId),
+    });
+    if (recheck) {
+      await releaseFollowup(supabaseAdmin, candidateId, candidate.inviteToken).catch(() => undefined);
+      log.info(`skip after claim (${recheck.reason}) — ${recheck.message}`, sessionId);
+      return { status: "skipped", error: recheck.message };
+    }
+
     const title = String(interview.title ?? "Interview").split(" · ")[0] || "Interview";
     const vars: FollowupTemplateVars = {
       name: String(candidate.name ?? ""),
@@ -236,7 +270,46 @@ export async function sendLeftInterviewFollowup(
   }
 }
 
-/** Automatic send when session → ABANDONED (gated by interviews.autoLeftFollowup, default on). */
+/** Queue deps wired to the real database, clock, sender and the session error log. */
+function queueDeps(): QueueDeps {
+  return {
+    db: supabaseAdmin,
+    now: () => Date.now(),
+    delayMs: leftFollowupDelayMs(),
+    log,
+    send: (sessionId) => sendLeftInterviewFollowup(sessionId, { manual: false }),
+    audit: async (sessionId, message, context) => {
+      if (!sessionId) return;
+      const { recordSessionError } = await import("@/lib/session-error-log-server");
+      await recordSessionError(
+        { sessionId, category: "other", severity: "info", source: "left-followup", message, context },
+        { reopenGroups: false },
+      );
+    },
+  };
+}
+
+/**
+ * Abandon hook. Does NOT send: records a pending follow-up due after LEFT_FOLLOWUP_DELAY_MINUTES
+ * (default 30). The sweeper sends it only if the candidate still has not returned or completed.
+ */
 export async function notifyCandidateLeftInterview(sessionId: string): Promise<void> {
-  await sendLeftInterviewFollowup(sessionId, { manual: false });
+  const { scheduleLeftFollowup } = await import("./left-followup-queue");
+  await scheduleLeftFollowup(queueDeps(), sessionId);
+}
+
+/** Completion hook (all completion paths): cancel any pending follow-up, undo a stale "followup_sent". */
+export async function cancelLeftFollowupForCompletedSession(sessionId: string): Promise<void> {
+  try {
+    const { cancelLeftFollowupOnCompletion } = await import("./left-followup-queue");
+    await cancelLeftFollowupOnCompletion(queueDeps(), sessionId);
+  } catch (err) {
+    log.error("cancelLeftFollowupForCompletedSession", err instanceof Error ? err.message : err);
+  }
+}
+
+/** Sweeper hook: send the follow-ups that are due. */
+export async function sendDueLeftFollowups(): Promise<{ due: number; sent: number; failed: number; skipped: number }> {
+  const { processDueLeftFollowups } = await import("./left-followup-queue");
+  return processDueLeftFollowups(queueDeps());
 }

@@ -24,7 +24,7 @@ export async function POST(req: Request) {
     const sessionId = session.id;
     if (!session.interviewBeganAt) return NextResponse.json({ ok: true, ended: false });
 
-    const ended = await abandonSession(sessionId, "TAB_CLOSED");
+    const ended = await abandonSession(sessionId, "TAB_CLOSED", "api/session/abandon (tab closed beacon)");
     // Keep whatever audio was uploaded in parts before the tab closed.
     if (ended) {
       setTimeout(() => {
