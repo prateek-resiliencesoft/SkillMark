@@ -262,8 +262,30 @@ export default function AdminStatusPage() {
                 )}
               >
                 <span className="relative flex h-2 w-2">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                  <span
+                    className={cn(
+                      "absolute inline-flex h-full w-full animate-ping rounded-full opacity-75",
+                      data.overall === "operational"
+                        ? "bg-emerald-400"
+                        : data.overall === "degraded"
+                          ? "bg-amber-400"
+                          : data.overall === "down"
+                            ? "bg-rose-400"
+                            : "bg-zinc-400",
+                    )}
+                  />
+                  <span
+                    className={cn(
+                      "relative inline-flex h-2 w-2 rounded-full",
+                      data.overall === "operational"
+                        ? "bg-emerald-500"
+                        : data.overall === "degraded"
+                          ? "bg-amber-500"
+                          : data.overall === "down"
+                            ? "bg-rose-500"
+                            : "bg-zinc-500",
+                    )}
+                  />
                 </span>
                 {overallLabel(data.overall)}
               </span>

@@ -7,6 +7,16 @@ import { randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { dailySeries, statusBreakdown, usageByOrg } from "@/lib/admin-stats";
+import {
+  adminSessionAudioUrl,
+  buildSessionAudioFilename,
+  classifyRecordingFile,
+  extForMediaMime,
+  extFromKey,
+  normalizeMediaMime,
+  selectSessionPartsForPlayback,
+} from "@/lib/admin-media";
+import { resolveAdminSessionFiles } from "@/lib/admin-media-server";
 import { readHostHealth } from "@/lib/host-health";
 import { SESSION_ACTIVITY_COLUMNS } from "@/lib/session-list-select";
 import { abandonSession } from "@/lib/session-link-server";
@@ -196,7 +206,7 @@ export const platformOpsRouter = router({
     .query(async ({ ctx, input }) => {
       const { data: s } = await ctx.supabase.from("sessions").select("*").eq("id", input.sessionId).maybeSingle();
       if (!s) throw new TRPCError({ code: "NOT_FOUND", message: "Session not found." });
-      const [{ data: interview }, { data: messages }, { data: cand }] = await Promise.all([
+      const [{ data: interview }, { data: messages }, { data: cand }, sessionFiles] = await Promise.all([
         ctx.supabase.from("interviews").select("id, title").eq("id", s.interviewId).maybeSingle(),
         ctx.supabase
           .from("messages")
@@ -205,7 +215,89 @@ export const platformOpsRouter = router({
           .order("timestamp", { ascending: true })
           .limit(500),
         ctx.supabase.from("candidates").select("id, name, email").eq("sessionId", input.sessionId).maybeSingle(),
+        resolveAdminSessionFiles(input.sessionId).catch(() => null),
       ]);
+
+      const candName =
+        (cand?.name as string | undefined) || (s.participantName as string | undefined) || "Candidate";
+
+      let primaryAudio: {
+        streamUrl: string;
+        downloadUrl: string;
+        downloadFilename: string;
+        contentType: string;
+        sizeBytes: number;
+        source: "assembled" | "merged_mic_parts" | "merged_recording_parts" | "other_audio";
+        partCount?: number;
+        micFallbackUrl?: string;
+        micFallbackDownloadUrl?: string;
+        micFallbackFilename?: string;
+      } | null = null;
+
+      if (sessionFiles && sessionFiles.keys.length > 0) {
+        const assembled = sessionFiles.keys
+          .filter((f) => {
+            const cls = classifyRecordingFile(f.key);
+            return (cls.role === "assembled" || cls.role === "other_audio") && f.size > 0;
+          })
+          .sort((a, b) => b.size - a.size)[0];
+        const micSel = selectSessionPartsForPlayback(
+          sessionFiles.keys.map((k) => k.key),
+          input.sessionId,
+          "mic",
+        );
+
+        if (assembled) {
+          const mime = normalizeMediaMime(assembled.key);
+          const ext = extFromKey(assembled.key) || extForMediaMime(mime);
+          const dlName = buildSessionAudioFilename({ candidateName: candName, sessionId: input.sessionId, ext });
+          const micDlName = micSel
+            ? buildSessionAudioFilename({
+                candidateName: candName,
+                sessionId: input.sessionId,
+                ext: micSel.ext,
+                suffix: "mic",
+              })
+            : undefined;
+          primaryAudio = {
+            streamUrl: adminSessionAudioUrl(input.sessionId, { source: "assembled" }),
+            downloadUrl: adminSessionAudioUrl(input.sessionId, { source: "assembled", download: true, filename: dlName }),
+            downloadFilename: dlName,
+            contentType: mime,
+            sizeBytes: assembled.size,
+            source: classifyRecordingFile(assembled.key).role === "assembled" ? "assembled" : "other_audio",
+            ...(micSel && micSel.kind === "mic_part"
+              ? {
+                  micFallbackUrl: adminSessionAudioUrl(input.sessionId, { source: "mic" }),
+                  micFallbackDownloadUrl: adminSessionAudioUrl(input.sessionId, {
+                    source: "mic",
+                    download: true,
+                    filename: micDlName,
+                  }),
+                  micFallbackFilename: micDlName,
+                }
+              : {}),
+          };
+        } else if (micSel) {
+          const sizeMap = new Map(sessionFiles.keys.map((k) => [k.key, k.size]));
+          const totalBytes = micSel.parts.reduce((sum, p) => sum + (sizeMap.get(p.key) ?? 0), 0);
+          const dlName = buildSessionAudioFilename({
+            candidateName: candName,
+            sessionId: input.sessionId,
+            ext: micSel.ext,
+          });
+          primaryAudio = {
+            streamUrl: adminSessionAudioUrl(input.sessionId, { source: "auto" }),
+            downloadUrl: adminSessionAudioUrl(input.sessionId, { source: "auto", download: true, filename: dlName }),
+            downloadFilename: dlName,
+            contentType: normalizeMediaMime(`merged.${micSel.ext}`),
+            sizeBytes: totalBytes,
+            source: micSel.kind === "mic_part" ? "merged_mic_parts" : "merged_recording_parts",
+            partCount: micSel.parts.length,
+          };
+        }
+      }
+
       return {
         ...sessionView(s as SessionRow, (cand as Record<string, unknown> | null) ?? undefined),
         interviewTitle: (interview?.title as string | undefined) ?? "Interview",
@@ -213,6 +305,7 @@ export const platformOpsRouter = router({
         insights: (s.insights as unknown) ?? null,
         themes: (s.themes as string[] | null) ?? [],
         reportError: (s.reportError as string | null | undefined) ?? null,
+        primaryAudio,
         messages: (messages ?? []).map((m) => ({
           id: m.id as string,
           role: m.role as string,

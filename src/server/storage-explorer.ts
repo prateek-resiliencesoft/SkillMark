@@ -10,6 +10,11 @@ import "server-only";
  */
 import type { Context } from "@/server/context";
 import {
+  extractSessionIdFromKey,
+  isTranscriptBackupFile,
+  normalizeMediaMime,
+} from "@/lib/admin-media";
+import {
   listAllObjects,
   type StorageObjectMeta,
 } from "@/lib/storage";
@@ -44,6 +49,7 @@ export type StoredFileItem = {
   projectId?: string;
   organizationName?: string;
   organizationId?: string;
+  orphan?: boolean;
 };
 
 type FolderInfo = {
@@ -65,6 +71,8 @@ export type StorageSnapshot = {
   items: StoredFileItem[];
   orgNames: Map<string, string>;
   projects: Map<string, { name: string; organizationId: string }>;
+  existingSessionIds: Set<string>;
+  existingCandidateIds: Set<string>;
 };
 
 const TTL_MS = 20_000;
@@ -74,24 +82,9 @@ export function invalidateStorageSnapshot() {
   cached = null;
 }
 
-const CONTENT_TYPES: Record<string, string> = {
-  m4a: "audio/mp4",
-  mp4: "video/mp4",
-  webm: "audio/webm",
-  mp3: "audio/mpeg",
-  wav: "audio/wav",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  png: "image/png",
-  webp: "image/webp",
-  pdf: "application/pdf",
-  doc: "application/msword",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-};
-
 function contentTypeFor(name: string): string | undefined {
-  const ext = name.split(".").pop()?.toLowerCase();
-  return ext ? CONTENT_TYPES[ext] : undefined;
+  const mime = normalizeMediaMime(name);
+  return mime === "application/octet-stream" ? undefined : mime;
 }
 
 function nameFromSlug(slug: string): string {
@@ -159,10 +152,12 @@ export async function getStorageSnapshot(
       supabase
         .from("sessions")
         .select("id, interviewId, participantName, participantEmail, mediaStoragePrefix")
-        .not("mediaStoragePrefix", "is", null)
         .range(from, to),
     ),
   ]);
+
+  const existingSessionIds = new Set(sessions.map((s) => s.id.toLowerCase()));
+  const existingCandidateIds = new Set(candidates.map((c) => c.id));
 
   // folder prefix -> who it belongs to. Covers new (email) slugs, legacy id slugs and
   // the session-{id} fallback so old folders still resolve to their candidate.
@@ -176,7 +171,11 @@ export async function getStorageSnapshot(
     const proj = inv ? projects.get(inv.projectId) : undefined;
     return inv && proj ? { inv, projectId: inv.projectId, orgId: proj.organizationId } : null;
   };
-  const sessionById = new Map(sessions.map((s) => [s.id, s]));
+  const sessionById = new Map(sessions.map((s) => [s.id.toLowerCase(), s]));
+  const candidateBySessionId = new Map<string, (typeof candidates)[number]>();
+  for (const c of candidates) {
+    if (c.sessionId) candidateBySessionId.set(c.sessionId.toLowerCase(), c);
+  }
 
   for (const c of candidates) {
     const ctx = orgOfInterview(c.interviewId);
@@ -193,7 +192,7 @@ export async function getStorageSnapshot(
     const base = { orgId: ctx.orgId, projectId: ctx.projectId, candidateId: c.id, candidateName: c.name };
     put(candidateMediaPrefix({ ...base, candidateEmail: c.email }), info);
     put(candidateMediaPrefix(base), info);
-    const sess = c.sessionId ? sessionById.get(c.sessionId) : undefined;
+    const sess = c.sessionId ? sessionById.get(c.sessionId.toLowerCase()) : undefined;
     if (sess?.mediaStoragePrefix) put(sess.mediaStoragePrefix, info);
   }
   for (const s of sessions) {
@@ -228,14 +227,29 @@ export async function getStorageSnapshot(
     const parsed = parseMediaKey(obj.key);
     const proj = parsed.projectId ? projects.get(parsed.projectId) : undefined;
     const info = parsed.folderPrefix ? folderInfo.get(parsed.folderPrefix) : undefined;
+    const keySessionId = extractSessionIdFromKey(obj.key);
+    const sessionRow = keySessionId ? sessionById.get(keySessionId) : undefined;
+    const sessionCand = keySessionId ? candidateBySessionId.get(keySessionId) : undefined;
+    const sessionInv = sessionRow ? interviews.get(sessionRow.interviewId) : undefined;
+
+    const resolvedSessionId = keySessionId ?? info?.sessionId?.toLowerCase();
+    const resolvedCandidateId = sessionCand?.id ?? info?.candidateId;
+    const hasDbMatch =
+      (resolvedSessionId ? existingSessionIds.has(resolvedSessionId) : false) ||
+      (resolvedCandidateId ? existingCandidateIds.has(resolvedCandidateId) : false);
+
+    // JSON transcript backups live in recordings/ on disk, but are NOT audio.
     const category: StoredCategory =
       parsed.kind === "recordings"
-        ? "recording"
+        ? isTranscriptBackupFile(obj.key)
+          ? "raw"
+          : "recording"
         : parsed.kind === "images"
           ? "screenshot"
           : parsed.kind === "CV"
             ? "resume"
             : "raw";
+
     items.push({
       id: obj.key,
       key: obj.key,
@@ -247,16 +261,23 @@ export async function getStorageSnapshot(
       signedUrl: "",
       folderPrefix: parsed.folderPrefix,
       candidateName:
-        info?.candidateName || (parsed.folderSlug ? nameFromSlug(parsed.folderSlug) : undefined),
-      candidateEmail: info?.candidateEmail,
-      candidateId: info?.candidateId,
-      sessionId: info?.sessionId,
-      interviewId: info?.interviewId,
-      interviewTitle: info?.interviewTitle,
+        sessionCand?.name ||
+        sessionRow?.participantName ||
+        info?.candidateName ||
+        (parsed.folderSlug ? nameFromSlug(parsed.folderSlug) : undefined),
+      candidateEmail:
+        sessionCand?.email ||
+        sessionRow?.participantEmail ||
+        info?.candidateEmail,
+      candidateId: resolvedCandidateId,
+      sessionId: resolvedSessionId,
+      interviewId: sessionRow?.interviewId ?? info?.interviewId,
+      interviewTitle: sessionInv?.title ?? info?.interviewTitle,
       projectId: parsed.projectId,
       projectName: proj?.name,
       organizationId: parsed.orgId ?? proj?.organizationId,
       organizationName: parsed.orgId ? orgNames.get(parsed.orgId) : undefined,
+      orphan: !hasDbMatch,
     });
   }
 
@@ -267,6 +288,8 @@ export async function getStorageSnapshot(
     items,
     orgNames,
     projects,
+    existingSessionIds,
+    existingCandidateIds,
   };
   cached = { snap, at: Date.now() };
   return snap;

@@ -94,7 +94,11 @@ export async function sessionOwnedMediaKeys(supabase: Db, row: SessionMediaRow):
       const name = key.split("/").pop() ?? "";
       if (folder === ownFolder) {
         owned.set(key, { bucket: "recordings", key });
-      } else if (name.startsWith(`part-${sid}-`) || name.startsWith(`transcript-backup-${sid}-`)) {
+      } else if (
+        name.startsWith(`part-${sid}-`) ||
+        name.startsWith(`micpart-${sid}-`) ||
+        name.startsWith(`transcript-backup-${sid}-`)
+      ) {
         owned.set(key, { bucket: "recordings", key });
       } else if (/^transcript-backup-\d+\.json$/.test(name) && (await backupBelongsTo(key, sessionId))) {
         owned.set(key, { bucket: "recordings", key });

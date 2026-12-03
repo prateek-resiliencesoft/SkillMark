@@ -540,6 +540,7 @@ export default function AdminOrganizationDetailPage() {
                     type="checkbox"
                     className="mt-0.5 h-3.5 w-3.5 rounded border-border/80 text-primary accent-primary"
                     checked={Boolean(flags[item.key])}
+                    onClick={(e) => e.stopPropagation()}
                     onChange={(e) =>
                       setFlags((prev) => ({
                         ...prev,
@@ -729,7 +730,7 @@ export default function AdminOrganizationDetailPage() {
           </h2>
         </div>
         <p className="text-xs text-muted-foreground leading-relaxed max-w-2xl">
-          Soft-removing an organization preserves candidate records for forensic audits while revoking all member access. Prefer pausing when the organization may resume operations later.
+          Removing an organization permanently purges its projects, interviews, candidate records, transcripts, and stored media files. Prefer pausing when the organization may resume operations later.
         </p>
 
         {removed ? (
