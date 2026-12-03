@@ -72,24 +72,49 @@ function rms(samples: Int16Array): number {
 /** Live utterances can't wait out a per-minute limit; fail over (or drop the line) instead. */
 const GEMINI_LIVE_DEADLINE_MS = 20_000;
 
+interface TranscribeResult {
+  text: string;
+  usage: {
+    provider: string;
+    model: string;
+    keyTier: "free" | "paid";
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  };
+}
+
 /** Gemini: same engine as the post-call transcript (gemini-3.5-transcribe, then the general Gemini models). */
-async function transcribeWithGemini(t: SttTarget, pcm: Int16Array): Promise<string> {
+async function transcribeWithGemini(t: SttTarget, pcm: Int16Array): Promise<TranscribeResult> {
   // Static imports only — dynamic `const { STT_ENGINES } = await import(...)` is undefined under tsx/CJS.
   if (!STT_ENGINES?.gemini?.transcribeClip) {
     throw new Error("STT_ENGINES.gemini missing after static import — agent image build broken");
   }
   const languages = t.languages ?? { bcp47: ["en-IN", "hi-IN"], iso: ["en", "hi"], hindi: false };
   log("gemini STT", `${pcm.length} samples`, `key…${t.apiKey.slice(-4)}`, t.model);
-  const { text } = await STT_ENGINES.gemini.transcribeClip(
+  const { text, usage } = await STT_ENGINES.gemini.transcribeClip(
     { engine: "gemini", apiKey: t.apiKey, label: "gemini/live" },
     { audio: wav(pcm, SAMPLE_RATE), mime: "audio/wav", languages, vocabulary: [], promptHint: "" },
     { deadlineAt: Date.now() + GEMINI_LIVE_DEADLINE_MS },
   );
   // Hindi comes back in Devanagari; transcripts are stored in Roman Hinglish (same as round 1).
-  return repairRomanHinglish(text).trim();
+  const cleaned = repairRomanHinglish(text).trim();
+  const promptTokens = usage?.promptTokens ?? Math.max(25, Math.ceil((pcm.length / SAMPLE_RATE) * 25));
+  const completionTokens = usage?.completionTokens ?? Math.ceil(cleaned.length / 4);
+  return {
+    text: cleaned,
+    usage: {
+      provider: t.provider,
+      model: t.model,
+      keyTier: t.keyTier ?? "paid",
+      promptTokens,
+      completionTokens,
+      totalTokens: promptTokens + completionTokens,
+    },
+  };
 }
 
-async function transcribeWith(t: SttTarget, pcm: Int16Array): Promise<string> {
+async function transcribeWith(t: SttTarget, pcm: Int16Array): Promise<TranscribeResult> {
   if (t.provider === "gemini") return transcribeWithGemini(t, pcm);
   const form = new FormData();
   form.append("file", new Blob([new Uint8Array(wav(pcm, SAMPLE_RATE))], { type: "audio/wav" }), "utterance.wav");
@@ -107,11 +132,24 @@ async function transcribeWith(t: SttTarget, pcm: Int16Array): Promise<string> {
     throw err;
   }
   const body = (await res.json()) as { text?: string };
-  return (body.text ?? "").trim();
+  const text = (body.text ?? "").trim();
+  const promptTokens = Math.max(25, Math.ceil((pcm.length / SAMPLE_RATE) * 25));
+  const completionTokens = Math.ceil(text.length / 4);
+  return {
+    text,
+    usage: {
+      provider: t.provider,
+      model: t.model,
+      keyTier: t.keyTier ?? "paid",
+      promptTokens,
+      completionTokens,
+      totalTokens: promptTokens + completionTokens,
+    },
+  };
 }
 
 /** Room's STT list in order (org settings), then the agent's env endpoint; fails over on auth/quota/5xx. */
-async function transcribe(pcm: Int16Array, targets: SttTarget[]): Promise<string> {
+async function transcribe(pcm: Int16Array, targets: SttTarget[]): Promise<TranscribeResult> {
   const list = [...targets, ...ENV_STT.filter((e) => !targets.some((t) => t.baseUrl === e.baseUrl && t.apiKey === e.apiKey))];
   if (!list.length) throw new Error("no speech-to-text endpoint configured (Settings → AI or ROUND2_STT_*)");
   let last: unknown;
@@ -129,7 +167,15 @@ async function transcribe(pcm: Int16Array, targets: SttTarget[]): Promise<string
   throw last;
 }
 
-async function postSegment(seg: { roundTwoId: string; identity: string; name: string; text: string; startedAt: number; endedAt: number }) {
+async function postSegment(seg: {
+  roundTwoId: string;
+  identity: string;
+  name: string;
+  text: string;
+  startedAt: number;
+  endedAt: number;
+  sttUsage?: TranscribeResult["usage"];
+}) {
   const res = await fetch(`${APP_URL}/api/round-two/agent/transcript`, {
     method: "POST",
     headers: { ...authHeaders, "Content-Type": "application/json" },
@@ -203,13 +249,20 @@ async function consumeTrack(
     }
     chain = chain.then(async () => {
       try {
-        const text = await transcribe(pcm, stt());
+        const { text, usage } = await transcribe(pcm, stt());
         if (!text) {
           log("stt empty", participant.identity, `pcm=${pcm.length} samples`);
           void postDiag(roundTwoId, { identity: participant.identity, peakRms: 0, frames: 0, utterances, tip: "stt returned empty" }, "stt empty");
           return;
         }
-        await postSegment({ roundTwoId, identity: participant.identity, name: participant.name || participant.identity, text, ...segmentTimes(start, end) });
+        await postSegment({
+          roundTwoId,
+          identity: participant.identity,
+          name: participant.name || participant.identity,
+          text,
+          sttUsage: usage,
+          ...segmentTimes(start, end),
+        });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         log("stt error", participant.identity, msg);

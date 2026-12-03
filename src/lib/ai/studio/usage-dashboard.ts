@@ -1,4 +1,4 @@
-import { freeOnlyProvidersFromRaw, loadOrgAiProvidersRaw } from "@/lib/ai/credentials";
+import { analyzeOrgAiConnections, loadOrgAiProvidersRaw } from "@/lib/ai/credentials";
 import type { ReasoningStep } from "@/lib/ai/graph/types";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { loadCatalogRows, loadUsdInr } from "./catalog";
@@ -12,7 +12,9 @@ import {
 /** Shared AI usage snapshot for Settings UI + MCP. */
 export async function fetchOrgAiUsage(organizationId: string, period: UsagePeriod = "last30") {
   const range = resolveUsageRange(period);
-  const [{ usdInr, asOf }, catalog, runsRes, orgCreds] = await Promise.all([
+  const startIso = range.start.toISOString();
+  const endIso = range.end.toISOString();
+  const [{ usdInr, asOf }, catalog, runsRes, orphanRes, orgCreds] = await Promise.all([
     loadUsdInr(),
     loadCatalogRows(),
     supabaseAdmin
@@ -21,13 +23,70 @@ export async function fetchOrgAiUsage(organizationId: string, period: UsagePerio
         'id, flow, status, tokens, steps, "startedAt", "endedAt", error, "subjectType", "subjectId", "traceId"',
       )
       .eq("organizationId", organizationId)
-      .gte("startedAt", range.start.toISOString())
-      .lte("startedAt", range.end.toISOString())
+      .gte("startedAt", startIso)
+      .lte("startedAt", endIso)
       .order("startedAt", { ascending: false })
       .limit(2500),
+    // Recover historical round1-summary / session runs saved before organizationId was propagated.
+    supabaseAdmin
+      .from("ai_runs")
+      .select(
+        'id, flow, status, tokens, steps, "startedAt", "endedAt", error, "subjectType", "subjectId", "traceId"',
+      )
+      .is("organizationId", null)
+      .eq("subjectType", "session")
+      .gte("startedAt", startIso)
+      .lte("startedAt", endIso)
+      .order("startedAt", { ascending: false })
+      .limit(500),
     loadOrgAiProvidersRaw(supabaseAdmin, organizationId),
   ]);
-  const raw = runsRes.error ? [] : (runsRes.data ?? []);
+
+  let raw = runsRes.error ? [] : (runsRes.data ?? []);
+  const orphanRows = orphanRes.error ? [] : (orphanRes.data ?? []);
+  if (orphanRows.length > 0) {
+    const sessionIds = Array.from(
+      new Set(orphanRows.map((r) => r.subjectId as string | null).filter((id): id is string => !!id)),
+    );
+    if (sessionIds.length > 0) {
+      const { data: orgProjects } = await supabaseAdmin
+        .from("projects")
+        .select("id")
+        .eq("organizationId", organizationId);
+      const projectIds = (orgProjects ?? []).map((p) => p.id as string);
+      if (projectIds.length > 0) {
+        const { data: orgInterviews } = await supabaseAdmin
+          .from("interviews")
+          .select("id")
+          .in("projectId", projectIds);
+        const interviewIds = new Set((orgInterviews ?? []).map((iv) => iv.id as string));
+        if (interviewIds.size > 0) {
+          const { data: sessions } = await supabaseAdmin
+            .from("sessions")
+            .select('id, "interviewId"')
+            .in("id", sessionIds);
+          const ownedSessionIds = new Set(
+            (sessions ?? [])
+              .filter((s) => interviewIds.has(String((s as { interviewId?: string }).interviewId ?? "")))
+              .map((s) => s.id as string),
+          );
+          const matchedOrphans = orphanRows.filter((r) => r.subjectId && ownedSessionIds.has(r.subjectId as string));
+          if (matchedOrphans.length > 0) {
+            const seenIds = new Set(raw.map((r) => r.id as string));
+            raw = [...raw, ...matchedOrphans.filter((r) => !seenIds.has(r.id as string))].sort((a, b) =>
+              String(b.startedAt).localeCompare(String(a.startedAt)),
+            );
+            const backfillIds = matchedOrphans.map((r) => r.id as string);
+            void supabaseAdmin
+              .from("ai_runs")
+              .update({ organizationId })
+              .in("id", backfillIds)
+              .is("organizationId", null);
+          }
+        }
+      }
+    }
+  }
   const traceById = new Map(
     raw.map((r) => [r.id as string, (r.traceId as string | null) ?? null] as const),
   );
@@ -43,8 +102,11 @@ export async function fetchOrgAiUsage(organizationId: string, period: UsagePerio
     subjectType: (r.subjectType as string | null) ?? null,
     subjectId: (r.subjectId as string | null) ?? null,
   }));
-  const freeOnlyProviders = freeOnlyProvidersFromRaw(orgCreds);
-  const aggregated = aggregateAiUsage(runs, catalog, usdInr, range, freeOnlyProviders);
+  const { freeOnlyProviders, connectedProviders, configuredModelProviders } = analyzeOrgAiConnections(orgCreds);
+  const aggregated = aggregateAiUsage(runs, catalog, usdInr, range, freeOnlyProviders, {
+    configuredModelProviders,
+    connectedProviders,
+  });
   return {
     period,
     range: { start: range.start.toISOString(), end: range.end.toISOString() },
@@ -52,7 +114,7 @@ export async function fetchOrgAiUsage(organizationId: string, period: UsagePerio
     pricesAsOf: asOf,
     freeOnlyProviders: [...freeOnlyProviders],
     estimateNote:
-      "₹ from Settings → AI Free/Paid badges. Provider with all Free keys → tokens only (no ₹). Paid keys → tokens + ₹. Mixed free+paid on one provider → per-run key tier. Env/platform keys count as paid when used.",
+      "₹ from Settings → AI Free/Paid badges across connected & active providers. Free → tokens only (no ₹). Paid → tokens + ₹. Env/platform keys count as paid when used.",
     ...aggregated,
     runsInWindow: runs.length,
     traceById,

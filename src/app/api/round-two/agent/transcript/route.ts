@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { buildUsageStep, recordAiRun } from "@/lib/ai/usage-recorder";
 import { listRoomIdentities, sendToIdentities } from "@/lib/livekit";
 import { createLogger } from "@/lib/logger";
 import {
@@ -25,6 +26,16 @@ const Segment = z.object({
   /** Epoch ms of utterance start / end (fractional values are rounded). */
   startedAt: z.number().positive().transform(Math.round),
   endedAt: z.number().positive().transform(Math.round),
+  sttUsage: z
+    .object({
+      provider: z.string().min(1).max(40),
+      model: z.string().min(1).max(160),
+      keyTier: z.enum(["free", "paid"]).optional(),
+      promptTokens: z.number().int().min(0),
+      completionTokens: z.number().int().min(0),
+      totalTokens: z.number().int().min(0),
+    })
+    .optional(),
 });
 
 /** Agent posts one final STT utterance; app stores it, fans out to the panel, nudges the copilot. */
@@ -47,12 +58,39 @@ export async function POST(req: Request) {
 
   const { data: round } = await supabaseAdmin
     .from("round_two_interviews")
-    .select('id, status, "startedAt", "livekitRoom"')
+    .select('id, "organizationId", status, "startedAt", "livekitRoom"')
     .eq("id", s.roundTwoId)
     .maybeSingle();
   if (!round || round.status !== "live") {
     log.warn("rejected: round not live", s.roundTwoId, round?.status ?? "missing");
     return NextResponse.json({ error: "Round not live" }, { status: 409 });
+  }
+  const organizationId = (round as { organizationId?: string | null }).organizationId ?? null;
+  if (organizationId && s.sttUsage && s.sttUsage.totalTokens > 0) {
+    const startedIso = new Date(s.startedAt).toISOString();
+    const endedIso = new Date(s.endedAt).toISOString();
+    void recordAiRun({
+      organizationId,
+      flow: "round2-stt",
+      subject: { type: "round_two", id: s.roundTwoId },
+      steps: [
+        buildUsageStep({
+          node: "round2-stt",
+          label: `Live speech-to-text (${s.sttUsage.provider})`,
+          provider: s.sttUsage.provider,
+          model: s.sttUsage.model,
+          keyTier: s.sttUsage.keyTier ?? "paid",
+          promptTokens: s.sttUsage.promptTokens,
+          completionTokens: s.sttUsage.completionTokens,
+          totalTokens: s.sttUsage.totalTokens,
+          detail: `${speakerRole} · ${s.text.length} chars`,
+          startedAt: s.startedAt,
+        }),
+      ],
+      tokens: s.sttUsage.totalTokens,
+      startedAt: startedIso,
+      endedAt: endedIso,
+    });
   }
 
   const origin = round.startedAt ? new Date(round.startedAt as string).getTime() : s.startedAt;

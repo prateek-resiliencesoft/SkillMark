@@ -14,13 +14,20 @@ export interface JsonCallResult<T> {
 export async function callJson<T = Record<string, unknown>>(opts: {
   organizationId?: string | null;
   task: AiTaskKind;
+  flow?: string;
+  subject?: { type: string; id: string };
   system: string;
   messages: LLMMessage[];
   maxTokens?: number;
   temperature?: number;
   signal?: AbortSignal;
 }): Promise<JsonCallResult<T>> {
-  const provider = await resolveProvider({ organizationId: opts.organizationId, task: opts.task });
+  const provider = await resolveProvider({
+    organizationId: opts.organizationId,
+    task: opts.task,
+    flow: opts.flow,
+    subject: opts.subject,
+  });
   const res = await provider.generateResponse({
     messages: [{ role: "system", content: opts.system }, ...opts.messages],
     maxTokens: opts.maxTokens ?? 1500,

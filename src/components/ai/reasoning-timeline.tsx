@@ -1,12 +1,13 @@
 "use client";
 
+import { DottedThinkingOrb } from "@/components/ui/ai-thinking-orb";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FLOW_LABELS, type AiFlow, type AiRunView, type ReasoningStep } from "@/lib/ai/graph/types";
 import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
 import { Brain, Check, ChevronDown, ChevronRight, CircleSlash, ExternalLink, Loader2, X } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 function fmtMs(ms?: number): string {
   if (ms === undefined) return "";
@@ -63,6 +64,7 @@ function StepRow({ step, last }: { step: ReasoningStep; last: boolean }) {
 export function ReasoningTimeline({
   steps,
   title = "How the AI got here",
+  icon,
   traceUrl,
   className,
   collapsible = false,
@@ -70,6 +72,7 @@ export function ReasoningTimeline({
 }: {
   steps: ReasoningStep[];
   title?: string;
+  icon?: ReactNode;
   traceUrl?: string | null;
   className?: string;
   collapsible?: boolean;
@@ -78,6 +81,7 @@ export function ReasoningTimeline({
   const [open, setOpen] = useState(defaultOpen);
   if (!steps.length) return null;
   const running = steps.some((s) => s.status === "running");
+  const hasError = steps.some((s) => s.status === "error");
   const tokens = steps.reduce((n, s) => n + (s.tokens ?? 0), 0);
   const ms = steps.reduce((n, s) => n + (s.ms ?? 0), 0);
   return (
@@ -90,9 +94,8 @@ export function ReasoningTimeline({
           className="flex min-w-0 items-center gap-1.5 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground disabled:cursor-default"
         >
           {collapsible && (open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />)}
-          <Brain className="h-3.5 w-3.5" />
+          {icon ?? <DottedThinkingOrb state={running ? "thinking" : hasError ? "error" : "idle"} size={20} stageIndex={steps.length} />}
           <span className="truncate">{title}</span>
-          {running && <Loader2 className="h-3 w-3 animate-spin" />}
         </button>
         <div className="flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
           {!running && <span className="tabular-nums">{[fmtMs(ms), tokens ? `${tokens.toLocaleString()} tok` : ""].filter(Boolean).join(" · ")}</span>}

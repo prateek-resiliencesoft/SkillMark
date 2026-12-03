@@ -1,3 +1,5 @@
+import { fetchOrgAiUsage } from "@/lib/ai/studio/usage-dashboard";
+import type { UsagePeriod } from "@/lib/ai/studio/usage-aggregate";
 import { z } from "zod";
 import { filterAccessibleProjectIds, router, protectedProcedure } from "../trpc";
 import type { Context } from "../context";
@@ -210,9 +212,19 @@ export const usageRouter = router({
         }
       }
 
+      const aiPeriod: UsagePeriod =
+        input.period === "last7" || input.period === "last30" || input.period === "last90" || input.period === "thisMonth"
+          ? input.period
+          : "thisMonth";
+      const aiSnap = orgId ? await fetchOrgAiUsage(orgId, aiPeriod).catch(() => null) : null;
+      const aiTokensByDay: Record<string, number> = {};
+      for (const pt of aiSnap?.daily ?? []) {
+        aiTokensByDay[pt.date] = pt.tokens;
+      }
+
       const daily = days.map((day) => ({
         date: day,
-        aiTokens: 0,
+        aiTokens: aiTokensByDay[day] ?? 0,
         sessionMinutes: Math.round((sessionsByDay[day] ?? 0) / 60),
         templates: templatesByDay[day] ?? 0,
       }));
@@ -242,6 +254,41 @@ export const usageRouter = router({
         seats: {
           used: seatsUsed,
           limit: seatsLimit,
+        },
+        ai: {
+          tokens: aiSnap?.totals.tokens ?? 0,
+          paidTokens: aiSnap?.totals.paidTokens ?? 0,
+          freeTokens: aiSnap?.totals.freeTokens ?? 0,
+          runs: aiSnap?.totals.runs ?? 0,
+          estimateInrLabel: aiSnap?.totals.estimateInrLabel ?? "—",
+          byProvider: (aiSnap?.byProvider ?? []).map((p) => ({
+            provider: p.provider,
+            tokens: p.tokens,
+            paidTokens: p.paidTokens,
+            freeTokens: p.freeTokens,
+            estimateInrLabel: p.estimateInrLabel,
+          })),
+          connectedProviders: (aiSnap?.connectedProviders ?? []).map((c) => ({
+            provider: c.provider,
+            connected: c.connected,
+            used: c.used,
+            source: c.source,
+            keyCount: c.keyCount,
+            tierSummary: c.tierSummary,
+            configuredModel: c.configuredModel,
+            tokens: c.tokens,
+            flows: c.flows,
+            routedTasks: c.routedTasks,
+            estimateInrLabel: c.estimateInrLabel,
+          })),
+          byFlow: (aiSnap?.byFlow ?? []).map((f) => ({
+            flow: f.flow,
+            label: f.label,
+            tokens: f.tokens,
+            runs: f.runs,
+            errors: f.errors,
+            estimateInrLabel: f.estimateInrLabel,
+          })),
         },
         daily,
       };

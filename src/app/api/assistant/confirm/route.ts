@@ -5,6 +5,7 @@ import { assistantAudienceFromQuery, authorizeAssistantRequest } from "@/lib/ass
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 
 const ConfirmBody = z.object({
   actionId: z.string().uuid(),

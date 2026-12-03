@@ -341,7 +341,8 @@ export const ASSISTANT_TOOLS: AssistantToolDefinition[] = [
   }),
   def({
     name: "get_ai_usage",
-    description: "Get organization AI token usage, call counts, and estimated INR spend across workloads.",
+    description:
+      "Get organization AI token usage, call counts, per-provider totals (byProvider), per-model breakdown (byModel), per-workflow breakdown (byFlow), and estimated INR spend across interviews, reports, question generation, resumes, STT, and Assistant.",
     mode: "read",
     audience: "org",
     requiredPermissions: ["interviews.view"],

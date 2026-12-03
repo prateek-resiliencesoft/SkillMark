@@ -1,10 +1,14 @@
 import "server-only";
 import {
+  AI_TASK_KINDS,
   aiProviderSummaryForMcp,
   decryptAiProviders,
+  defaultModelForProvider,
   loadOrgAiBundle,
   loadOrgAiProvidersRaw,
   resolveCredentials,
+  routingForTask,
+  storedTaskModel,
 } from "@/lib/ai/credentials";
 import { loadPlatformAiPlain } from "@/lib/ai/platform-credentials";
 import { nanoid } from "@/lib/id";
@@ -188,10 +192,35 @@ export async function executeAssistantTool(
       if (!caller.orgId) return { configured: false, reason: "No active organization" };
       const raw = await loadOrgAiProvidersRaw(supabaseAdmin, caller.orgId);
       const summary = aiProviderSummaryForMcp(raw);
+      const plain = decryptAiProviders(raw);
+      const creds = resolveCredentials(plain);
       const active = await listSafeAssistantModels(caller.orgId, caller.audience);
+      const taskRouting = Object.fromEntries(
+        AI_TASK_KINDS.map((task) => {
+          const order = routingForTask(plain.routing, task, plain.taskModels);
+          const available = order.filter((id) => creds[id].apiKeys.length > 0);
+          const primary = available[0] ?? order[0];
+          const model =
+            (primary
+              ? storedTaskModel(plain.taskModels, task, primary) ||
+                (creds[primary].from === "org" ? plain[primary]?.textModel : null) ||
+                defaultModelForProvider(primary)
+              : null) ?? null;
+          return [
+            task,
+            {
+              priorityOrder: order,
+              activeProvider: available[0] ?? null,
+              activeModel: model,
+              hasConfiguredKey: available.length > 0,
+            },
+          ];
+        }),
+      );
       return {
         providers: summary.providers,
         freeOnlyProviders: summary.freeOnlyProviders,
+        taskRouting,
         availableAssistantModels: active,
         settingsUrl: "/settings/ai",
         studioUrl: "/settings/ai/studio",

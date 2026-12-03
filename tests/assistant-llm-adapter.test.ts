@@ -108,4 +108,46 @@ describe("assistant llm-adapter (BYOK failover + live model switch)", () => {
     assert.equal(allEmpty.text, "");
     assert.equal(allEmpty.toolCalls.length, 0);
   });
+
+  it("fails over when primary provider throws Request timed out and surfaces 504 when all time out", async () => {
+    const chain: ProviderCandidate[] = [
+      { provider: "openai", apiKey: "k-oa", model: "gpt-4o", keyTier: "paid", keyIndex: 0 },
+      { provider: "groq", apiKey: "k-gq", model: "llama-3.3-70b-versatile", keyTier: "free", keyIndex: 0 },
+    ];
+    const tried: string[] = [];
+    const recovered = await runToolCapableTurn(
+      chain,
+      { system: "Help.", messages: [{ role: "user", content: "Hi" }], tools: [] },
+      {
+        invokeProvider: async (c) => {
+          tried.push(c.provider);
+          if (c.provider === "openai") {
+            const err = new Error("Request timed out.");
+            err.name = "APIConnectionTimeoutError";
+            throw err;
+          }
+          return { text: "Recovered after timeout.", toolCalls: [], usage: { promptTokens: 20, completionTokens: 4, totalTokens: 24 } };
+        },
+      },
+    );
+    assert.deepEqual(tried, ["openai", "groq"]);
+    assert.equal(recovered.providerUsed, "groq");
+    assert.equal(recovered.failoverUsed, true);
+    assert.equal(recovered.text, "Recovered after timeout.");
+
+    await assert.rejects(
+      () =>
+        runToolCapableTurn(
+          chain,
+          { system: "Help.", messages: [{ role: "user", content: "Hi" }], tools: [] },
+          {
+            invokeProvider: async () => {
+              throw new Error("Request timed out.");
+            },
+          },
+        ),
+      (err: Error & { status?: number; code?: string }) =>
+        err.status === 504 && err.code === "TIMEOUT" && /timed out/i.test(err.message),
+    );
+  });
 });

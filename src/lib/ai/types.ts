@@ -23,6 +23,8 @@ export interface GenerationParams {
 export interface LLMResponse {
   content: string;
   finishReason: string;
+  /** Actual model ID served (set when fallback selects another model in the chain). */
+  model?: string;
   usage?: {
     promptTokens: number;
     completionTokens: number;
