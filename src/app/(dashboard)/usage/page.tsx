@@ -756,16 +756,40 @@ export default function UsagePage() {
                 : "Tracks AI token consumption across providers (Gemini, Groq, OpenAI, etc.), covering question generation, Round 1 & 2 interviews, reports, CV parsing, transcription, and Assistant."
             }
             extraContent={
-              data.ai?.byProvider?.length ? (
-                <div className="mt-4 flex flex-wrap gap-2">
-                  {data.ai.byProvider.map((p) => (
-                    <Badge key={p.provider} variant="secondary" className="gap-1.5 font-normal capitalize">
-                      <span>{p.provider}</span>
-                      <span className="tabular-nums text-muted-foreground">
-                        {p.tokens.toLocaleString()} tok
-                      </span>
-                    </Badge>
-                  ))}
+              (data.ai?.connectedProviders?.length || data.ai?.byProvider?.length || data.ai?.byFlow?.length) ? (
+                <div className="mt-4 space-y-2.5">
+                  <div className="flex flex-wrap gap-2">
+                    {(data.ai.connectedProviders?.length
+                      ? data.ai.connectedProviders
+                      : data.ai.byProvider.map((p) => ({
+                          provider: p.provider,
+                          connected: true,
+                          tierSummary: p.paidTokens > 0 ? "paid" : "free",
+                          tokens: p.tokens,
+                          keyCount: 0,
+                        }))
+                    ).map((p) => (
+                      <Badge key={p.provider} variant="secondary" className="gap-1.5 font-normal capitalize">
+                        <span>{p.provider}</span>
+                        <span className="text-[11px] text-muted-foreground">
+                          ({p.tierSummary})
+                        </span>
+                        <span className="tabular-nums text-muted-foreground">
+                          {p.tokens.toLocaleString()} tok
+                        </span>
+                      </Badge>
+                    ))}
+                  </div>
+                  {data.ai?.byFlow?.length ? (
+                    <div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground">
+                      {data.ai.byFlow.map((f) => (
+                        <Badge key={f.flow} variant="outline" className="gap-1.5 font-normal">
+                          <span>{f.label}</span>
+                          <span className="tabular-nums">{f.tokens.toLocaleString()} tok</span>
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               ) : null
             }

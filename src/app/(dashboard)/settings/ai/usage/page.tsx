@@ -50,6 +50,14 @@ const PROVIDER_COLORS: Record<string, string> = {
   custom: "#64748b",
   unknown: "#94a3b8",
 };
+const DYNAMIC_PROVIDER_PALETTE = ["#0891b2", "#7c3aed", "#db2777", "#16a34a", "#ea580c"];
+
+function providerColor(provider: string): string {
+  if (PROVIDER_COLORS[provider]) return PROVIDER_COLORS[provider];
+  let hash = 0;
+  for (let i = 0; i < provider.length; i++) hash = (hash * 31 + provider.charCodeAt(i)) >>> 0;
+  return DYNAMIC_PROVIDER_PALETTE[hash % DYNAMIC_PROVIDER_PALETTE.length];
+}
 
 function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0";
@@ -147,18 +155,16 @@ export default function AiUsagePage() {
   const maxFlowTokens = Math.max(1, ...(data?.byFlow.map((f) => f.tokens) ?? [1]));
 
   const byProvider = useMemo(() => {
-    const map = new Map<string, { tokens: number; freeTokens: number; usd: number | null }>();
+    if (data?.byProvider?.length) return data.byProvider;
+    const map = new Map<string, { tokens: number; freeTokens: number; estimateUsd: number | null; usd: number | null }>();
     for (const m of data?.byModel ?? []) {
-      const cur = map.get(m.provider) ?? { tokens: 0, freeTokens: 0, usd: 0 };
+      const cur = map.get(m.provider) ?? { tokens: 0, freeTokens: 0, estimateUsd: 0, usd: 0 };
       cur.tokens += m.tokens;
       cur.freeTokens += m.freeTokens;
-      // Free-key-only models contribute tokens, not ₹.
-      if (m.paidTokens <= 0) {
-        map.set(m.provider, cur);
-        continue;
+      if (m.paidTokens > 0) {
+        if (m.estimateUsd == null) cur.usd = null;
+        else if (cur.usd != null) cur.usd += m.estimateUsd;
       }
-      if (m.estimateUsd == null) cur.usd = null;
-      else if (cur.usd != null) cur.usd += m.estimateUsd;
       map.set(m.provider, cur);
     }
     return [...map.entries()]
@@ -169,7 +175,9 @@ export default function AiUsagePage() {
         estimateInr: v.usd == null ? null : v.usd * (data?.usdInr ?? 93),
       }))
       .sort((a, b) => b.tokens - a.tokens);
-  }, [data?.byModel, data?.usdInr]);
+  }, [data?.byProvider, data?.byModel, data?.usdInr]);
+
+  const connectedProviders = data?.connectedProviders ?? [];
 
   const chartData = useMemo(
     () =>
@@ -194,8 +202,8 @@ export default function AiUsagePage() {
         <div>
           <h2 className="text-lg font-semibold tracking-tight">AI Usage</h2>
           <p className="mt-1 max-w-xl text-sm text-muted-foreground">
-            Driven by Free/Paid badges on every provider key (OpenAI, Gemini, Groq, …). Free → tokens
-            only. Paid → tokens + ₹ (catalog × FX). Change a badge, refresh — pricing updates.
+            Dynamically counts every connected AI provider and everything AI runs across interviews,
+            question generation, CVs, STT, and Assistant. Free keys show tokens only; Paid keys add ₹.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -315,6 +323,89 @@ export default function AiUsagePage() {
           : ""}
         .
       </div>
+
+      {connectedProviders.length > 0 ? (
+        <section className="rounded-xl border border-border/70 bg-card p-4 shadow-sm sm:p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Connected & active AI
+              </p>
+              <h3 className="text-sm font-semibold">
+                {connectedProviders.filter((p) => p.connected).length} connected ·{" "}
+                {connectedProviders.filter((p) => p.used).length} used in period
+              </h3>
+            </div>
+            <Link
+              href="/settings/ai"
+              className="text-xs font-medium text-muted-foreground hover:text-foreground"
+            >
+              Manage keys & routing →
+            </Link>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {connectedProviders.map((p) => (
+              <div
+                key={p.provider}
+                className="flex flex-col justify-between gap-2 rounded-lg border border-border/60 bg-background/60 p-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ background: providerColor(p.provider) }}
+                      />
+                      <span className="font-medium capitalize">{p.provider}</span>
+                      {p.connected ? (
+                        <Badge variant="secondary" className="text-[10px] font-normal capitalize">
+                          {p.tierSummary === "env"
+                            ? "env fallback"
+                            : p.keyCount > 0
+                              ? `${p.keyCount} ${p.keyCount === 1 ? "key" : "keys"} · ${p.tierSummary}`
+                              : p.hasCustomBaseUrl
+                                ? "custom URL"
+                                : p.tierSummary}
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-[10px] font-normal">
+                          historical
+                        </Badge>
+                      )}
+                    </div>
+                    {p.configuredModel ? (
+                      <p className="mt-1 truncate text-xs text-muted-foreground" title={p.configuredModel}>
+                        Model: {p.configuredModel}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <div className="text-sm font-semibold">{formatTokens(p.tokens)}</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {p.estimateInrLabel !== "—" ? p.estimateInrLabel : p.used ? `${p.calls} calls` : "idle"}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
+                  {p.flows.length > 0 ? (
+                    p.flows.slice(0, 3).map((f) => (
+                      <span key={f.flow} className="rounded bg-muted px-1.5 py-0.5 text-[10px]">
+                        {f.label} · {formatTokens(f.tokens)}
+                      </span>
+                    ))
+                  ) : p.routedTasks.length > 0 ? (
+                    <span className="truncate text-[11px]">
+                      Routed for: {p.routedTasks.slice(0, 4).join(", ")}
+                    </span>
+                  ) : (
+                    <span>No usage in this period</span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <section className="rounded-xl border border-border/70 bg-card p-4 shadow-sm sm:p-5">
@@ -499,7 +590,7 @@ export default function AiUsagePage() {
                     {byProvider.map((p) => (
                       <Cell
                         key={p.provider}
-                        fill={PROVIDER_COLORS[p.provider] ?? PROVIDER_COLORS.custom}
+                        fill={providerColor(p.provider)}
                       />
                     ))}
                   </Bar>
@@ -605,7 +696,7 @@ export default function AiUsagePage() {
                           <span
                             className="h-1.5 w-1.5 rounded-full"
                             style={{
-                              background: PROVIDER_COLORS[m.provider] ?? "#64748b",
+                              background: providerColor(m.provider),
                             }}
                           />
                           {m.provider}

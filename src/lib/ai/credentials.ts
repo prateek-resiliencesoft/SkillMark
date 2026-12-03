@@ -640,6 +640,109 @@ export async function loadOrgAiProvidersRaw(supabase: Db, organizationId: string
   return data?.aiProviders ?? {};
 }
 
+export type ConnectedProviderMeta = {
+  provider: string;
+  connected: boolean;
+  source: "org" | "env" | "none";
+  keyCount: number;
+  keyTiers: AiKeyTier[];
+  tierSummary: "free" | "paid" | "mixed" | "env" | "none";
+  configuredModel: string | null;
+  voiceModel: string | null;
+  hasCustomBaseUrl: boolean;
+  routedTasks: string[];
+};
+
+/**
+ * Inspect connected providers, Free/Paid tiers, configured models, and task routing
+ * dynamically for one org (including env fallbacks when no org key overrides them).
+ */
+export function analyzeOrgAiConnections(raw: unknown): {
+  freeOnlyProviders: Set<string>;
+  connectedProviders: ConnectedProviderMeta[];
+  configuredModelProviders: Map<string, string>;
+} {
+  const plain = decryptAiProviders(raw);
+  const resolved = resolveCredentials(plain);
+  const freeOnlyProviders = new Set<string>();
+  const configuredModelProviders = new Map<string, string>();
+  const routedMap = new Map<string, Set<string>>(AI_PROVIDER_IDS.map((id) => [id, new Set<string>()]));
+
+  const isConnectedId = (id: AiProviderId): boolean => {
+    const row = plain[id];
+    const orgKeys = (row?.apiKeys ?? []).length;
+    if (orgKeys > 0) return true;
+    if (id === "custom" && !!row?.baseUrl?.trim()) return true;
+    return resolved[id].from === "env" && resolved[id].apiKeys.length > 0;
+  };
+
+  for (const task of AI_TASK_KINDS) {
+    const hops = plain.taskModels?.[task] ?? [];
+    for (const hop of hops) {
+      if (hop.model?.trim()) configuredModelProviders.set(hop.model.trim(), hop.provider);
+    }
+    const order = routingForTask(plain.routing, task, plain.taskModels);
+    const active = order.find((pid) => isConnectedId(pid));
+    if (active) routedMap.get(active)?.add(task);
+    for (const hop of hops) {
+      if (isConnectedId(hop.provider)) routedMap.get(hop.provider)?.add(task);
+    }
+  }
+
+  const connectedProviders: ConnectedProviderMeta[] = [];
+  for (const id of AI_PROVIDER_IDS) {
+    const row = plain[id];
+    const orgKeys = (row?.apiKeys ?? []).length;
+    const hasCustomBaseUrl = id === "custom" && !!row?.baseUrl?.trim();
+    const resCred = resolved[id];
+    const orgConnected = orgKeys > 0 || hasCustomBaseUrl;
+    const envConnected = !orgConnected && resCred.from === "env" && resCred.apiKeys.length > 0;
+    const connected = orgConnected || envConnected;
+    const keyTiers = orgKeys > 0 ? normalizeKeyTiers(row?.keyTiers, orgKeys) : [];
+
+    let tierSummary: ConnectedProviderMeta["tierSummary"] = "none";
+    if (orgKeys > 0) {
+      const hasFree = keyTiers.includes("free");
+      const hasPaid = keyTiers.includes("paid");
+      tierSummary = hasFree && !hasPaid ? "free" : hasPaid && !hasFree ? "paid" : "mixed";
+      if (tierSummary === "free") freeOnlyProviders.add(id);
+    } else if (hasCustomBaseUrl) {
+      tierSummary = "free";
+      freeOnlyProviders.add(id);
+    } else if (envConnected) {
+      tierSummary = "env";
+    }
+
+    const textModel = row?.textModel?.trim() || null;
+    const voiceModel = id === "custom" ? row?.voiceModel?.trim() || null : null;
+    const explicitDefault =
+      id === "custom" ? process.env.CUSTOM_LLM_MODEL?.trim() || null : defaultModelForProvider(id);
+    const configuredModel = textModel || (connected ? explicitDefault : null);
+    if (connected) {
+      if (textModel && !configuredModelProviders.has(textModel)) configuredModelProviders.set(textModel, id);
+      if (voiceModel && !configuredModelProviders.has(voiceModel)) configuredModelProviders.set(voiceModel, id);
+      if (explicitDefault && !configuredModelProviders.has(explicitDefault)) {
+        configuredModelProviders.set(explicitDefault, id);
+      }
+    }
+
+    connectedProviders.push({
+      provider: id,
+      connected,
+      source: orgConnected ? "org" : envConnected ? "env" : "none",
+      keyCount: orgKeys > 0 ? orgKeys : envConnected ? resCred.apiKeys.length : 0,
+      keyTiers,
+      tierSummary,
+      configuredModel,
+      voiceModel,
+      hasCustomBaseUrl,
+      routedTasks: [...(routedMap.get(id) ?? [])],
+    });
+  }
+
+  return { freeOnlyProviders, connectedProviders, configuredModelProviders };
+}
+
 /**
  * Providers with ≥1 org key where every Free/Paid badge is Free.
  * Used by AI Usage: those providers show token counts only (no ₹), for any model

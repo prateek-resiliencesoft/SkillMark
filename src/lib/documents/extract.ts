@@ -7,6 +7,7 @@
  */
 import { configuredGeminiModel } from "@/lib/ai/gemini-models";
 import { unwrappingFetch } from "@/lib/ai/providers/compatible";
+import { normalizeTokenUsage } from "@/lib/ai/tracing";
 import "server-only";
 import OpenAI from "openai";
 import sharp from "sharp";
@@ -394,8 +395,16 @@ async function visionToMarkdown(
   const markdown = normalise(
     (res.choices[0]?.message?.content ?? "").replace(/^```(?:markdown|md)?\s*\n?|\n?```\s*$/g, ""),
   );
-  const promptTokens = res.usage?.prompt_tokens ?? 1_500;
-  const completionTokens = res.usage?.completion_tokens ?? Math.ceil(markdown.length / 4);
+  const normalized = res.usage
+    ? normalizeTokenUsage({
+        promptTokens: res.usage.prompt_tokens ?? 0,
+        completionTokens: res.usage.completion_tokens ?? 0,
+        totalTokens: res.usage.total_tokens ?? 0,
+      })
+    : null;
+  const promptTokens = normalized && normalized.promptTokens > 0 ? normalized.promptTokens : 1_500;
+  const completionTokens =
+    normalized && normalized.completionTokens > 0 ? normalized.completionTokens : Math.ceil(markdown.length / 4);
   return { markdown, promptTokens, completionTokens };
 }
 

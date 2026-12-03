@@ -1,4 +1,4 @@
-import { freeOnlyProvidersFromRaw, loadOrgAiProvidersRaw } from "@/lib/ai/credentials";
+import { analyzeOrgAiConnections, loadOrgAiProvidersRaw } from "@/lib/ai/credentials";
 import type { ReasoningStep } from "@/lib/ai/graph/types";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { loadCatalogRows, loadUsdInr } from "./catalog";
@@ -102,8 +102,11 @@ export async function fetchOrgAiUsage(organizationId: string, period: UsagePerio
     subjectType: (r.subjectType as string | null) ?? null,
     subjectId: (r.subjectId as string | null) ?? null,
   }));
-  const freeOnlyProviders = freeOnlyProvidersFromRaw(orgCreds);
-  const aggregated = aggregateAiUsage(runs, catalog, usdInr, range, freeOnlyProviders);
+  const { freeOnlyProviders, connectedProviders, configuredModelProviders } = analyzeOrgAiConnections(orgCreds);
+  const aggregated = aggregateAiUsage(runs, catalog, usdInr, range, freeOnlyProviders, {
+    configuredModelProviders,
+    connectedProviders,
+  });
   return {
     period,
     range: { start: range.start.toISOString(), end: range.end.toISOString() },
@@ -111,7 +114,7 @@ export async function fetchOrgAiUsage(organizationId: string, period: UsagePerio
     pricesAsOf: asOf,
     freeOnlyProviders: [...freeOnlyProviders],
     estimateNote:
-      "₹ from Settings → AI Free/Paid badges. Provider with all Free keys → tokens only (no ₹). Paid keys → tokens + ₹. Mixed free+paid on one provider → per-run key tier. Env/platform keys count as paid when used.",
+      "₹ from Settings → AI Free/Paid badges across connected & active providers. Free → tokens only (no ₹). Paid → tokens + ₹. Env/platform keys count as paid when used.",
     ...aggregated,
     runsInWindow: runs.length,
     traceById,

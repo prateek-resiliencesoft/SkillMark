@@ -4,6 +4,7 @@ import { before, beforeEach, describe, it } from "node:test";
 import { FAKE_POSTGREST_URL, installFakePostgrest, type FakePostgrest } from "./sec-w4-fake-postgrest";
 
 process.env.POSTGREST_URL = FAKE_POSTGREST_URL;
+process.env.AUTH_SECRET ??= "test-secret-for-ai-usage-tracking-suite-32b";
 
 const ORG_A = "0a000000-0000-4000-8000-000000000001";
 const ORG_B = "0b000000-0000-4000-8000-000000000002";
@@ -614,5 +615,277 @@ describe("AI usage tracking & attribution", () => {
     } finally {
       store.close();
     }
+  });
+
+  it("attributes Gemini thinking tokens (totalTokens > prompt+completion) to gemini free, never custom/unknown", async () => {
+    const thinkingProvider = {
+      id: "gemini",
+      name: "Google Gemini",
+      models: ["gemini-3.6-flash"],
+      defaultModel: "gemini-3.6-flash",
+      async generateResponse() {
+        return {
+          content: '{"reply":"ok"}',
+          finishReason: "stop",
+          model: "gemini-3.6-flash",
+          // 1500 prompt + 256 visible + 332 hidden thinking = 2088 total
+          usage: { promptTokens: 1500, completionTokens: 256, totalTokens: 2088 },
+        };
+      },
+      async *streamResponse() {
+        yield "ok";
+      },
+    };
+
+    const p = new registryMod.FailoverProvider(
+      [{ provider: thinkingProvider, model: "gemini-3.6-flash", source: "org", keyIndex: 0, keyTier: "free" }],
+      { organizationId: ORG_A, task: "round2_live", flow: "round2-copilot" },
+    );
+
+    const stepUsageStore = {
+      tokens: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      paidPromptTokens: 0,
+      paidCompletionTokens: 0,
+      freePromptTokens: 0,
+      freeCompletionTokens: 0,
+      calls: 0,
+      thinking: [],
+      models: new Set<string>(),
+    };
+    await tracingMod.stepUsage.run(stepUsageStore, async () => {
+      await p.generateResponse({ messages: [{ role: "user", content: "suggest" }] });
+    });
+    assert.equal(stepUsageStore.tokens, 2088);
+    assert.equal(stepUsageStore.promptTokens, 1500);
+    assert.equal(stepUsageStore.completionTokens, 588);
+    assert.equal(stepUsageStore.freePromptTokens, 1500);
+    assert.equal(stepUsageStore.freeCompletionTokens, 588);
+
+    // Also verify historical DB rows recorded before the noteUsage fix (where step.tokens=2088
+    // while freePromptTokens+freeCompletionTokens=1756) + 0-token round2-report runs:
+    const range = { start: new Date("2026-12-01"), end: new Date("2026-12-31") };
+    const agg = aggregateMod.aggregateAiUsage(
+      [
+        {
+          id: "hist-copilot",
+          flow: "round2-copilot",
+          status: "done",
+          tokens: 2088,
+          startedAt: "2026-12-02T10:00:00.000Z",
+          endedAt: "2026-12-02T10:00:02.000Z",
+          error: null,
+          subjectType: "round_two",
+          subjectId: "r2-1",
+          steps: [
+            {
+              id: "suggest",
+              node: "suggest",
+              label: "Suggesting what to ask next",
+              status: "done",
+              startedAt: 0,
+              tokens: 2088,
+              promptTokens: 1500,
+              completionTokens: 256,
+              freePromptTokens: 1500,
+              freeCompletionTokens: 256,
+              models: ["gemini-3.6-flash"],
+            },
+          ],
+        },
+        {
+          id: "hist-zero-report",
+          flow: "round2-report",
+          status: "done",
+          tokens: 0,
+          startedAt: "2026-12-02T11:00:00.000Z",
+          endedAt: "2026-12-02T11:00:01.000Z",
+          error: null,
+          subjectType: "round_two",
+          subjectId: "r2-1",
+          steps: [],
+        },
+      ],
+      [],
+      93,
+      range,
+      new Set(["gemini"]),
+    );
+
+    assert.equal(agg.totals.tokens, 2088);
+    assert.equal(agg.totals.paidTokens, 0);
+    assert.equal(agg.totals.freeTokens, 2088);
+    assert.equal(agg.byModel.length, 1);
+    assert.equal(agg.byModel[0]?.provider, "gemini");
+    assert.equal(agg.byModel[0]?.modelId, "gemini-3.6-flash");
+    assert.equal(agg.byModel[0]?.tokens, 2088);
+    assert.equal(agg.byProvider.length, 1);
+    assert.equal(agg.byProvider[0]?.provider, "gemini");
+    assert.equal(agg.recent.find((r) => r.id === "hist-zero-report")?.estimateInrLabel, "—");
+  });
+
+  it("dynamically counts connected providers (used + idle), custom models, StepUsage.providers, and arbitrary flows", async () => {
+    const credsMod = await import("@/lib/ai/credentials");
+    const { encryptSecret } = await import("@/lib/messaging/secrets");
+
+    const now = new Date().toISOString();
+    // Connect Gemini (2 free keys), Groq (1 free key, idle), and Custom (1 paid key + custom model)
+    db.tables["public.org_integrations"] = [
+      {
+        organizationId: ORG_A,
+        aiProviders: {
+          gemini: {
+            apiKeys: [encryptSecret("AIzaSyFake1"), encryptSecret("AIzaSyFake2")],
+            keyTiers: ["free", "free"],
+            textModel: "gemini-3.6-flash",
+          },
+          groq: {
+            apiKeys: [encryptSecret("gsk_Fake1")],
+            keyTiers: ["free"],
+            textModel: "openai/gpt-oss-20b",
+          },
+          custom: {
+            apiKeys: [encryptSecret("sk-custom-1")],
+            keyTiers: ["paid"],
+            baseUrl: "https://llm.example.test/v1",
+            textModel: "my-private-deepseek-v3",
+          },
+          routing: {
+            report: ["gemini"],
+            generate: ["groq", "gemini"],
+            standard: ["custom"],
+          },
+        },
+      },
+    ];
+
+    db.tables["public.ai_runs"].push(
+      {
+        id: "dyn-1",
+        organizationId: ORG_A,
+        flow: "custom-benchmark",
+        status: "done",
+        tokens: 900,
+        startedAt: now,
+        endedAt: now,
+        error: null,
+        subjectType: null,
+        subjectId: null,
+        traceId: null,
+        steps: [
+          {
+            id: "s1",
+            node: "eval",
+            label: "Eval",
+            status: "done",
+            startedAt: 0,
+            tokens: 900,
+            promptTokens: 600,
+            completionTokens: 300,
+            paidPromptTokens: 600,
+            paidCompletionTokens: 300,
+            // Custom model name would otherwise guess "custom" ONLY if connected or explicitly hinted
+            models: ["my-private-deepseek-v3"],
+          },
+        ],
+      },
+      {
+        id: "dyn-2",
+        organizationId: ORG_A,
+        flow: "round1-summary",
+        status: "done",
+        tokens: 1200,
+        startedAt: now,
+        endedAt: now,
+        error: null,
+        subjectType: "session",
+        subjectId: "sess-a",
+        traceId: null,
+        steps: [
+          {
+            id: "s2",
+            node: "evaluate",
+            label: "Summary",
+            status: "done",
+            startedAt: 0,
+            tokens: 1200,
+            promptTokens: 900,
+            completionTokens: 300,
+            freePromptTokens: 900,
+            freeCompletionTokens: 300,
+            models: ["gemini-3.6-flash"],
+            providers: ["gemini"],
+          },
+        ],
+      },
+    );
+
+    const connSnap = credsMod.analyzeOrgAiConnections(db.tables["public.org_integrations"][0].aiProviders);
+    assert.equal(connSnap.configuredModelProviders.get("my-private-deepseek-v3"), "custom");
+
+    const snap = await dashboardMod.fetchOrgAiUsage(ORG_A, "last30");
+    assert.equal(snap.totals.tokens, 2100);
+    // byFlow formats uncataloged dynamic flow cleanly
+    assert.ok(snap.byFlow.some((f) => f.flow === "custom-benchmark" && f.label === "Custom Benchmark" && f.tokens === 900));
+
+    // connectedProviders includes all 3 connected providers: Gemini (used), Custom (used), Groq (connected & idle)
+    const connByProv = Object.fromEntries(snap.connectedProviders.map((c) => [c.provider, c]));
+    assert.equal(connByProv.gemini?.connected, true);
+    assert.equal(connByProv.gemini?.used, true);
+    assert.equal(connByProv.gemini?.keyCount, 2);
+    assert.equal(connByProv.gemini?.tierSummary, "free");
+    assert.equal(connByProv.gemini?.tokens, 1200);
+    assert.equal(connByProv.gemini?.flows[0]?.flow, "round1-summary");
+
+    assert.equal(connByProv.custom?.connected, true);
+    assert.equal(connByProv.custom?.used, true);
+    assert.equal(connByProv.custom?.tierSummary, "paid");
+    assert.equal(connByProv.custom?.tokens, 900);
+    assert.equal(connByProv.custom?.flows[0]?.flow, "custom-benchmark");
+
+    assert.equal(connByProv.groq?.connected, true);
+    assert.equal(connByProv.groq?.used, false);
+    assert.equal(connByProv.groq?.tokens, 0);
+    assert.ok(connByProv.groq?.routedTasks.includes("generate"));
+
+    // Verify StepUsage captures providers directly in runGraph/tracedGenerate path
+    const stepUsageStore = {
+      tokens: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      paidPromptTokens: 0,
+      paidCompletionTokens: 0,
+      freePromptTokens: 0,
+      freeCompletionTokens: 0,
+      calls: 0,
+      thinking: [],
+      models: new Set<string>(),
+      providers: new Set<string>(),
+    };
+    const p = new registryMod.FailoverProvider([
+      {
+        provider: {
+          id: "groq",
+          name: "Groq",
+          models: ["ambiguous-model"],
+          defaultModel: "ambiguous-model",
+          async generateResponse() {
+            return { content: "ok", finishReason: "stop", usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 } };
+          },
+          async *streamResponse() {
+            yield "ok";
+          },
+        },
+        model: "ambiguous-model",
+        source: "org",
+        keyIndex: 0,
+        keyTier: "free",
+      },
+    ]);
+    await tracingMod.stepUsage.run(stepUsageStore, async () => {
+      await p.generateResponse({ messages: [{ role: "user", content: "hi" }] });
+    });
+    assert.deepEqual([...stepUsageStore.providers], ["groq"]);
   });
 });

@@ -4,7 +4,7 @@ import { AI_AUTH_FAILED, AI_QUOTA_EXHAUSTED, isAuthError, isQuotaError } from "@
 import { geminiAcceptsTemperature, geminiModelChain, isModelRejection } from "@/lib/ai/gemini-models";
 import { unwrappingFetch } from "@/lib/ai/providers/compatible";
 import { parseLooseJsonObject } from "@/lib/ai/resume-parse";
-import { extractThinking } from "@/lib/ai/tracing";
+import { extractThinking, normalizeTokenUsage } from "@/lib/ai/tracing";
 import { startObservation } from "@langfuse/tracing";
 import type { AiProviderId, ProviderCandidate } from "./types";
 
@@ -345,11 +345,11 @@ async function invokeOpenAiCompatOnce(
         }
       }
       if (chunk.usage) {
-        usage = {
+        usage = normalizeTokenUsage({
           promptTokens: chunk.usage.prompt_tokens ?? 0,
           completionTokens: chunk.usage.completion_tokens ?? 0,
           totalTokens: chunk.usage.total_tokens ?? 0,
-        };
+        });
       }
     }
     thinkFilter.flush();
@@ -442,11 +442,11 @@ async function invokeJsonToolFallback(
   const raw = res.choices?.[0]?.message?.content ?? "";
   const { clean, thinking } = stripThinkBlocks(raw);
   const env = parseJsonToolEnvelope(clean);
-  const usage = {
+  const usage = normalizeTokenUsage({
     promptTokens: res.usage?.prompt_tokens ?? 0,
     completionTokens: res.usage?.completion_tokens ?? 0,
     totalTokens: res.usage?.total_tokens ?? 0,
-  };
+  });
   if (env) return { text: env.text, thinking, toolCalls: env.toolCalls, usage };
   if (clean) req.onToken?.(clean);
   return { text: clean, thinking, toolCalls: [], usage };

@@ -18,6 +18,7 @@ export interface SttTarget {
   baseUrl: string;
   model: string;
   apiKey: string;
+  keyTier?: "free" | "paid";
   /** Language hints for Gemini (from the round 1 interview language). */
   languages?: { bcp47: string[]; iso: string[]; single?: string; hindi: boolean };
 }

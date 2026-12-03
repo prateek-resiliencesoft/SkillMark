@@ -9,6 +9,7 @@ import {
   isModelRejection,
   unwrapGeminiErrorBody,
 } from "../gemini-models";
+import { normalizeTokenUsage } from "../tracing";
 import type { GenerationParams, LLMMessage, LLMProvider, LLMResponse } from "../types";
 
 const log = createLogger("ai/compatible");
@@ -120,11 +121,11 @@ export class CompatibleOpenAIProvider implements LLMProvider {
           finishReason: choice.finish_reason ?? "stop",
           model,
           usage: response.usage
-            ? {
+            ? normalizeTokenUsage({
                 promptTokens: response.usage.prompt_tokens,
                 completionTokens: response.usage.completion_tokens,
                 totalTokens: response.usage.total_tokens,
-              }
+              })
             : undefined,
         };
       } catch (err) {

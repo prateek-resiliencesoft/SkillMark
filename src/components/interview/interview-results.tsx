@@ -8,6 +8,7 @@ import { sessionStatusNote } from "@/lib/session-activity";
 import { LIVE_POLL_MS } from "@/lib/live-poll";
 import { dedupeStackedRecordingRows } from "@/lib/transcript/dedupe";
 import { stripInternalCueText } from "@/lib/transcript/sanitize";
+import { formatTranscriptForCopy } from "@/lib/transcript/format-copy";
 import { getLanguage as getCodeLanguage } from "@/lib/code-languages";
 import { CodeBlock } from "@/components/code-editor/code-block";
 import { useOrg } from "@/components/org-provider";
@@ -83,10 +84,12 @@ import {
   ArrowLeft,
   BarChart3,
   Camera,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
   Code2,
+  Copy,
   FileDown,
   FileText,
   Lightbulb,
@@ -1153,6 +1156,7 @@ function SessionDetailBody({
   const [showRetranscribeConfirm, setShowRetranscribeConfirm] = useState(false);
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [transcriptOpen, setTranscriptOpen] = useState(true);
+  const [transcriptCopied, setTranscriptCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [pdfCapture, setPdfCapture] = useState(false);
   const [lightboxImg, setLightboxImg] = useState<{
@@ -1516,6 +1520,21 @@ function SessionDetailBody({
     return dedupeStackedRecordingRows(sorted);
   }, [summary.data?.messages]);
   const [pdfBuilderOpen, setPdfBuilderOpen] = useState(false);
+
+  const copyTranscript = useCallback(async () => {
+    const text = formatTranscriptForCopy(transcriptMessages, {
+      interviewTitle: summary.data?.interviewTitle,
+      candidateName: summary.data?.participantName,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setTranscriptCopied(true);
+      setTimeout(() => setTranscriptCopied(false), 2000);
+      toast({ title: "Transcript copied", description: `${transcriptMessages.length} messages` });
+    } catch {
+      toast({ title: "Could not copy transcript", variant: "destructive" });
+    }
+  }, [transcriptMessages, summary.data?.interviewTitle, summary.data?.participantName, toast]);
 
   const formatMsgTime = (ts?: string) => {
     if (!ts) return "";
@@ -2503,12 +2522,30 @@ function SessionDetailBody({
                       </span>
                     )}
                   </CardTitle>
-                  {!pdfCapture &&
-                    (transcriptOpen ? (
-                      <ChevronUp className="h-4 w-4 text-muted-foreground" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4 text-muted-foreground" />
-                    ))}
+                  {!pdfCapture && (
+                    <div className="flex items-center gap-2">
+                      {transcriptMessages.length > 0 && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="no-print h-8 gap-1.5"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void copyTranscript();
+                          }}
+                        >
+                          {transcriptCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                          {transcriptCopied ? "Copied" : "Copy"}
+                        </Button>
+                      )}
+                      {transcriptOpen ? (
+                        <ChevronUp className="h-4 w-4 text-muted-foreground" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                      )}
+                    </div>
+                  )}
                 </div>
               </CardHeader>
               {(transcriptOpen || pdfCapture) && (

@@ -85,6 +85,7 @@ export function step<S, U>(
       calls: 0,
       thinking: [],
       models: new Set(),
+      providers: new Set(),
     };
     const notes: string[] = [];
     const thoughts: string[] = [];
@@ -105,6 +106,7 @@ export function step<S, U>(
       s.freePromptTokens = usage.freePromptTokens || undefined;
       s.freeCompletionTokens = usage.freeCompletionTokens || undefined;
       s.models = usage.models.size ? [...usage.models] : undefined;
+      s.providers = usage.providers?.size ? [...usage.providers] : undefined;
       const detail = err ? (err instanceof Error ? err.message : String(err)) : notes.join(" · ");
       s.detail = detail ? clipText(detail, 600) : undefined;
       const thinking = [...thoughts, ...usage.thinking].join("\n\n");

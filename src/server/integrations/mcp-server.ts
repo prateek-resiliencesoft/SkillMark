@@ -377,6 +377,8 @@ export function buildMcpServer(auth: ApiKeyAuth, request: Request): McpServer {
           estimateNote: snap.estimateNote,
           runsInWindow: snap.runsInWindow,
           totals: snap.totals,
+          connectedProviders: snap.connectedProviders,
+          byProvider: snap.byProvider,
           byFlow: snap.byFlow.map((f) => ({
             flow: f.flow,
             label: f.label,
