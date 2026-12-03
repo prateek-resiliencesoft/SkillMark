@@ -186,7 +186,6 @@ export const HelpVideoPlayer = forwardRef<HelpVideoPlayerHandle, HelpVideoPlayer
                 controls
                 playsInline
                 preload="metadata"
-                crossOrigin="anonymous"
                 onLoadedMetadata={handleLoadedMetadata}
                 onTimeUpdate={handleTimeUpdate}
                 onPlay={() => setIsPlaying(true)}
