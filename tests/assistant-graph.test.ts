@@ -335,6 +335,27 @@ describe("assistant small-talk & unclear-input guards", () => {
       });
       assert.match(out4.assistantMessage.content, /didn't return a summary/i);
       assert.notEqual(out4.assistantMessage.content.trim(), "Done.");
+
+      // Case 5: model leaks third-person internal reasoning about "the user's input" -> replaced with direct user-facing clarification
+      const t5 = store.createThread({ userId: "u1", orgId: "org1", audience: "org" });
+      const out5 = await runAssistantGraph({
+        store,
+        thread: t5,
+        caller: CALLER,
+        page: { pathname: "/dashboard", audience: "org", orgId: "org1" },
+        userMessage: "settins",
+        candidates: CANDIDATES,
+        executeRemoteTool: async () => ({}),
+        llmDeps: {
+          invokeProvider: async () => ({
+            text: 'The user\'s input "settins" is unclear, incomplete, or a typo. I need to ask a brief clarifying question instead of executing tools or replying with "Done.".',
+            toolCalls: [],
+            usage: { promptTokens: 40, completionTokens: 30, totalTokens: 70 },
+          }),
+        },
+      });
+      assert.equal(out5.assistantMessage.content.includes("The user's input"), false);
+      assert.match(out5.assistantMessage.content, /clarify what you'd like help with/i);
     } finally {
       store.close();
     }
