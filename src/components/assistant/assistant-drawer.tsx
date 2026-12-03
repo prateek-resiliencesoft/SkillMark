@@ -691,7 +691,7 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
             {liveSteps.length > 0 ? (
               <ReasoningTimeline
                 steps={liveSteps}
-                title="Working on your request..."
+                title="Working on your request"
                 icon={<DottedThinkingOrb state={orbState} size={22} stageIndex={orbStageIndex} />}
                 defaultOpen
               />
@@ -703,7 +703,7 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
                   hasRichBlocks(streamingText) ? "w-full max-w-[98%]" : "max-w-[90%]",
                 )}
               >
-                <AssistantMarkdown text={splitSuggestions(streamingText).body} onNavigate={navigate} />
+                <AssistantMarkdown text={splitSuggestions(streamingText).body} onNavigate={navigate} animate />
               </div>
             ) : (
               <span
