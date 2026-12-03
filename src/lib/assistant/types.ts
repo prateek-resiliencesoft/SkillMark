@@ -69,7 +69,7 @@ export interface DocCitation {
   title: string;
   url: string;
   snippet: string;
-  source: "docs" | "api" | "runbook" | "org_knowledge";
+  source: "docs" | "api" | "runbook" | "org_knowledge" | "help_video";
 }
 
 export interface AssistantToolCallRecord {

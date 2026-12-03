@@ -1,0 +1,27 @@
+{
+  "slug": "settings-ai-byok-studio",
+  "durationSec": 28,
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "hasCaptions": true,
+  "hasPoster": true,
+  "recordedAt": "2026-12-03T13:06:11.843Z",
+  "chapters": [
+    {
+      "id": "provider-keys",
+      "startSec": 0,
+      "endSec": 10
+    },
+    {
+      "id": "open-studio",
+      "startSec": 10,
+      "endSec": 19
+    },
+    {
+      "id": "usage-check",
+      "startSec": 19,
+      "endSec": 28
+    }
+  ]
+}

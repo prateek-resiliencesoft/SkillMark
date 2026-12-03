@@ -19,10 +19,12 @@ import { useProject } from "@/components/project-provider";
 import { useTourSafe } from "@/components/tour/tour-provider";
 import { TourChecklist } from "@/components/tour/tour-checklist";
 import { useAssistantSafe } from "@/components/assistant/assistant-provider";
+import { useHelpVideosSafe } from "@/components/help/help-videos-provider";
+import { getScreenForPathname } from "@/content/help-videos";
 import { ThemeSwitcherButton } from "@/components/ui/theme-transition";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Search, Sparkles } from "lucide-react";
+import { Lightbulb, Search, Sparkles } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -463,6 +465,7 @@ function HeaderTrailingActions() {
         </Button>
       ) : null}
       {!dialogOpen && <ThemeSwitcherButton />}
+      <HelpHeaderButton dialogOpen={dialogOpen} />
       {!dialogOpen && assistant ? (
         <Button
           type="button"
@@ -484,6 +487,38 @@ function HeaderTrailingActions() {
       ) : null}
       <TourHeaderButton dialogOpen={dialogOpen} />
     </div>
+  );
+}
+
+function HelpHeaderButton({ dialogOpen }: { dialogOpen: boolean }) {
+  const help = useHelpVideosSafe();
+  const pathname = usePathname();
+  if (!help || dialogOpen) return null;
+  const screen = getScreenForPathname(pathname);
+
+  return (
+    <Button
+      type="button"
+      variant={help.open ? "default" : "ghost"}
+      size="icon"
+      onClick={() => help.openDrawer({ screenId: screen?.id })}
+      aria-pressed={help.open}
+      aria-label={screen ? `Help videos for ${screen.title}` : "Help videos"}
+      title={screen ? `Help videos · ${screen.title}` : "Screen Help Videos"}
+      className={`relative h-8 w-8 transition-colors ${
+        help.open
+          ? "bg-amber-500 text-zinc-950 hover:bg-amber-500/90"
+          : "text-muted-foreground hover:text-amber-600 dark:hover:text-amber-400"
+      }`}
+    >
+      <Lightbulb className="h-4 w-4" aria-hidden />
+      {screen && !help.open ? (
+        <span
+          className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-amber-500"
+          aria-hidden
+        />
+      ) : null}
+    </Button>
   );
 }
 

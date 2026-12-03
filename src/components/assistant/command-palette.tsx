@@ -13,7 +13,9 @@ import {
   Gauge,
   KeyRound,
   Layers,
+  Lightbulb,
   MessageSquare,
+  Play,
   Plug,
   Settings,
   Sparkles,
@@ -31,6 +33,8 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { useOrgPermissions } from "@/hooks/use-org-permissions";
+import { useHelpVideosSafe } from "@/components/help/help-videos-provider";
+import { formatDuration, HELP_VIDEOS } from "@/content/help-videos";
 import { useAssistant } from "./assistant-provider";
 
 const ORG_ROUTES = [
@@ -46,6 +50,7 @@ const ORG_ROUTES = [
   { label: "Integrations & Webhooks", href: "/integrations", icon: Plug, perm: "settings.manage" as const },
   { label: "API Keys & Developers", href: "/developers", icon: KeyRound, perm: "settings.manage" as const },
   { label: "Access & Role Permissions", href: "/settings/access", icon: Settings, perm: "members.manage" as const },
+  { label: "Help Videos", href: "/help", icon: Lightbulb },
   { label: "Documentation", href: "/docs", icon: FileText },
 ];
 
@@ -67,6 +72,7 @@ function PlusIconWrap(props: { className?: string }) {
 export function AssistantCommandPalette() {
   const router = useRouter();
   const { audience, commandOpen, setCommandOpen, openWithPrompt } = useAssistant();
+  const helpVideos = useHelpVideosSafe();
   const { can } = useOrgPermissions();
   const [query, setQuery] = useState("");
 
@@ -75,6 +81,21 @@ export function AssistantCommandPalette() {
     setQuery("");
     router.push(href);
   };
+
+  const openHelpVideo = (slug: string) => {
+    setCommandOpen(false);
+    setQuery("");
+    if (helpVideos) {
+      helpVideos.openDrawer({ slug });
+    } else {
+      router.push(`/help?video=${encodeURIComponent(slug)}`);
+    }
+  };
+
+  const visibleHelpVideos =
+    audience === "admin"
+      ? HELP_VIDEOS
+      : HELP_VIDEOS.filter((v) => !v.screen.permission || can(v.screen.permission));
 
   const askAi = (prompt: string) => {
     setCommandOpen(false);
@@ -112,7 +133,7 @@ export function AssistantCommandPalette() {
       <CommandInput
         value={query}
         onValueChange={setQuery}
-        placeholder={audience === "admin" ? "Search admin views or ask ResilienceSoft Interview AI..." : "Search pages, docs, or ask ResilienceSoft Interview AI..."}
+        placeholder={audience === "admin" ? "Search admin views, help videos, or ask ResilienceSoft Interview AI..." : "Search pages, help videos, docs, or ask ResilienceSoft Interview AI..."}
       />
       <CommandList>
         <CommandEmpty>
@@ -141,6 +162,27 @@ export function AssistantCommandPalette() {
             <CommandItem key={a.label} onSelect={() => askAi(a.prompt)}>
               <Sparkles className="mr-2 h-4 w-4 text-primary" />
               <span>{a.label}</span>
+            </CommandItem>
+          ))}
+        </CommandGroup>
+
+        <CommandSeparator />
+
+        <CommandGroup heading="Help Videos">
+          {visibleHelpVideos.map((video) => (
+            <CommandItem
+              key={video.slug}
+              value={`help video ${video.title} ${video.subtitle} ${video.screen.title} ${video.keywords.join(" ")}`}
+              onSelect={() => openHelpVideo(video.slug)}
+            >
+              <Play className="mr-2 h-4 w-4 shrink-0 text-amber-500" />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-medium">{video.title}</div>
+                <div className="truncate text-[11px] text-muted-foreground">
+                  {video.screen.title} · {video.subtitle}
+                </div>
+              </div>
+              <CommandShortcut>{formatDuration(video.durationSec)}</CommandShortcut>
             </CommandItem>
           ))}
         </CommandGroup>

@@ -1,0 +1,27 @@
+{
+  "slug": "interviews-create-ai",
+  "durationSec": 25,
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "hasCaptions": true,
+  "hasPoster": true,
+  "recordedAt": "2026-12-03T12:50:05.436Z",
+  "chapters": [
+    {
+      "id": "open-new",
+      "startSec": 0,
+      "endSec": 7
+    },
+    {
+      "id": "configure-role",
+      "startSec": 7,
+      "endSec": 16
+    },
+    {
+      "id": "review-create",
+      "startSec": 16,
+      "endSec": 24
+    }
+  ]
+}

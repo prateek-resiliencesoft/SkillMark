@@ -1,0 +1,27 @@
+{
+  "slug": "sessions-review-reports",
+  "durationSec": 27,
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "hasCaptions": true,
+  "hasPoster": true,
+  "recordedAt": "2026-12-03T12:57:48.515Z",
+  "chapters": [
+    {
+      "id": "sessions-table",
+      "startSec": 0,
+      "endSec": 8
+    },
+    {
+      "id": "open-report",
+      "startSec": 8,
+      "endSec": 17
+    },
+    {
+      "id": "transcript-decision",
+      "startSec": 17,
+      "endSec": 26
+    }
+  ]
+}

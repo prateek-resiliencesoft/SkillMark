@@ -5,11 +5,37 @@ export type MdBlock =
   | { type: "table"; header: string[]; rows: string[][] }
   | { type: "list"; ordered: boolean; items: string[] }
   | { type: "code"; lang: string; text: string }
+  | { type: "help_video"; slug: string; startSec?: number }
   | { type: "hr" }
   | { type: "paragraph"; text: string };
 
 const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 const BULLET = /^\s*(?:[-*•]|\d+[.)])\s+(.*)$/;
+
+function parseHelpVideoDirective(raw: string): { slug: string; startSec?: number } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{")) {
+    try {
+      const obj = JSON.parse(trimmed) as { slug?: unknown; startSec?: unknown };
+      if (typeof obj.slug === "string" && /^[a-z0-9][a-z0-9-]{0,79}$/.test(obj.slug.trim())) {
+        const sec = typeof obj.startSec === "number" && Number.isFinite(obj.startSec) && obj.startSec >= 0
+          ? obj.startSec
+          : undefined;
+        return { slug: obj.slug.trim(), startSec: sec };
+      }
+    } catch {
+      return null;
+    }
+  }
+  const firstLine = trimmed.split("\n")[0]?.trim() ?? "";
+  const atMatch = /^([a-z0-9][a-z0-9-]{0,79})(?:@(\d+(?:\.\d+)?))?$/i.exec(firstLine);
+  if (!atMatch) return null;
+  return {
+    slug: atMatch[1].toLowerCase(),
+    startSec: atMatch[2] ? Number(atMatch[2]) : undefined,
+  };
+}
 
 function splitRow(line: string): string[] {
   let t = line.trim();
@@ -51,12 +77,21 @@ function parseRaw(text: string): MdBlock[] {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    const fence = /^\s*```(\w*)\s*$/.exec(line);
+    const fence = /^\s*```([\w-]*)\s*$/.exec(line);
     if (fence) {
       flush();
       const body: string[] = [];
       i++;
       while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) body.push(lines[i++]);
+      const lang = fence[1].toLowerCase();
+      const rawBody = body.join("\n").trim();
+      if (lang === "help-video" && rawBody) {
+        const parsed = parseHelpVideoDirective(rawBody);
+        if (parsed) {
+          blocks.push({ type: "help_video", slug: parsed.slug, startSec: parsed.startSec });
+          continue;
+        }
+      }
       blocks.push({ type: "code", lang: fence[1], text: body.join("\n") });
       continue;
     }

@@ -67,7 +67,7 @@ export const ASSISTANT_TOOLS: AssistantToolDefinition[] = [
   def({
     name: "search_docs",
     description:
-      "Search ResilienceSoft Interview AI documentation, API reference endpoints, staff guides, uploaded CVs, and (for admins) platform runbooks. Always call this before answering 'how to' or API questions.",
+      "Search ResilienceSoft Interview AI documentation, interactive Help Walkthrough Videos (source: help_video), API reference endpoints, staff guides, uploaded CVs, and (for admins) platform runbooks. Always call this before answering 'how to' or API questions.",
     mode: "meta",
     audience: "both",
     parameters: {
