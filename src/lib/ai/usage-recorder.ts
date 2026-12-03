@@ -125,7 +125,13 @@ export async function recordAiRun(input: RecordAiRunInput): Promise<string | nul
       .select("id")
       .single();
     if (error) throw error;
-    return (data?.id as string | undefined) ?? null;
+    const id = (data?.id as string | undefined) ?? null;
+    if (status === "error" && input.subject?.type !== "session") {
+      void import("@/lib/session-error-log-server")
+        .then((m) => m.recordAiFailureSignal({ id, flow: input.flow, err: input.error ?? "AI request failed", organizationId: input.organizationId }))
+        .catch(() => {});
+    }
+    return id;
   } catch (err) {
     log.warn("ai_runs insert failed", err instanceof Error ? err.message : err);
     return null;

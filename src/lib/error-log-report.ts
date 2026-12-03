@@ -17,7 +17,7 @@ const TOP_N = 5;
 
 const SEVERITY_RANK: Record<ErrorSeverity, number> = { info: 0, warning: 1, error: 2, critical: 3 };
 
-/** One error row joined to its session, interview, organization and candidate. */
+/** One error row joined to its session/round2, interview, organization and candidate. */
 export interface ErrorLogRow {
   id: string;
   sessionId: string;
@@ -29,6 +29,7 @@ export interface ErrorLogRow {
   status: number | null;
   code: string | null;
   signature?: string | null;
+  subjectKind?: "session" | "round_two" | "ai";
   organizationId: string | null;
   organizationName: string | null;
   candidateId: string | null;

@@ -4,7 +4,8 @@
  * rows to the pure report builder in src/lib/error-log-report.ts.
  */
 import { buildErrorLogReport, type ErrorLogFilters, type ErrorLogReport, type ErrorLogRow, type GroupStatus, type GroupStatusRow } from "@/lib/error-log-report";
-import { errorSignature, type ErrorCategory, type ErrorSeverity } from "@/lib/session-error-log";
+import { FLOW_LABELS, type AiFlow } from "@/lib/ai/graph/types";
+import { errorSignature, inferAiErrorFields, type ErrorCategory, type ErrorSeverity } from "@/lib/session-error-log";
 import type { Context } from "./context";
 
 type Db = Context["supabase"];
@@ -50,9 +51,83 @@ async function lookup(db: Db, table: string, ids: string[]): Promise<Map<string,
   return map;
 }
 
+/**
+ * Failed AI runs that have no interview session behind them (Round 2 plan, copilot,
+ * report, assistant, org-level flows). They live in ai_runs, so without this they
+ * show on AI usage but never on the Error Logs page. Session-scoped runs are skipped:
+ * those failures are already written to session_error_logs.
+ */
+async function loadAiRunErrorRows(db: Db, from: string, to: string): Promise<{ rows: ErrorLogRow[]; truncated: boolean }> {
+  const raw: Record<string, unknown>[] = [];
+  let truncated = false;
+  for (let offset = 0; ; offset += PAGE) {
+    const { data, error } = await db
+      .from("ai_runs")
+      .select('id, "organizationId", flow, "subjectType", "subjectId", error, "startedAt"')
+      .eq("status", "error")
+      .or('subjectType.is.null,subjectType.neq.session')
+      .gte("startedAt", from)
+      .lt("startedAt", to)
+      .order("startedAt", { ascending: true })
+      .order("id", { ascending: true })
+      .range(offset, offset + PAGE - 1);
+    // ai_runs may be missing on very old databases (migration 47): Error Logs still works without it.
+    if (error) return { rows: [], truncated: false };
+    const batch = (data ?? []) as Record<string, unknown>[];
+    raw.push(...batch);
+    if (raw.length >= MAX_ERROR_ROWS) {
+      raw.length = MAX_ERROR_ROWS;
+      truncated = true;
+      break;
+    }
+    if (batch.length < PAGE) break;
+  }
+
+  const roundTwoIds = Array.from(new Set(raw.filter((r) => r.subjectType === "round_two" && r.subjectId).map((r) => r.subjectId as string)));
+  const roundTwos = await lookup(db, "round_two_interviews", roundTwoIds.filter((id) => /^[0-9a-f-]{36}$/i.test(id)));
+  const candidates = await lookup(db, "candidates", Array.from(new Set([...roundTwos.values()].map((r) => r.candidateId as string).filter(Boolean))));
+  const orgIds = Array.from(
+    new Set([
+      ...raw.map((r) => r.organizationId as string | null).filter((x): x is string => !!x),
+      ...[...roundTwos.values()].map((r) => r.organizationId as string).filter(Boolean),
+    ]),
+  );
+  const orgs = await lookup(db, "organizations", orgIds);
+
+  const rows: ErrorLogRow[] = raw.map((r) => {
+    const flow = String(r.flow ?? "");
+    const f = inferAiErrorFields(flow, String(r.error ?? ""), "ai_runs");
+    const isRoundTwo = r.subjectType === "round_two" && !!r.subjectId;
+    const rt = isRoundTwo ? roundTwos.get(r.subjectId as string) : undefined;
+    const orgId = (r.organizationId as string | null) ?? (rt?.organizationId as string | undefined) ?? null;
+    const cand = rt?.candidateId ? candidates.get(rt.candidateId as string) : undefined;
+    return {
+      id: `ai_run:${r.id as string}`,
+      // No session: key by subject so "interview sessions" and candidate counts stay distinct per Round 2.
+      sessionId: r.subjectType && r.subjectId ? `${r.subjectType as string}:${r.subjectId as string}` : `ai_run:${r.id as string}`,
+      createdAt: r.startedAt as string,
+      category: f.category,
+      severity: f.severity,
+      source: f.source,
+      message: f.message,
+      status: f.status,
+      code: f.code,
+      signature: f.signature,
+      subjectKind: isRoundTwo ? "round_two" : "ai",
+      organizationId: orgId,
+      organizationName: orgId ? ((orgs.get(orgId)?.name as string | undefined) ?? null) : null,
+      candidateId: (rt?.candidateId as string | undefined) ?? null,
+      candidateName: (cand?.name as string | undefined) ?? null,
+      interviewId: null,
+      interviewTitle: (rt?.title as string | undefined) ?? FLOW_LABELS[flow as AiFlow] ?? flow,
+    };
+  });
+  return { rows, truncated };
+}
+
 /** Joined error rows for the range. Missing parents stay null (deleted orgs/sessions still show their errors). */
 export async function loadErrorRows(db: Db, from: string, to: string): Promise<{ rows: ErrorLogRow[]; truncated: boolean }> {
-  const { rows: raw, truncated } = await fetchErrorRows(db, from, to);
+  const { rows: raw, truncated: sessionTruncated } = await fetchErrorRows(db, from, to);
   const sessionIds = Array.from(new Set(raw.map((r) => r.sessionId as string).filter(Boolean)));
 
   const sessions = new Map<string, Record<string, unknown>>();
@@ -104,7 +179,9 @@ export async function loadErrorRows(db: Db, from: string, to: string): Promise<{
       interviewTitle: (interview?.title as string | undefined) ?? null,
     };
   });
-  return { rows, truncated };
+  const ai = await loadAiRunErrorRows(db, from, to);
+  const all = [...rows, ...ai.rows].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  return { rows: all, truncated: sessionTruncated || ai.truncated };
 }
 
 /** Acknowledge / resolve state for the given group signatures. */

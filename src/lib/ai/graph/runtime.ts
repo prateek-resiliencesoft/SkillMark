@@ -296,6 +296,12 @@ export async function runGraph<S, I = unknown>(graph: StreamableGraph, o: RunGra
       endedAt: new Date().toISOString(),
     });
     await saving;
+    if (o.subject?.type !== "session") {
+      // Not tied to an interview session, so session_error_logs never sees it: reopen resolved groups + triage.
+      void import("@/lib/session-error-log-server")
+        .then((m) => m.recordAiFailureSignal({ id: runId, flow: o.flow, err, organizationId: o.organizationId }))
+        .catch(() => {});
+    }
     throw err;
   }
 }

@@ -3,10 +3,55 @@
  * so logging can't break the interview it is describing.
  */
 import { createLogger } from "@/lib/logger";
-import { errorSignature, sanitizeContext, redactSecrets, type SessionErrorEntry } from "@/lib/session-error-log";
+import { errorSignature, inferAiErrorFields, sanitizeContext, redactSecrets, type SessionErrorEntry } from "@/lib/session-error-log";
 
 const log = createLogger("session-error-log");
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function reopenResolvedGroups(signatures: string[]): Promise<void> {
+  if (!signatures.length) return;
+  try {
+    const { supabaseAdmin } = await import("@/lib/supabase/admin");
+    const { error } = await supabaseAdmin
+      .from("error_log_groups")
+      .update({ status: "open", resolvedAt: null, updatedAt: new Date().toISOString() })
+      .in("signature", signatures)
+      .eq("status", "resolved");
+    if (error) log.warn(`Could not reopen error groups: ${error.message}`);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Best-effort triage & resolved-group reopen for Round 2 / standalone AI failures stored outside session_error_logs. */
+export async function recordAiFailureSignal(opts: {
+  id?: string | null;
+  flow: string;
+  err: unknown;
+  sourcePrefix?: string;
+  organizationId?: string | null;
+}): Promise<void> {
+  try {
+    const fields = inferAiErrorFields(opts.flow, opts.err, opts.sourcePrefix ?? "ai_runs");
+    const { enqueueErrorLogTriage } = await import("@/lib/bug-triage/enqueue");
+    await Promise.all([
+      enqueueErrorLogTriage([
+        {
+          id: opts.id ?? null,
+          organizationId: opts.organizationId ?? null,
+          category: fields.category,
+          severity: fields.severity,
+          source: fields.source,
+          message: fields.message,
+          signature: fields.signature,
+        },
+      ]),
+      reopenResolvedGroups([fields.signature]),
+    ]);
+  } catch {
+    /* best-effort telemetry */
+  }
+}
 
 /**
  * `reopenGroups: false` for candidate-browser reports: anyone holding a session can
