@@ -1,6 +1,7 @@
 "use client";
 
 import { ConfirmAction } from "@/components/admin/confirm-action";
+import { AdminAudioPlayer } from "@/components/admin/admin-audio-player";
 import { QuitEarlyBadge } from "@/components/candidates/quit-early-badge";
 import {
   EmptyState,
@@ -445,6 +446,11 @@ export function OrgActivity({ orgId }: { orgId: string }) {
                 <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-rose-500 font-mono text-[11px]">
                   Report Error: {detail.data.reportError}
                 </div>
+              ) : null}
+
+              {/* Single session audio recording */}
+              {detail.data.primaryAudio ? (
+                <AdminAudioPlayer audio={detail.data.primaryAudio} compact />
               ) : null}
 
               {/* Summary */}

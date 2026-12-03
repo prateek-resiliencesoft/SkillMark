@@ -2,12 +2,17 @@
 
 import { useMemo, useState } from "react";
 import { ConfirmAction } from "@/components/admin/confirm-action";
+import { SessionMediaCard } from "@/components/admin/session-media-card";
+import {
+  adminFileStreamUrl,
+  type MediaFileRecord,
+  type SessionMediaGroup,
+} from "@/lib/admin-media";
 import {
   EmptyState,
   PageHeader,
   Panel,
   StatCard,
-  StatusPill,
   TacticalButton,
 } from "@/components/admin/admin-ui";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -28,11 +33,11 @@ import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
 import {
   AlertOctagon,
+  AlertTriangle,
   ArrowLeft,
   Building2,
-  Check,
+  ChevronLeft,
   ChevronRight,
-  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -43,26 +48,30 @@ import {
   FolderGit2,
   FolderOpen,
   FolderSync,
-  Grid,
   HardDrive,
   Image as ImageIcon,
   Layers,
   List,
   Mic,
-  Play,
+  Radio,
   RefreshCw,
   Search,
   Sparkles,
   Trash2,
   User,
   X,
-  ZoomIn,
 } from "lucide-react";
 
 type Scope = "all" | "organizations" | "projects";
 type CategoryFilter = "all" | "recordings" | "screenshots" | "resumes" | "raw";
-type SubfolderFilter = "all" | "recordings" | "images" | "cv";
-type ExplorerMode = "folder_tree" | "candidate_dossiers" | "flat_table";
+type ExplorerMode = "sessions" | "folder_tree" | "candidate_dossiers" | "flat_table";
+type HealthFilter = "all" | "orphans" | "redundant";
+
+type PendingDeleteAction =
+  | { kind: "single"; item: MediaFileRecord }
+  | { kind: "bulk"; keys: string[] }
+  | { kind: "session_audio"; group: SessionMediaGroup }
+  | { kind: "session_all"; group: SessionMediaGroup };
 
 function formatBytes(bytes?: number): string {
   if (bytes === undefined || bytes === null || isNaN(bytes)) return "—";
@@ -94,12 +103,23 @@ export default function AdminStoragePage() {
   // Navigation tab: Explorer (browse assets) vs Retention (prune files)
   const [activeTab, setActiveTab] = useState<"explorer" | "usage" | "retention">("explorer");
 
-  // Explorer visualization mode: folder_tree, candidate_dossiers, flat_table
-  const [explorerMode, setExplorerMode] = useState<ExplorerMode>("folder_tree");
+  // Explorer visualization mode: sessions (default), folder_tree, candidate_dossiers, flat_table
+  const [explorerMode, setExplorerMode] = useState<ExplorerMode>("sessions");
+  const [healthFilter, setHealthFilter] = useState<HealthFilter>("all");
 
   // Directory drill-down state
   const [selectedCandidateKey, setSelectedCandidateKey] = useState<string | null>(null);
-  const [selectedSubfolder, setSelectedSubfolder] = useState<SubfolderFilter>("all");
+
+  // Flat-table pagination & bulk selection
+  const FLAT_PAGE_SIZE = 50;
+  const [flatPage, setFlatPage] = useState(0);
+  const [selectedFileKeys, setSelectedFileKeys] = useState<string[]>([]);
+  const [sessionPage, setSessionPage] = useState(0);
+  const SESSION_PAGE_SIZE = 20;
+
+  // Confirmation dialogs for file / session / redundant-part deletion
+  const [pendingDelete, setPendingDelete] = useState<PendingDeleteAction | null>(null);
+  const [cleanupDialogOpen, setCleanupDialogOpen] = useState(false);
 
   // Telemetry queries
   const statsQuery = trpc.platform.storageStats.useQuery(undefined, {
@@ -123,7 +143,7 @@ export default function AdminStoragePage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
 
   // Media Inspection Modal / Lightbox
-  const [activePreview, setActivePreview] = useState<any | null>(null);
+  const [activePreview, setActivePreview] = useState<MediaFileRecord | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Retention tab state
@@ -139,12 +159,93 @@ export default function AdminStoragePage() {
       organizationId: selectedOrgId || undefined,
       projectId: selectedProjectId || undefined,
       search: searchQuery || undefined,
-      limit: 150,
+      limit: FLAT_PAGE_SIZE,
+      offset: flatPage * FLAT_PAGE_SIZE,
     },
     {
       staleTime: 20_000,
+      keepPreviousData: true,
     },
   );
+
+  // Live dry-run preview when admin opens "Clean up redundant parts" confirmation
+  const redundantPreview = trpc.platform.redundantPartsPreview.useQuery(
+    {
+      organizationId: selectedOrgId || undefined,
+      projectId: selectedProjectId || undefined,
+    },
+    {
+      enabled: cleanupDialogOpen,
+      staleTime: 5_000,
+    },
+  );
+
+  const refetchAll = () => {
+    filesQuery.refetch();
+    statsQuery.refetch();
+    usageQuery.refetch();
+  };
+
+  // Single / bulk file delete mutation
+  const deleteFilesMutation = trpc.platform.deleteStoredFilesByKeys.useMutation({
+    onSuccess: (res) => {
+      toast({
+        title: "Files deleted",
+        description: `Removed ${res.deleted} file${res.deleted === 1 ? "" : "s"} (${formatBytes(res.freedBytes)} freed).`,
+      });
+      setPendingDelete(null);
+      setSelectedFileKeys([]);
+      refetchAll();
+    },
+    onError: (err) => {
+      toast({
+        title: "Could not delete files",
+        description: err.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Session media delete mutation (audio only or all session files)
+  const deleteSessionMutation = trpc.platform.deleteSessionMedia.useMutation({
+    onSuccess: (res) => {
+      toast({
+        title: "Session media deleted",
+        description: `Removed ${res.deleted} file${res.deleted === 1 ? "" : "s"} (${formatBytes(res.freedBytes)} freed). Scores and transcripts were preserved.`,
+      });
+      setPendingDelete(null);
+      refetchAll();
+    },
+    onError: (err) => {
+      toast({
+        title: "Could not delete session media",
+        description: err.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Cleanup redundant parts mutation (only parts where a complete assembled recording exists)
+  const cleanupRedundantMutation = trpc.platform.cleanupRedundantParts.useMutation({
+    onSuccess: (res) => {
+      toast({
+        title: res.deleted === 0 ? "No redundant parts to remove" : "Redundant parts cleaned up",
+        description:
+          res.deleted === 0
+            ? "No redundant recording chunks were found in this scope."
+            : `Removed ${res.deleted} redundant part${res.deleted === 1 ? "" : "s"} (${formatBytes(res.freedBytes)} freed) across ${res.sessions} session${res.sessions === 1 ? "" : "s"}. Complete recordings were preserved.`,
+      });
+      setCleanupDialogOpen(false);
+      refetchAll();
+    },
+    onError: (err) => {
+      toast({
+        title: "Could not clean up redundant parts",
+        description: err.message,
+        variant: "destructive",
+      });
+    },
+  });
 
   // Reorganize / migrate storage folders mutation
   const reorganizeMutation = trpc.platform.reorganizeStoredFiles.useMutation({
@@ -272,30 +373,57 @@ export default function AdminStoragePage() {
     raw: 0,
   };
 
-  const candidateFolders = filesQuery.data?.candidateFolders || [];
+  const candidateFolders = useMemo(
+    () => filesQuery.data?.candidateFolders ?? [],
+    [filesQuery.data?.candidateFolders],
+  );
+  const allSessionGroups: SessionMediaGroup[] = useMemo(
+    () => filesQuery.data?.sessionGroups ?? [],
+    [filesQuery.data?.sessionGroups],
+  );
+  const redundantSummary = filesQuery.data?.redundantSummary ?? { files: 0, bytes: 0, sessions: 0 };
+  const orphanSummary = filesQuery.data?.orphanSummary ?? { groups: 0, files: 0, bytes: 0 };
+
+  const visibleSessionGroups = useMemo(() => {
+    if (healthFilter === "orphans") return allSessionGroups.filter((g) => g.orphan);
+    if (healthFilter === "redundant") return allSessionGroups.filter((g) => g.redundantPartKeys.length > 0);
+    return allSessionGroups;
+  }, [allSessionGroups, healthFilter]);
+
+  const totalSessionPages = Math.max(1, Math.ceil(visibleSessionGroups.length / SESSION_PAGE_SIZE));
+  const pagedSessionGroups = useMemo(
+    () =>
+      visibleSessionGroups.slice(
+        sessionPage * SESSION_PAGE_SIZE,
+        (sessionPage + 1) * SESSION_PAGE_SIZE,
+      ),
+    [visibleSessionGroups, sessionPage],
+  );
 
   // Currently active candidate folder in drill-down mode
   const currentCandidateFolder = useMemo(() => {
     if (!selectedCandidateKey) return null;
-    return candidateFolders.find(
-      (c) =>
-        c.groupKey === selectedCandidateKey,
-    );
+    return candidateFolders.find((c) => c.groupKey === selectedCandidateKey);
   }, [candidateFolders, selectedCandidateKey]);
 
-  // Files to display inside the drilled-down candidate folder
-  const currentDrilledFiles = useMemo(() => {
+  // Session groups belonging to the drilled-down candidate folder (ONE audio per session)
+  const currentCandidateSessions = useMemo(() => {
     if (!currentCandidateFolder) return [];
-    if (selectedSubfolder === "recordings") return currentCandidateFolder.recordings;
-    if (selectedSubfolder === "images") return currentCandidateFolder.images;
-    if (selectedSubfolder === "cv") return currentCandidateFolder.cv;
-    return [
-      ...currentCandidateFolder.recordings,
-      ...currentCandidateFolder.images,
-      ...currentCandidateFolder.cv,
-      ...currentCandidateFolder.raw,
-    ];
-  }, [currentCandidateFolder, selectedSubfolder]);
+    const folderSet = new Set(currentCandidateFolder.folderPaths);
+    return allSessionGroups.filter(
+      (g) =>
+        (g.folderPrefix && folderSet.has(g.folderPrefix)) ||
+        (currentCandidateFolder.candidateEmail &&
+          g.candidateEmail?.toLowerCase() === currentCandidateFolder.candidateEmail.toLowerCase()),
+    );
+  }, [allSessionGroups, currentCandidateFolder]);
+
+  const flatItems = useMemo(() => filesQuery.data?.items ?? [], [filesQuery.data?.items]);
+  const totalFlatPages = Math.max(1, Math.ceil((filesQuery.data?.total ?? 0) / FLAT_PAGE_SIZE));
+  const anyDeleteBusy =
+    deleteFilesMutation.isPending ||
+    deleteSessionMutation.isPending ||
+    cleanupRedundantMutation.isPending;
 
   return (
     <div className="space-y-6">
@@ -303,9 +431,24 @@ export default function AdminStoragePage() {
       <PageHeader
         kicker="Server storage"
         title="Stored Files & Media Explorer"
-        description={`Structured folder hierarchy (candidateName/recordings, /images, /CV). Play interview recordings, inspect proctoring captures, and view candidate resumes stored on ${storeName}.`}
+        description={`Grouped by interview session with ONE unified audio player per session, plus folder, dossier, and flat table views on ${storeName}.`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {redundantSummary.files > 0 && (
+              <TacticalButton
+                variant="outline"
+                size="sm"
+                onClick={() => setCleanupDialogOpen(true)}
+                className="gap-1.5 text-xs h-8 border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                disabled={cleanupRedundantMutation.isPending}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>
+                  Clean up redundant parts ({redundantSummary.files} · {formatBytes(redundantSummary.bytes)})
+                </span>
+              </TacticalButton>
+            )}
+
             <TacticalButton
               variant="outline"
               size="sm"
@@ -334,10 +477,7 @@ export default function AdminStoragePage() {
             <TacticalButton
               variant="outline"
               size="sm"
-              onClick={() => {
-                filesQuery.refetch();
-                statsQuery.refetch();
-              }}
+              onClick={refetchAll}
               className="gap-1.5 text-xs h-8"
               disabled={filesQuery.isFetching}
             >
@@ -458,7 +598,27 @@ export default function AdminStoragePage() {
         </div>
 
         {activeTab === "explorer" && (
-          <div className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-muted/30 p-1 dark:border-white/[0.08] dark:bg-zinc-900/50">
+          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/60 bg-muted/30 p-1 dark:border-white/[0.08] dark:bg-zinc-900/50">
+            <button
+              type="button"
+              onClick={() => {
+                setExplorerMode("sessions");
+                setSelectedCandidateKey(null);
+              }}
+              title="Grouped by Interview Session (1 audio per session)"
+              className={cn(
+                "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                explorerMode === "sessions"
+                  ? "bg-background text-foreground shadow-sm dark:bg-zinc-800 font-semibold"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Radio className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">By Session</span>
+              <span className="rounded bg-muted px-1 font-mono text-[10px]">
+                {allSessionGroups.length}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -520,40 +680,97 @@ export default function AdminStoragePage() {
           {/* Scope & Search Filter Bar */}
           <div className="rounded-xl border border-border/70 bg-card p-4 shadow-sm dark:border-white/[0.08] dark:bg-zinc-950/60 space-y-3">
             {/* Category Filter Badges */}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold text-muted-foreground mr-1 flex items-center gap-1.5">
-                <Filter className="h-3.5 w-3.5" />
-                Folder Filter:
-              </span>
-              {(
-                [
-                  ["all", "All Folders & Files", counts.all],
-                  ["recordings", "📁 recordings/", counts.recordings],
-                  ["screenshots", "📁 images/", counts.screenshots],
-                  ["resumes", "📁 CV/", counts.resumes],
-                  ["raw", "📦 Other Files", counts.raw],
-                ] as const
-              ).map(([catKey, label, count]) => (
-                <button
-                  key={catKey}
-                  type="button"
-                  onClick={() => {
-                    setCategory(catKey);
-                    setSelectedSubfolder("all");
-                  }}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-95 border",
-                    category === catKey
-                      ? "border-primary/50 bg-primary/10 text-primary dark:bg-primary/20 dark:border-primary/60 font-bold"
-                      : "border-border/60 bg-background/50 text-muted-foreground hover:text-foreground hover:bg-muted/50 dark:border-white/[0.08]",
-                  )}
-                >
-                  <span>{label}</span>
-                  <span className="rounded-full bg-muted/60 px-1.5 py-0.2 text-[10px] font-mono text-foreground">
-                    {count}
-                  </span>
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-muted-foreground mr-1 flex items-center gap-1.5">
+                  <Filter className="h-3.5 w-3.5" />
+                  Folder Filter:
+                </span>
+                {(
+                  [
+                    ["all", "All Files", counts.all],
+                    ["recordings", "recordings/", counts.recordings],
+                    ["screenshots", "images/", counts.screenshots],
+                    ["resumes", "CV/", counts.resumes],
+                    ["raw", "Backups & Other", counts.raw],
+                  ] as const
+                ).map(([catKey, label, count]) => (
+                  <button
+                    key={catKey}
+                    type="button"
+                    onClick={() => {
+                      setCategory(catKey);
+                      setFlatPage(0);
+                      setSessionPage(0);
+                      setSelectedFileKeys([]);
+                    }}
+                    className={cn(
+                      "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-95 border",
+                      category === catKey
+                        ? "border-primary/50 bg-primary/10 text-primary dark:bg-primary/20 dark:border-primary/60 font-bold"
+                        : "border-border/60 bg-background/50 text-muted-foreground hover:text-foreground hover:bg-muted/50 dark:border-white/[0.08]",
+                    )}
+                  >
+                    <span>{label}</span>
+                    <span className="rounded-full bg-muted/60 px-1.5 py-0.2 text-[10px] font-mono text-foreground">
+                      {count}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              {/* Health / Orphan / Redundant Filter Chips */}
+              {explorerMode === "sessions" && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHealthFilter("all");
+                      setSessionPage(0);
+                    }}
+                    className={cn(
+                      "rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors",
+                      healthFilter === "all"
+                        ? "border-primary/50 bg-primary/10 text-primary"
+                        : "border-border/60 text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    All Sessions ({allSessionGroups.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHealthFilter("orphans");
+                      setSessionPage(0);
+                    }}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors",
+                      healthFilter === "orphans"
+                        ? "border-rose-500/50 bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                        : "border-border/60 text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <AlertTriangle className="h-3 w-3" />
+                    Orphans ({orphanSummary.groups})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHealthFilter("redundant");
+                      setSessionPage(0);
+                    }}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors",
+                      healthFilter === "redundant"
+                        ? "border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                        : "border-border/60 text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <Layers className="h-3 w-3" />
+                    Redundant parts ({redundantSummary.sessions})
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Scope Filter Controls: Org, Project, and Search */}
@@ -569,6 +786,8 @@ export default function AdminStoragePage() {
                     setSelectedOrgId(e.target.value);
                     setSelectedProjectId("");
                     setSelectedCandidateKey(null);
+                    setFlatPage(0);
+                    setSessionPage(0);
                   }}
                   className="w-full rounded-lg border border-border/70 bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary dark:border-white/[0.08] dark:bg-zinc-900"
                 >
@@ -591,6 +810,8 @@ export default function AdminStoragePage() {
                   onChange={(e) => {
                     setSelectedProjectId(e.target.value);
                     setSelectedCandidateKey(null);
+                    setFlatPage(0);
+                    setSessionPage(0);
                   }}
                   disabled={availableProjects.length === 0}
                   className="w-full rounded-lg border border-border/70 bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary dark:border-white/[0.08] dark:bg-zinc-900 disabled:opacity-50"
@@ -609,7 +830,7 @@ export default function AdminStoragePage() {
               {/* Search Query */}
               <div className="space-y-1">
                 <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
-                  Search Candidate or Folder
+                  Search Candidate, Session ID, or File
                 </label>
                 <div className="relative">
                   <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
@@ -619,14 +840,20 @@ export default function AdminStoragePage() {
                     onChange={(e) => {
                       setSearchQuery(e.target.value);
                       setSelectedCandidateKey(null);
+                      setFlatPage(0);
+                      setSessionPage(0);
                     }}
-                    placeholder="Candidate name, email, folder, key..."
+                    placeholder="Candidate name, email, session ID, file..."
                     className="w-full rounded-lg border border-border/70 bg-background pl-8 pr-7 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary dark:border-white/[0.08] dark:bg-zinc-900"
                   />
                   {searchQuery && (
                     <button
                       type="button"
-                      onClick={() => setSearchQuery("")}
+                      onClick={() => {
+                        setSearchQuery("");
+                        setFlatPage(0);
+                        setSessionPage(0);
+                      }}
                       className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
                     >
                       <X className="h-3.5 w-3.5" />
@@ -642,44 +869,22 @@ export default function AdminStoragePage() {
             <div className="flex flex-wrap items-center gap-1.5 font-mono">
               <button
                 type="button"
-                onClick={() => {
-                  setSelectedCandidateKey(null);
-                  setSelectedSubfolder("all");
-                }}
+                onClick={() => setSelectedCandidateKey(null)}
                 className="flex items-center gap-1 text-primary hover:underline font-semibold"
               >
                 <HardDrive className="h-3.5 w-3.5" />
-                <span>
-                  server://storage
-                </span>
+                <span>server://storage</span>
               </button>
 
               <ChevronRight className="h-3.5 w-3.5 text-muted-foreground/60" />
-              <span>candidates</span>
+              <span>{explorerMode === "sessions" && !currentCandidateFolder ? "sessions" : "candidates"}</span>
 
               {currentCandidateFolder && (
                 <>
                   <ChevronRight className="h-3.5 w-3.5 text-muted-foreground/60" />
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSubfolder("all")}
-                    className={cn(
-                      "flex items-center gap-1 hover:underline font-semibold",
-                      selectedSubfolder === "all" ? "text-foreground font-bold" : "text-primary",
-                    )}
-                  >
+                  <span className="flex items-center gap-1 text-foreground font-bold">
                     <Folder className="h-3.5 w-3.5 text-amber-500" />
                     <span>{currentCandidateFolder.candidateName}</span>
-                  </button>
-                </>
-              )}
-
-              {currentCandidateFolder && selectedSubfolder !== "all" && (
-                <>
-                  <ChevronRight className="h-3.5 w-3.5 text-muted-foreground/60" />
-                  <span className="flex items-center gap-1 text-foreground font-bold">
-                    <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
-                    <span>{selectedSubfolder}/</span>
                   </span>
                 </>
               )}
@@ -721,6 +926,117 @@ export default function AdminStoragePage() {
                 </div>
               ))}
             </div>
+          ) : currentCandidateFolder ? (
+            /* DRILLED DOWN INTO A CANDIDATE FOLDER (grouped by session — ONE audio per session) */
+            <div className="space-y-4">
+              {currentCandidateSessions.length === 0 ? (
+                <Panel>
+                  <EmptyState
+                    icon={FolderOpen}
+                    title="No files in this candidate folder"
+                    description="No files currently match your active filters under this candidate."
+                  />
+                </Panel>
+              ) : (
+                currentCandidateSessions.map((group) => (
+                  <SessionMediaCard
+                    key={group.groupKey}
+                    group={group}
+                    onPreviewImage={(item) => setActivePreview(item)}
+                    onDeleteAudio={(g) => setPendingDelete({ kind: "session_audio", group: g })}
+                    onDeleteAllSession={(g) => setPendingDelete({ kind: "session_all", group: g })}
+                    onDeleteSingleFile={(item) => setPendingDelete({ kind: "single", item })}
+                    onCopy={copyToClipboard}
+                    copiedKey={copiedKey}
+                    busy={anyDeleteBusy}
+                  />
+                ))
+              )}
+            </div>
+          ) : explorerMode === "sessions" ? (
+            /* BY INTERVIEW SESSION (DEFAULT VIEW — NEWEST FIRST, ONE AUDIO PER SESSION) */
+            visibleSessionGroups.length === 0 ? (
+              <Panel>
+                <EmptyState
+                  icon={Radio}
+                  title="No interview session media found"
+                  description={
+                    searchQuery || selectedOrgId || selectedProjectId || category !== "all" || healthFilter !== "all"
+                      ? "Try adjusting your filters or search query."
+                      : `No candidate recordings, proctoring images, or resumes are currently saved on ${storeName}.`
+                  }
+                  action={
+                    searchQuery || selectedOrgId || selectedProjectId || category !== "all" || healthFilter !== "all" ? (
+                      <TacticalButton
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setCategory("all");
+                          setHealthFilter("all");
+                          setSelectedOrgId("");
+                          setSelectedProjectId("");
+                          setSearchQuery("");
+                          setSessionPage(0);
+                        }}
+                      >
+                        Reset All Filters
+                      </TacticalButton>
+                    ) : undefined
+                  }
+                />
+              </Panel>
+            ) : (
+              <div className="space-y-4">
+                {pagedSessionGroups.map((group) => (
+                  <SessionMediaCard
+                    key={group.groupKey}
+                    group={group}
+                    onPreviewImage={(item) => setActivePreview(item)}
+                    onDeleteAudio={(g) => setPendingDelete({ kind: "session_audio", group: g })}
+                    onDeleteAllSession={(g) => setPendingDelete({ kind: "session_all", group: g })}
+                    onDeleteSingleFile={(item) => setPendingDelete({ kind: "single", item })}
+                    onCopy={copyToClipboard}
+                    copiedKey={copiedKey}
+                    busy={anyDeleteBusy}
+                  />
+                ))}
+
+                {totalSessionPages > 1 && (
+                  <div className="flex items-center justify-between rounded-xl border border-border/60 bg-card px-4 py-2.5 text-xs text-muted-foreground dark:border-white/[0.08]">
+                    <span>
+                      Showing {sessionPage * SESSION_PAGE_SIZE + 1}–
+                      {Math.min((sessionPage + 1) * SESSION_PAGE_SIZE, visibleSessionGroups.length)} of{" "}
+                      {visibleSessionGroups.length} sessions
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <TacticalButton
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        disabled={sessionPage === 0}
+                        onClick={() => setSessionPage((p) => Math.max(0, p - 1))}
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        <span>Prev</span>
+                      </TacticalButton>
+                      <span className="font-mono px-2">
+                        {sessionPage + 1} / {totalSessionPages}
+                      </span>
+                      <TacticalButton
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        disabled={sessionPage + 1 >= totalSessionPages}
+                        onClick={() => setSessionPage((p) => Math.min(totalSessionPages - 1, p + 1))}
+                      >
+                        <span>Next</span>
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </TacticalButton>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
           ) : candidateFolders.length === 0 ? (
             <Panel>
               <EmptyState
@@ -750,297 +1066,6 @@ export default function AdminStoragePage() {
                 }
               />
             </Panel>
-          ) : currentCandidateFolder ? (
-            /* DRILLED DOWN INTO A CANDIDATE FOLDER */
-            <div className="space-y-4">
-              {/* Subfolder tabs inside this candidate */}
-              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-card p-3 shadow-sm dark:border-white/[0.08] dark:bg-zinc-950/60">
-                <span className="text-xs font-semibold text-muted-foreground mr-2">
-                  Subfolder:
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedSubfolder("all")}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all",
-                    selectedSubfolder === "all"
-                      ? "bg-primary text-white shadow-sm"
-                      : "bg-muted/40 text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <Folder className="h-3.5 w-3.5" />
-                  <span>All Files</span>
-                  <span className="rounded-full bg-black/20 px-1.5 text-[10px]">
-                    {currentCandidateFolder.totalFiles}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedSubfolder("recordings")}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all",
-                    selectedSubfolder === "recordings"
-                      ? "bg-indigo-600 text-white shadow-sm"
-                      : "bg-muted/40 text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <Mic className="h-3.5 w-3.5" />
-                  <span>📁 recordings/</span>
-                  <span className="rounded-full bg-black/20 px-1.5 text-[10px]">
-                    {currentCandidateFolder.recordings.length}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedSubfolder("images")}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all",
-                    selectedSubfolder === "images"
-                      ? "bg-emerald-600 text-white shadow-sm"
-                      : "bg-muted/40 text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <ImageIcon className="h-3.5 w-3.5" />
-                  <span>📁 images/</span>
-                  <span className="rounded-full bg-black/20 px-1.5 text-[10px]">
-                    {currentCandidateFolder.images.length}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedSubfolder("cv")}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all",
-                    selectedSubfolder === "cv"
-                      ? "bg-blue-600 text-white shadow-sm"
-                      : "bg-muted/40 text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <FileText className="h-3.5 w-3.5" />
-                  <span>📁 CV/</span>
-                  <span className="rounded-full bg-black/20 px-1.5 text-[10px]">
-                    {currentCandidateFolder.cv.length}
-                  </span>
-                </button>
-              </div>
-
-              {/* Files in selected subfolder */}
-              {currentDrilledFiles.length === 0 ? (
-                <Panel>
-                  <EmptyState
-                    icon={FolderOpen}
-                    title={`No files in ${selectedSubfolder === "all" ? "this folder" : selectedSubfolder + "/"}`}
-                    description="No files currently saved under this specific candidate folder."
-                  />
-                </Panel>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {currentDrilledFiles.map((item) => (
-                    <div
-                      key={item.id}
-                      className="group relative flex flex-col justify-between rounded-xl border border-border/70 bg-card p-4 shadow-sm hover:border-primary/50 transition-all duration-200 dark:border-white/[0.08] dark:bg-zinc-950/70 hover:shadow-md"
-                    >
-                      <div className="space-y-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            {item.category === "recording" ? (
-                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-500 dark:bg-indigo-500/20">
-                                <Mic className="h-4 w-4" />
-                              </div>
-                            ) : item.category === "screenshot" ? (
-                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-500 dark:bg-emerald-500/20">
-                                <ImageIcon className="h-4 w-4" />
-                              </div>
-                            ) : item.category === "resume" ? (
-                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-500/10 text-blue-500 dark:bg-blue-500/20">
-                                <FileText className="h-4 w-4" />
-                              </div>
-                            ) : (
-                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-500 dark:bg-amber-500/20">
-                                <HardDrive className="h-4 w-4" />
-                              </div>
-                            )}
-                            <div className="min-w-0 flex-1">
-                              <p
-                                className="text-xs font-semibold text-foreground truncate"
-                                title={item.name}
-                              >
-                                {item.name}
-                              </p>
-                              <p className="font-mono text-[10px] text-muted-foreground truncate">
-                                {item.key.split("/").slice(-2).join("/")}
-                              </p>
-                            </div>
-                          </div>
-
-                          <StatusPill
-                            status={
-                              item.category === "recording"
-                                ? "ACTIVE"
-                                : item.category === "screenshot"
-                                  ? "ONLINE"
-                                  : item.category === "resume"
-                                    ? "PENDING"
-                                    : "WARNING"
-                            }
-                            label={
-                              item.category === "recording"
-                                ? "recordings/"
-                                : item.category === "screenshot"
-                                  ? "images/"
-                                  : item.category === "resume"
-                                    ? "CV/"
-                                    : "raw"
-                            }
-                            className="text-[10px] px-2 py-0.5"
-                          />
-                        </div>
-
-                        {/* Preview Asset Area */}
-                        <div className="pt-2">
-                          {item.category === "screenshot" ? (
-                            <div
-                              onClick={() => setActivePreview(item)}
-                              className="relative h-32 w-full overflow-hidden rounded-lg border border-border/50 bg-black/40 cursor-pointer group/img"
-                            >
-                              {item.signedUrl ? (
-                                <img
-                                  src={item.signedUrl}
-                                  alt={item.name}
-                                  className="h-full w-full object-cover transition-transform duration-200 group-hover/img:scale-105"
-                                  loading="lazy"
-                                />
-                              ) : (
-                                <div className="flex h-full w-full items-center justify-center text-muted-foreground">
-                                  <ImageIcon className="h-6 w-6" />
-                                </div>
-                              )}
-                              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover/img:opacity-100 transition-opacity flex items-center justify-center gap-1.5 text-white text-xs font-medium">
-                                <ZoomIn className="h-4 w-4" />
-                                <span>Click to Inspect</span>
-                              </div>
-                            </div>
-                          ) : item.category === "recording" ? (
-                            <div className="rounded-lg border border-border/60 bg-muted/30 p-2.5 dark:border-white/[0.06] dark:bg-zinc-900/40 space-y-2">
-                              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                                <span className="flex items-center gap-1">
-                                  <Play className="h-3 w-3 text-primary" />
-                                  Candidate Recording
-                                </span>
-                                <span className="font-mono text-[10px]">
-                                  {item.contentType || "audio/m4a"}
-                                </span>
-                              </div>
-                              {item.signedUrl ? (
-                                <audio
-                                  controls
-                                  src={item.signedUrl}
-                                  preload="none"
-                                  className="w-full h-8 accent-primary focus:outline-none"
-                                />
-                              ) : (
-                                <p className="text-[11px] text-rose-500">
-                                  Signed URL not generated
-                                </p>
-                              )}
-                            </div>
-                          ) : item.category === "resume" ? (
-                            <div className="rounded-lg border border-border/60 bg-muted/30 p-3 dark:border-white/[0.06] dark:bg-zinc-900/40 flex items-center justify-between">
-                              <div className="space-y-0.5 min-w-0">
-                                <p className="text-xs font-medium text-foreground truncate">
-                                  {item.candidateEmail || "Candidate Resume"}
-                                </p>
-                                <p className="text-[11px] text-muted-foreground">
-                                  {formatBytes(item.size)}
-                                </p>
-                              </div>
-                              {item.signedUrl && (
-                                <a
-                                  href={item.signedUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="flex items-center gap-1 rounded-md bg-primary/10 px-2 py-1 text-xs font-semibold text-primary hover:bg-primary/20 transition-colors"
-                                >
-                                  <Eye className="h-3.5 w-3.5" />
-                                  <span>View CV</span>
-                                </a>
-                              )}
-                            </div>
-                          ) : (
-                            <div className="rounded-lg border border-border/60 bg-muted/30 p-2.5 dark:border-white/[0.06] dark:bg-zinc-900/40">
-                              <p className="font-mono text-[11px] text-muted-foreground truncate">
-                                {item.key}
-                              </p>
-                              <p className="text-[10px] text-muted-foreground mt-1">
-                                Size: {formatBytes(item.size)}
-                              </p>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Metadata Footer */}
-                        <div className="pt-2 text-[11px] text-muted-foreground space-y-1">
-                          {item.createdAt && (
-                            <div className="flex items-center gap-1.5">
-                              <Clock className="h-3 w-3 text-muted-foreground/70 shrink-0" />
-                              <span>{formatDate(item.createdAt)}</span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Bottom Action Footer */}
-                      <div className="pt-3 mt-3 border-t border-border/50 dark:border-white/[0.06] flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => copyToClipboard(item.key)}
-                          className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
-                          title="Copy storage key"
-                        >
-                          {copiedKey === item.key ? (
-                            <>
-                              <Check className="h-3 w-3 text-emerald-500" />
-                              <span className="text-emerald-500 font-medium">Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3" />
-                              <span className="font-mono text-[10px] truncate max-w-[130px]">
-                                {item.key.split("/").pop()}
-                              </span>
-                            </>
-                          )}
-                        </button>
-
-                        <div className="flex items-center gap-1.5">
-                          {item.signedUrl && (
-                            <>
-                              <a
-                                href={item.signedUrl}
-                                download={item.name}
-                                className="rounded-md p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
-                                title="Download Asset"
-                              >
-                                <Download className="h-3.5 w-3.5" />
-                              </a>
-                              <a
-                                href={item.signedUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="rounded-md p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
-                                title="Open Direct URL"
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                              </a>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
           ) : explorerMode === "folder_tree" ? (
             /* FOLDER DIRECTORY VIEW (CARDS PER CANDIDATE WITH SUBFOLDER PILLS) */
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1087,7 +1112,6 @@ export default function AdminStoragePage() {
                         onClick={(e) => {
                           e.stopPropagation();
                           setSelectedCandidateKey(cand.groupKey);
-                          setSelectedSubfolder("recordings");
                         }}
                         className="rounded-lg border border-border/60 bg-muted/30 p-2 text-center hover:border-indigo-500/50 hover:bg-indigo-500/5 transition-colors dark:border-white/[0.06]"
                       >
@@ -1104,7 +1128,6 @@ export default function AdminStoragePage() {
                         onClick={(e) => {
                           e.stopPropagation();
                           setSelectedCandidateKey(cand.groupKey);
-                          setSelectedSubfolder("images");
                         }}
                         className="rounded-lg border border-border/60 bg-muted/30 p-2 text-center hover:border-emerald-500/50 hover:bg-emerald-500/5 transition-colors dark:border-white/[0.06]"
                       >
@@ -1121,7 +1144,6 @@ export default function AdminStoragePage() {
                         onClick={(e) => {
                           e.stopPropagation();
                           setSelectedCandidateKey(cand.groupKey);
-                          setSelectedSubfolder("cv");
                         }}
                         className="rounded-lg border border-border/60 bg-muted/30 p-2 text-center hover:border-blue-500/50 hover:bg-blue-500/5 transition-colors dark:border-white/[0.06]"
                       >
@@ -1169,31 +1191,38 @@ export default function AdminStoragePage() {
               ))}
             </div>
           ) : explorerMode === "candidate_dossiers" ? (
-            /* CANDIDATE DOSSIERS (EXPANDED CANDIDATE CARDS WITH INLINE MEDIA) */
+            /* CANDIDATE DOSSIERS (ONE AUDIO PER SESSION PER CANDIDATE) */
             <div className="space-y-4">
-              {candidateFolders.map((cand) => (
-                <div
-                  key={cand.groupKey}
-                  className="rounded-xl border border-border/70 bg-card p-5 shadow-sm dark:border-white/[0.08] dark:bg-zinc-950/70 space-y-4"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3 dark:border-white/[0.06]">
-                    <div className="flex items-center gap-3">
-                      <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-500/10 text-amber-500 dark:bg-amber-500/20">
-                        <Folder className="h-4 w-4" />
+              {candidateFolders.map((cand) => {
+                const folderSet = new Set(cand.folderPaths);
+                const candSessions = allSessionGroups.filter(
+                  (g) =>
+                    (g.folderPrefix && folderSet.has(g.folderPrefix)) ||
+                    (cand.candidateEmail &&
+                      g.candidateEmail?.toLowerCase() === cand.candidateEmail.toLowerCase()),
+                );
+                return (
+                  <div
+                    key={cand.groupKey}
+                    className="rounded-xl border border-border/70 bg-card p-5 shadow-sm dark:border-white/[0.08] dark:bg-zinc-950/70 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3 dark:border-white/[0.06]">
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-500/10 text-amber-500 dark:bg-amber-500/20">
+                          <Folder className="h-4 w-4" />
+                        </div>
+                        <div>
+                          <h4 className="text-sm font-semibold text-foreground">
+                            {cand.candidateName}
+                          </h4>
+                          <p className="text-[11px] text-muted-foreground font-mono">
+                            {cand.folderPath} • {formatBytes(cand.totalSizeBytes)}
+                            {cand.duplicateFolders > 0
+                              ? ` • ${cand.folderPaths.length} physical folders`
+                              : ""}
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <h4 className="text-sm font-semibold text-foreground">
-                          {cand.candidateName}
-                        </h4>
-                        <p className="text-[11px] text-muted-foreground font-mono">
-                          {cand.folderPath} • {formatBytes(cand.totalSizeBytes)}
-                          {cand.duplicateFolders > 0
-                            ? ` • ${cand.folderPaths.length} physical folders`
-                            : ""}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => copyToClipboard(cand.folderPath)}
@@ -1203,235 +1232,267 @@ export default function AdminStoragePage() {
                         <span>Copy Folder Path</span>
                       </button>
                     </div>
-                  </div>
 
-                  {/* 3 Folders Grid */}
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    {/* recordings/ */}
-                    <div className="rounded-lg border border-border/60 bg-muted/20 p-3 space-y-2 dark:border-white/[0.05]">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold flex items-center gap-1.5 text-indigo-400">
-                          <Mic className="h-3.5 w-3.5" />
-                          <span>recordings/</span>
-                        </span>
-                        <span className="text-[10px] font-mono text-muted-foreground">
-                          {cand.recordings.length} files
-                        </span>
-                      </div>
-                      {cand.recordings.length === 0 ? (
-                        <p className="text-[11px] text-muted-foreground italic">No recordings</p>
-                      ) : (
-                        <div className="space-y-2">
-                          {cand.recordings.map((rec) => (
-                            <div
-                              key={rec.id}
-                              className="rounded border border-border/50 bg-background/60 p-2 space-y-1.5 dark:border-white/[0.06]"
-                            >
-                              <p className="text-[11px] font-medium truncate">{rec.name}</p>
-                              {rec.signedUrl && (
-                                <audio
-                                  controls
-                                  src={rec.signedUrl}
-                                  preload="none"
-                                  className="w-full h-7 accent-primary"
-                                />
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* images/ */}
-                    <div className="rounded-lg border border-border/60 bg-muted/20 p-3 space-y-2 dark:border-white/[0.05]">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold flex items-center gap-1.5 text-emerald-400">
-                          <ImageIcon className="h-3.5 w-3.5" />
-                          <span>images/</span>
-                        </span>
-                        <span className="text-[10px] font-mono text-muted-foreground">
-                          {cand.images.length} files
-                        </span>
-                      </div>
-                      {cand.images.length === 0 ? (
-                        <p className="text-[11px] text-muted-foreground italic">No proctoring images</p>
-                      ) : (
-                        <div className="grid grid-cols-3 gap-1.5">
-                          {cand.images.slice(0, 6).map((img) => (
-                            <div
-                              key={img.id}
-                              onClick={() => setActivePreview(img)}
-                              className="relative h-14 rounded overflow-hidden border border-border/50 bg-black/40 cursor-pointer group/thumb"
-                            >
-                              {img.signedUrl && (
-                                <img
-                                  src={img.signedUrl}
-                                  alt={img.name}
-                                  className="h-full w-full object-cover transition-transform group-hover/thumb:scale-105"
-                                  loading="lazy"
-                                />
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* CV/ */}
-                    <div className="rounded-lg border border-border/60 bg-muted/20 p-3 space-y-2 dark:border-white/[0.05]">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold flex items-center gap-1.5 text-blue-400">
-                          <FileText className="h-3.5 w-3.5" />
-                          <span>CV/</span>
-                        </span>
-                        <span className="text-[10px] font-mono text-muted-foreground">
-                          {cand.cv.length} files
-                        </span>
-                      </div>
-                      {cand.cv.length === 0 ? (
-                        <p className="text-[11px] text-muted-foreground italic">No resumes attached</p>
-                      ) : (
-                        <div className="space-y-2">
-                          {cand.cv.map((doc) => (
-                            <div
-                              key={doc.id}
-                              className="flex items-center justify-between rounded border border-border/50 bg-background/60 p-2 dark:border-white/[0.06]"
-                            >
-                              <div className="min-w-0 pr-2">
-                                <p className="text-[11px] font-medium truncate">{doc.name}</p>
-                                <p className="text-[10px] text-muted-foreground">{formatBytes(doc.size)}</p>
-                              </div>
-                              {doc.signedUrl && (
-                                <a
-                                  href={doc.signedUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="rounded bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary hover:bg-primary/20"
-                                >
-                                  View
-                                </a>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                    <div className="space-y-3">
+                      {candSessions.map((group) => (
+                        <SessionMediaCard
+                          key={group.groupKey}
+                          group={group}
+                          onPreviewImage={(item) => setActivePreview(item)}
+                          onDeleteAudio={(g) => setPendingDelete({ kind: "session_audio", group: g })}
+                          onDeleteAllSession={(g) => setPendingDelete({ kind: "session_all", group: g })}
+                          onDeleteSingleFile={(item) => setPendingDelete({ kind: "single", item })}
+                          onCopy={copyToClipboard}
+                          copiedKey={copiedKey}
+                          busy={anyDeleteBusy}
+                        />
+                      ))}
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
-            /* FLAT TABLE VIEW */
-            <div className="rounded-xl border border-border/70 bg-card overflow-hidden shadow-sm dark:border-white/[0.08] dark:bg-zinc-950/60">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-border/60 bg-muted/40 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider dark:border-white/[0.06] dark:bg-zinc-900/50">
-                    <tr>
-                      <th className="px-4 py-3">Asset & File Name</th>
-                      <th className="px-4 py-3">Folder Path</th>
-                      <th className="px-4 py-3">Candidate</th>
-                      <th className="px-4 py-3">Project & Org</th>
-                      <th className="px-4 py-3">Size</th>
-                      <th className="px-4 py-3">Created</th>
-                      <th className="px-4 py-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/40 dark:divide-white/[0.04]">
-                    {filesQuery.data?.items.map((item) => (
-                      <tr
-                        key={item.id}
-                        className="hover:bg-muted/20 dark:hover:bg-zinc-900/30 transition-colors"
-                      >
-                        <td className="px-4 py-3 min-w-[200px]">
-                          <div className="flex items-center gap-2.5">
-                            {item.category === "recording" ? (
-                              <Mic className="h-4 w-4 text-indigo-500 shrink-0" />
-                            ) : item.category === "screenshot" ? (
-                              <ImageIcon className="h-4 w-4 text-emerald-500 shrink-0" />
-                            ) : item.category === "resume" ? (
-                              <FileText className="h-4 w-4 text-blue-500 shrink-0" />
-                            ) : (
-                              <HardDrive className="h-4 w-4 text-amber-500 shrink-0" />
-                            )}
-                            <div className="min-w-0">
-                              <p
-                                className="font-semibold text-foreground truncate max-w-[240px]"
-                                title={item.name}
-                              >
-                                {item.name}
-                              </p>
-                              <p
-                                className="font-mono text-[10px] text-muted-foreground truncate max-w-[240px]"
-                                title={item.key}
-                              >
-                                {item.key}
-                              </p>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 font-mono text-[11px]">
-                          <span className="rounded bg-muted/60 px-1.5 py-0.5 text-[10px] text-foreground">
-                            {item.category === "recording"
-                              ? "recordings/"
-                              : item.category === "screenshot"
-                                ? "images/"
-                                : item.category === "resume"
-                                  ? "CV/"
-                                  : "raw"}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <p className="font-medium text-foreground truncate">
-                            {item.candidateName || "—"}
-                          </p>
-                        </td>
-                        <td className="px-4 py-3">
-                          <p className="text-foreground truncate">{item.projectName || "—"}</p>
-                        </td>
-                        <td className="px-4 py-3 font-mono text-[11px] text-muted-foreground">
-                          {formatBytes(item.size)}
-                        </td>
-                        <td className="px-4 py-3 text-muted-foreground">
-                          {formatDate(item.createdAt)}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {item.category === "screenshot" && (
-                              <TacticalButton
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => setActivePreview(item)}
-                                className="h-7 px-2 text-xs"
-                                title="Inspect Image"
-                              >
-                                <Eye className="h-3.5 w-3.5" />
-                              </TacticalButton>
-                            )}
-                            <TacticalButton
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => copyToClipboard(item.key)}
-                              className="h-7 px-2 text-xs"
-                              title="Copy storage key"
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </TacticalButton>
-                            {item.signedUrl && (
-                              <a
-                                href={item.signedUrl}
-                                download={item.name}
-                                className="inline-flex items-center justify-center h-7 w-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
-                                title="Download"
-                              >
-                                <Download className="h-3.5 w-3.5" />
-                              </a>
-                            )}
-                          </div>
-                        </td>
+            /* FLAT TABLE VIEW WITH BULK SELECT, DELETE & PAGINATION */
+            <div className="space-y-3">
+              {selectedFileKeys.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs">
+                  <span className="font-semibold text-rose-700 dark:text-rose-300">
+                    {selectedFileKeys.length} file{selectedFileKeys.length === 1 ? "" : "s"} selected
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <TacticalButton
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => setSelectedFileKeys([])}
+                    >
+                      Clear selection
+                    </TacticalButton>
+                    <TacticalButton
+                      variant="destructive"
+                      size="sm"
+                      className="h-7 text-xs gap-1.5"
+                      disabled={anyDeleteBusy}
+                      onClick={() => setPendingDelete({ kind: "bulk", keys: selectedFileKeys })}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Delete Selected ({selectedFileKeys.length})</span>
+                    </TacticalButton>
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-xl border border-border/70 bg-card overflow-hidden shadow-sm dark:border-white/[0.08] dark:bg-zinc-950/60">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-border/60 bg-muted/40 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider dark:border-white/[0.06] dark:bg-zinc-900/50">
+                      <tr>
+                        <th className="w-10 px-3 py-3">
+                          <Checkbox
+                            checked={
+                              flatItems.length > 0 &&
+                              flatItems.every((i) => selectedFileKeys.includes(i.key))
+                            }
+                            onCheckedChange={(checked) => {
+                              if (checked) {
+                                setSelectedFileKeys(
+                                  Array.from(new Set([...selectedFileKeys, ...flatItems.map((i) => i.key)])),
+                                );
+                              } else {
+                                const pageSet = new Set(flatItems.map((i) => i.key));
+                                setSelectedFileKeys((prev) => prev.filter((k) => !pageSet.has(k)));
+                              }
+                            }}
+                            aria-label="Select all files on this page"
+                          />
+                        </th>
+                        <th className="px-4 py-3">Asset & File Name</th>
+                        <th className="px-4 py-3">Subfolder</th>
+                        <th className="px-4 py-3">Candidate & Session</th>
+                        <th className="px-4 py-3">Project & Org</th>
+                        <th className="px-4 py-3">Size</th>
+                        <th className="px-4 py-3">Created</th>
+                        <th className="px-4 py-3 text-right">Actions</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-border/40 dark:divide-white/[0.04]">
+                      {flatItems.map((item) => {
+                        const checked = selectedFileKeys.includes(item.key);
+                        return (
+                          <tr
+                            key={item.id}
+                            className={cn(
+                              "hover:bg-muted/20 dark:hover:bg-zinc-900/30 transition-colors",
+                              checked && "bg-primary/[0.04]",
+                            )}
+                          >
+                            <td className="px-3 py-3">
+                              <Checkbox
+                                checked={checked}
+                                onCheckedChange={(c) => {
+                                  if (c) setSelectedFileKeys((prev) => [...prev, item.key]);
+                                  else setSelectedFileKeys((prev) => prev.filter((k) => k !== item.key));
+                                }}
+                                aria-label={`Select ${item.name}`}
+                              />
+                            </td>
+                            <td className="px-4 py-3 min-w-[220px]">
+                              <div className="flex items-center gap-2.5">
+                                {item.category === "recording" ? (
+                                  <Mic className="h-4 w-4 text-indigo-500 shrink-0" />
+                                ) : item.category === "screenshot" ? (
+                                  <ImageIcon className="h-4 w-4 text-emerald-500 shrink-0" />
+                                ) : item.category === "resume" ? (
+                                  <FileText className="h-4 w-4 text-blue-500 shrink-0" />
+                                ) : (
+                                  <HardDrive className="h-4 w-4 text-amber-500 shrink-0" />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <p
+                                      className="font-semibold text-foreground truncate max-w-[220px]"
+                                      title={item.name}
+                                    >
+                                      {item.name}
+                                    </p>
+                                    {item.orphan ? (
+                                      <span className="rounded bg-rose-500/15 px-1.5 py-0.2 text-[9px] font-bold text-rose-500 uppercase">
+                                        orphan
+                                      </span>
+                                    ) : null}
+                                    {item.redundant ? (
+                                      <span className="rounded bg-amber-500/15 px-1.5 py-0.2 text-[9px] font-bold text-amber-600 dark:text-amber-400 uppercase">
+                                        redundant
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <p
+                                    className="font-mono text-[10px] text-muted-foreground truncate max-w-[240px]"
+                                    title={item.key}
+                                  >
+                                    {item.key}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 font-mono text-[11px]">
+                              <span className="rounded bg-muted/60 px-1.5 py-0.5 text-[10px] text-foreground">
+                                {item.category === "recording"
+                                  ? "recordings/"
+                                  : item.category === "screenshot"
+                                    ? "images/"
+                                    : item.category === "resume"
+                                      ? "CV/"
+                                      : "raw"}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3">
+                              <p className="font-medium text-foreground truncate">
+                                {item.candidateName || "—"}
+                              </p>
+                              {item.sessionId ? (
+                                <p className="font-mono text-[10px] text-muted-foreground">
+                                  {item.sessionId.slice(0, 8)}
+                                </p>
+                              ) : null}
+                            </td>
+                            <td className="px-4 py-3">
+                              <p className="text-foreground truncate">{item.projectName || "—"}</p>
+                              {item.organizationName ? (
+                                <p className="text-[10px] text-muted-foreground truncate">
+                                  {item.organizationName}
+                                </p>
+                              ) : null}
+                            </td>
+                            <td className="px-4 py-3 font-mono text-[11px] text-muted-foreground whitespace-nowrap">
+                              {formatBytes(item.size)}
+                            </td>
+                            <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
+                              {formatDate(item.createdAt)}
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <div className="flex items-center justify-end gap-1">
+                                {item.category === "screenshot" && (
+                                  <TacticalButton
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setActivePreview(item)}
+                                    className="h-7 px-2 text-xs"
+                                    title="Inspect Image"
+                                  >
+                                    <Eye className="h-3.5 w-3.5" />
+                                  </TacticalButton>
+                                )}
+                                <TacticalButton
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => copyToClipboard(item.key)}
+                                  className="h-7 px-2 text-xs"
+                                  title="Copy storage key"
+                                >
+                                  <Copy className="h-3.5 w-3.5" />
+                                </TacticalButton>
+                                <a
+                                  href={adminFileStreamUrl(item.key, { download: true, filename: item.name })}
+                                  download={item.name}
+                                  className="inline-flex items-center justify-center h-7 w-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
+                                  title="Download"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                </a>
+                                <button
+                                  type="button"
+                                  disabled={anyDeleteBusy}
+                                  onClick={() => setPendingDelete({ kind: "single", item })}
+                                  className="inline-flex items-center justify-center h-7 w-7 rounded-md text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10 transition-colors disabled:opacity-50"
+                                  title="Delete file"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {totalFlatPages > 1 && (
+                  <div className="flex items-center justify-between border-t border-border/50 px-4 py-2.5 text-xs text-muted-foreground dark:border-white/[0.06]">
+                    <span>
+                      Showing {flatPage * FLAT_PAGE_SIZE + 1}–
+                      {Math.min((flatPage + 1) * FLAT_PAGE_SIZE, filesQuery.data?.total ?? 0)} of{" "}
+                      {filesQuery.data?.total ?? 0} files
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <TacticalButton
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        disabled={flatPage === 0}
+                        onClick={() => setFlatPage((p) => Math.max(0, p - 1))}
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        <span>Prev</span>
+                      </TacticalButton>
+                      <span className="font-mono px-2">
+                        {flatPage + 1} / {totalFlatPages}
+                      </span>
+                      <TacticalButton
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        disabled={flatPage + 1 >= totalFlatPages}
+                        onClick={() => setFlatPage((p) => Math.min(totalFlatPages - 1, p + 1))}
+                      >
+                        <span>Next</span>
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </TacticalButton>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1685,10 +1746,13 @@ export default function AdminStoragePage() {
                 </DialogDescription>
               </div>
               <div className="flex items-center gap-2">
-                {activePreview?.signedUrl && (
+                {activePreview?.key && (
                   <>
                     <a
-                      href={activePreview.signedUrl}
+                      href={adminFileStreamUrl(activePreview.key, {
+                        download: true,
+                        filename: activePreview.name,
+                      })}
                       download={activePreview.name}
                       className="rounded-lg border border-white/[0.1] bg-white/[0.05] p-1.5 text-zinc-300 hover:text-white hover:bg-white/[0.1] transition-colors"
                       title="Download image"
@@ -1696,7 +1760,7 @@ export default function AdminStoragePage() {
                       <Download className="h-4 w-4" />
                     </a>
                     <a
-                      href={activePreview.signedUrl}
+                      href={adminFileStreamUrl(activePreview.key)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="rounded-lg border border-white/[0.1] bg-white/[0.05] p-1.5 text-zinc-300 hover:text-white hover:bg-white/[0.1] transition-colors"
@@ -1778,6 +1842,80 @@ export default function AdminStoragePage() {
             scope,
             organizationIds: scope === "organizations" ? orgIds : undefined,
             projectIds: scope === "projects" ? projectIds : undefined,
+          })
+        }
+      />
+
+      {/* Confirmation Modal for Single / Bulk / Session Media Delete */}
+      <ConfirmAction
+        open={!!pendingDelete}
+        onOpenChange={(open) => !open && setPendingDelete(null)}
+        title={
+          pendingDelete?.kind === "single"
+            ? `Delete "${pendingDelete.item.name}"?`
+            : pendingDelete?.kind === "bulk"
+              ? `Delete ${pendingDelete.keys.length} selected file${pendingDelete.keys.length === 1 ? "" : "s"}?`
+              : pendingDelete?.kind === "session_audio"
+                ? `Delete all audio for ${pendingDelete.group.candidateName}?`
+                : pendingDelete?.kind === "session_all"
+                  ? `Delete all ${pendingDelete.group.totalFiles} files for ${pendingDelete.group.candidateName}?`
+                  : "Delete files?"
+        }
+        description={
+          pendingDelete?.kind === "single"
+            ? `This permanently deletes ${pendingDelete.item.name} (${formatBytes(pendingDelete.item.size)}) from server disk. Interview scores and transcripts stay preserved.`
+            : pendingDelete?.kind === "bulk"
+              ? `This permanently deletes ${pendingDelete.keys.length} selected file${pendingDelete.keys.length === 1 ? "" : "s"} from server disk and records an entry in Audit Activity.`
+              : pendingDelete?.kind === "session_audio"
+                ? `This permanently deletes ${pendingDelete.group.allAudioKeys.length} audio file(s) (assembled recording and recording chunks) for this session. Transcripts, scores, images, and CVs stay preserved.`
+                : pendingDelete?.kind === "session_all"
+                  ? `This permanently deletes all ${pendingDelete.group.totalFiles} stored files (${formatBytes(pendingDelete.group.totalSizeBytes)}) for this session, including audio, parts, images, CVs, and transcript backups. Database scores and transcripts remain intact.`
+                  : ""
+        }
+        confirmLabel="Confirm & Delete"
+        destructive
+        pending={deleteFilesMutation.isPending || deleteSessionMutation.isPending}
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          if (pendingDelete.kind === "single") {
+            deleteFilesMutation.mutate({ keys: [pendingDelete.item.key], reason: "admin_single_delete" });
+          } else if (pendingDelete.kind === "bulk") {
+            deleteFilesMutation.mutate({ keys: pendingDelete.keys, reason: "admin_bulk_delete" });
+          } else if (pendingDelete.kind === "session_audio") {
+            deleteSessionMutation.mutate({
+              sessionId: pendingDelete.group.sessionId ?? undefined,
+              keys: pendingDelete.group.sessionId ? undefined : pendingDelete.group.allAudioKeys,
+              scope: "audio",
+            });
+          } else if (pendingDelete.kind === "session_all") {
+            deleteSessionMutation.mutate({
+              sessionId: pendingDelete.group.sessionId ?? undefined,
+              keys: pendingDelete.group.sessionId ? undefined : pendingDelete.group.allKeys,
+              scope: "all",
+            });
+          }
+        }}
+      />
+
+      {/* Confirmation Modal for Cleaning Up Redundant Recording Parts (dry-run count shown) */}
+      <ConfirmAction
+        open={cleanupDialogOpen}
+        onOpenChange={setCleanupDialogOpen}
+        title="Clean up redundant recording parts?"
+        description={
+          redundantPreview.isLoading
+            ? "Calculating redundant chunks where a complete assembled recording already exists…"
+            : redundantPreview.data && redundantPreview.data.files > 0
+              ? `Dry-run found ${redundantPreview.data.files} redundant recording chunk${redundantPreview.data.files === 1 ? "" : "s"} (${formatBytes(redundantPreview.data.bytes)}) across ${redundantPreview.data.sessions} interview session${redundantPreview.data.sessions === 1 ? "" : "s"}. Only chunks that have a verified, non-empty complete assembled recording will be removed — the sole copy of any recording is NEVER deleted.`
+              : "No redundant recording chunks found in this scope."
+        }
+        confirmLabel="Delete Redundant Parts"
+        destructive
+        pending={cleanupRedundantMutation.isPending || redundantPreview.isLoading}
+        onConfirm={() =>
+          cleanupRedundantMutation.mutate({
+            organizationId: selectedOrgId || undefined,
+            projectId: selectedProjectId || undefined,
           })
         }
       />

@@ -6,6 +6,13 @@
  * "pause", "plan", "people" — never tenant/IDOR jargon.
  */
 import { nanoid } from "@/lib/id";
+import {
+  adminFileStreamUrl,
+  extractSessionIdFromKey,
+  findRedundantPartKeys,
+  groupFilesBySession,
+  isValidAdminStorageKey,
+} from "@/lib/admin-media";
 import { clearStoredMedia, resolveScopePrefixes } from "@/lib/media-review";
 import { purgeOrganization } from "@/lib/organization-purge";
 import { deleteAccount } from "@/lib/account-deletion";
@@ -13,6 +20,7 @@ import {
   getStorageCapacity,
   getStorageConfigSummary,
   moveStoredObject,
+  statLocalObject,
   storage,
   storedObjectExists,
 } from "@/lib/storage";
@@ -151,6 +159,76 @@ async function loadStorageQuotaBytes(supabase: Context["supabase"]): Promise<num
   return typeof bytes === "number" && bytes > 0 ? bytes : null;
 }
 
+/**
+ * Remove stale storage key references from `sessions` and `candidates.profile`
+ * after an admin deletes individual files — preserving transcripts, scores,
+ * and candidate records.
+ */
+async function clearStaleDbMediaRefs(
+  supabase: Context["supabase"],
+  deletedKeys: readonly string[],
+): Promise<void> {
+  if (!deletedKeys.length) return;
+  const deletedSet = new Set(deletedKeys.map((k) => k.replace(/^\/+/, "")));
+
+  // Clear direct audioRecordingUrl links pointing at deleted files.
+  const { data: linkedSessions } = await supabase
+    .from("sessions")
+    .select("id, audioRecordingUrl, audioRecordings, screenshots")
+    .in("audioRecordingUrl", Array.from(deletedSet).slice(0, 100));
+
+  const sessionIds = new Set<string>(
+    (linkedSessions ?? []).map((s) => s.id as string),
+  );
+  for (const k of deletedKeys) {
+    const sid = extractSessionIdFromKey(k);
+    if (sid) sessionIds.add(sid);
+  }
+
+  const stripDeleted = (list: unknown): { changed: boolean; next: unknown } => {
+    if (!Array.isArray(list)) return { changed: false, next: list };
+    let changed = false;
+    const next = list.filter((entry) => {
+      const p =
+        typeof entry === "string"
+          ? entry
+          : entry && typeof (entry as { path?: unknown }).path === "string"
+            ? ((entry as { path: string }).path)
+            : null;
+      if (p && deletedSet.has(p.replace(/^\/+/, ""))) {
+        changed = true;
+        return false;
+      }
+      return true;
+    });
+    return { changed, next };
+  };
+
+  const sidList = Array.from(sessionIds);
+  for (let i = 0; i < sidList.length; i += 50) {
+    const { data: rows } = await supabase
+      .from("sessions")
+      .select("id, audioRecordingUrl, audioRecordings, screenshots")
+      .in("id", sidList.slice(i, i + 50));
+    for (const s of rows ?? []) {
+      const patch: Record<string, unknown> = {};
+      if (
+        typeof s.audioRecordingUrl === "string" &&
+        deletedSet.has(s.audioRecordingUrl.replace(/^\/+/, ""))
+      ) {
+        patch.audioRecordingUrl = null;
+      }
+      const recRes = stripDeleted(s.audioRecordings);
+      if (recRes.changed) patch.audioRecordings = recRes.next;
+      const shotRes = stripDeleted(s.screenshots);
+      if (shotRes.changed) patch.screenshots = shotRes.next;
+      if (Object.keys(patch).length > 0) {
+        await supabase.from("sessions").update(patch).eq("id", s.id);
+      }
+    }
+  }
+}
+
 async function purgeOrgAndAudit(
   supabase: Context["supabase"],
   actorId: string,
@@ -253,8 +331,9 @@ export const platformRouter = router({
         req = req.neq("status", "DELETED");
       }
       if (q) {
-        // PostgREST or() filter — name/slug ilike
-        req = req.or(`name.ilike.%${q}%,slug.ilike.%${q}%`);
+        // PostgREST or() filter — strip commas/parens so user input cannot break filter syntax
+        const safeQ = q.replace(/[,()]/g, " ").trim();
+        if (safeQ) req = req.or(`name.ilike.%${safeQ}%,slug.ilike.%${safeQ}%`);
       }
 
       const { data, count, error } = await req;
@@ -598,7 +677,8 @@ export const platformRouter = router({
         .range(offset, offset + limit - 1);
 
       if (q) {
-        req = req.or(`email.ilike.%${q}%,name.ilike.%${q}%`);
+        const safeQ = q.replace(/[,()]/g, " ").trim();
+        if (safeQ) req = req.or(`email.ilike.%${safeQ}%,name.ilike.%${safeQ}%`);
       }
 
       const { data, count, error } = await req;
@@ -645,7 +725,19 @@ export const platformRouter = router({
         .object({
           limit: z.number().int().min(1).max(100).default(30),
           actionPrefix: z.string().max(40).optional(),
-          targetType: z.enum(["organization", "user", "member"]).optional(),
+          targetType: z
+            .enum([
+              "organization",
+              "user",
+              "member",
+              "storage",
+              "uptime_monitor",
+              "error_log_group",
+              "bug_triage_settings",
+              "landing",
+              "landing_media",
+            ])
+            .optional(),
           targetId: z.string().uuid().optional(),
         })
         .optional(),
@@ -1668,21 +1760,30 @@ export const platformRouter = router({
         organizationId: z.string().uuid().optional(),
         projectId: z.string().uuid().optional(),
         search: z.string().trim().max(100).optional(),
-        limit: z.number().int().min(1).max(200).default(60),
+        limit: z.number().int().min(1).max(500).default(100),
+        offset: z.number().int().min(0).default(0),
       }),
     )
     .query(async ({ ctx, input }) => {
       const config = getStorageConfigSummary();
       const snap = await getStorageSnapshot(ctx.supabase);
 
-      // 1. Scope (org / project) then text search.
-      let scoped = filterItems(snap, input);
+      // 1. Scope (org / project) then text search (clone so we never mutate cached snap.items).
+      let scoped = filterItems(snap, input).map((item) => ({
+        ...item,
+        // Admin views stream via same-origin cookie-authenticated /api/admin/media/file
+        // so playback never breaks from signed-URL origin mismatches or expiry.
+        signedUrl: adminFileStreamUrl(item.key),
+      }));
+
       if (input.search && input.search.trim()) {
         const q = input.search.toLowerCase();
         scoped = scoped.filter((item) =>
           [
             item.name,
             item.key,
+            item.sessionId,
+            item.interviewTitle,
             item.candidateName,
             item.candidateEmail,
             item.projectName,
@@ -1708,7 +1809,16 @@ export const platformRouter = router({
         raw: sumBytes(by("raw")),
       };
 
-      // 3. Category tab.
+      // 3. Session groups (always computed across all categories in scope so
+      // primary audio + redundant parts + orphan status stay accurate), then
+      // filtered by category tab if active.
+      const allSessionGroups = groupFilesBySession(scoped, {
+        knownSessionIds: snap.existingSessionIds,
+        knownCandidateIds: snap.existingCandidateIds,
+      });
+      const redundantKeysSet = new Set(allSessionGroups.flatMap((g) => g.redundantPartKeys));
+
+      // 4. Category tab for flat/candidate views.
       const wanted =
         input.category === "recordings"
           ? "recording"
@@ -1719,32 +1829,253 @@ export const platformRouter = router({
               : input.category === "raw"
                 ? "raw"
                 : null;
+
       const filtered = (wanted ? scoped.filter((i) => i.category === wanted) : scoped)
-        .slice()
+        .map((i) => ({ ...i, redundant: redundantKeysSet.has(i.key) }))
         .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
 
-      // 4. One entry per person; sizes/counts cover ALL files (not just the first page).
+      const sessionGroups = wanted
+        ? allSessionGroups.filter((g) => {
+            if (wanted === "recording") {
+              return Boolean(g.primaryAudio) || g.assembledRecordings.length > 0 || g.micParts.length > 0 || g.recordingParts.length > 0;
+            }
+            if (wanted === "screenshot") return g.images.length > 0;
+            if (wanted === "resume") return g.cv.length > 0;
+            return g.transcriptBackups.length > 0 || g.raw.length > 0;
+          })
+        : allSessionGroups;
+
       const candidateFolders = groupByCandidate(filtered);
 
-      // 5. Sign URLs (local crypto, cheap) for the newest files.
-      await Promise.all(
-        filtered.slice(0, 800).map(async (item) => {
-          try {
-            const { data } = await storage.from("files").createSignedUrl(item.key, 7200);
-            item.signedUrl = data?.signedUrl || "";
-          } catch {
-            item.signedUrl = "";
-          }
-        }),
-      );
+      const redundant = findRedundantPartKeys(scoped);
+      const orphanGroups = allSessionGroups.filter((g) => g.orphan);
+      const orphanSummary = {
+        groups: orphanGroups.length,
+        files: orphanGroups.reduce((n, g) => n + g.totalFiles, 0),
+        bytes: orphanGroups.reduce((n, g) => n + g.totalSizeBytes, 0),
+      };
 
       return {
-        items: filtered.slice(0, input.limit),
+        items: filtered.slice(input.offset, input.offset + input.limit),
+        sessionGroups,
         candidateFolders,
         total: filtered.length,
         counts,
         bytes,
+        redundantSummary: {
+          files: redundant.keys.length,
+          bytes: redundant.bytes,
+          sessions: redundant.sessionCount,
+        },
+        orphanSummary,
         config,
+      };
+    }),
+
+  /** Dry-run preview of redundant recording parts (only where a complete assembled recording exists). */
+  redundantPartsPreview: platformProcedure
+    .input(
+      z
+        .object({
+          organizationId: z.string().uuid().optional(),
+          projectId: z.string().uuid().optional(),
+        })
+        .optional(),
+    )
+    .query(async ({ ctx, input }) => {
+      const snap = await getStorageSnapshot(ctx.supabase, { fresh: true });
+      const scoped = filterItems(snap, input ?? {});
+      const redundant = findRedundantPartKeys(scoped);
+      return {
+        files: redundant.keys.length,
+        bytes: redundant.bytes,
+        sessions: redundant.sessionCount,
+      };
+    }),
+
+  /**
+   * Delete specific stored files (single or bulk). Superadmin-only, guarded
+   * against path traversal, cleans stale DB media links (preserving scores and
+   * transcripts), and writes to the platform audit log.
+   */
+  deleteStoredFilesByKeys: platformProcedure
+    .input(
+      z.object({
+        keys: z.array(z.string().min(1).max(600)).min(1).max(500),
+        reason: z.string().trim().max(200).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const uniqueKeys = Array.from(new Set(input.keys.map((k) => k.trim())));
+      for (const k of uniqueKeys) {
+        if (!isValidAdminStorageKey(k) || !k.startsWith("orgs/")) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Invalid storage key: ${k.slice(0, 80)}`,
+          });
+        }
+      }
+
+      let freedBytes = 0;
+      let existingCount = 0;
+      for (const k of uniqueKeys) {
+        const st = await statLocalObject(k);
+        if (st) {
+          freedBytes += st.size;
+          existingCount += 1;
+        }
+      }
+
+      await storage.from("files").remove(uniqueKeys);
+      await clearStaleDbMediaRefs(ctx.supabase, uniqueKeys);
+      invalidateStorageSnapshot();
+
+      await writePlatformAudit(ctx.supabase, {
+        actorId: ctx.user.id,
+        action: "storage.delete_files",
+        targetType: "storage",
+        targetId: ctx.user.id,
+        meta: {
+          requested: uniqueKeys.length,
+          deleted: existingCount,
+          freedBytes,
+          reason: input.reason ?? null,
+          sampleKeys: uniqueKeys.slice(0, 5),
+        },
+      });
+
+      return { deleted: existingCount, freedBytes };
+    }),
+
+  /**
+   * Delete a session's audio (all assembled + chunk audio files) or ALL files
+   * for a session group. Superadmin-only, audited, preserves scores/transcripts.
+   */
+  deleteSessionMedia: platformProcedure
+    .input(
+      z.object({
+        sessionId: z.string().uuid().optional(),
+        keys: z.array(z.string().min(1).max(600)).max(500).optional(),
+        scope: z.enum(["audio", "all"]),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const snap = await getStorageSnapshot(ctx.supabase, { fresh: true });
+      let keysToDelete: string[] = [];
+
+      if (input.sessionId) {
+        const sid = input.sessionId.toLowerCase();
+        const groups = groupFilesBySession(snap.items, {
+          knownSessionIds: snap.existingSessionIds,
+          knownCandidateIds: snap.existingCandidateIds,
+        });
+        const match = groups.find((g) => g.sessionId === sid);
+        if (match) {
+          keysToDelete = input.scope === "audio" ? match.allAudioKeys : match.allKeys;
+        }
+      } else if (input.keys?.length) {
+        keysToDelete = input.keys;
+      }
+
+      const uniqueKeys = Array.from(new Set(keysToDelete));
+      for (const k of uniqueKeys) {
+        if (!isValidAdminStorageKey(k) || !k.startsWith("orgs/")) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Invalid storage key: ${k.slice(0, 80)}`,
+          });
+        }
+      }
+
+      if (uniqueKeys.length === 0) {
+        return { deleted: 0, freedBytes: 0 };
+      }
+
+      let freedBytes = 0;
+      let existingCount = 0;
+      for (const k of uniqueKeys) {
+        const st = await statLocalObject(k);
+        if (st) {
+          freedBytes += st.size;
+          existingCount += 1;
+        }
+      }
+
+      await storage.from("files").remove(uniqueKeys);
+      await clearStaleDbMediaRefs(ctx.supabase, uniqueKeys);
+      invalidateStorageSnapshot();
+
+      await writePlatformAudit(ctx.supabase, {
+        actorId: ctx.user.id,
+        action: "storage.delete_session_media",
+        targetType: "storage",
+        targetId: input.sessionId ?? ctx.user.id,
+        meta: {
+          sessionId: input.sessionId ?? null,
+          scope: input.scope,
+          deleted: existingCount,
+          freedBytes,
+        },
+      });
+
+      return { deleted: existingCount, freedBytes };
+    }),
+
+  /**
+   * Delete ONLY redundant `micpart-*` / `part-*` chunks whose session already
+   * has a verified non-empty assembled recording. Never deletes the sole copy
+   * of any session's recording.
+   */
+  cleanupRedundantParts: platformProcedure
+    .input(
+      z
+        .object({
+          organizationId: z.string().uuid().optional(),
+          projectId: z.string().uuid().optional(),
+        })
+        .optional(),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const snap = await getStorageSnapshot(ctx.supabase, { fresh: true });
+      const scoped = filterItems(snap, input ?? {});
+      const redundant = findRedundantPartKeys(scoped);
+      const validKeys = redundant.keys.filter((k) => isValidAdminStorageKey(k) && k.startsWith("orgs/"));
+
+      if (validKeys.length === 0) {
+        return { deleted: 0, freedBytes: 0, sessions: 0 };
+      }
+
+      let freedBytes = 0;
+      let existingCount = 0;
+      for (const k of validKeys) {
+        const st = await statLocalObject(k);
+        if (st) {
+          freedBytes += st.size;
+          existingCount += 1;
+        }
+      }
+
+      await storage.from("files").remove(validKeys);
+      invalidateStorageSnapshot();
+
+      await writePlatformAudit(ctx.supabase, {
+        actorId: ctx.user.id,
+        action: "storage.cleanup_redundant_parts",
+        targetType: "storage",
+        targetId: ctx.user.id,
+        meta: {
+          deleted: existingCount,
+          freedBytes,
+          sessions: redundant.sessionCount,
+          organizationId: input?.organizationId ?? null,
+          projectId: input?.projectId ?? null,
+        },
+      });
+
+      return {
+        deleted: existingCount,
+        freedBytes,
+        sessions: redundant.sessionCount,
       };
     }),
 
