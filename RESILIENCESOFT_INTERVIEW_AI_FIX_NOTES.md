@@ -426,3 +426,47 @@ _(Note: the fix-notes file in this repo is `RESILIENCESOFT_INTERVIEW_AI_FIX_NOTE
 - **Do NOT auto-delete `micpart-*` automatically yet** without verifying STT retranscription is finished; after reviewing dev/prod in `/admin/storage`, run the admin **"Clean up redundant parts"** action once to reclaim disk space from sessions that already have verified complete recordings.
 - Consider adding a post-retranscription background job later that removes `micpart-*` only after BOTH `recording-{sid}.{ext}` is verified non-empty AND retranscription is complete/skipped.
 
+---
+
+# Pass 7 — Interview voice: greeting title + audio glitches
+
+## Symptoms
+1. **Greeting repeated candidate name twice**: e.g. `"...Sales Executive role at Anamika Ghosh, Anamika Ghosh"`.
+2. **AI voice broke up / stuttered during replies and left silent gaps in saved recordings**: choppy network stalls (0.7–1.3 s) drained the browser playback buffer, tiny unpaced float32 frames amplified WebSocket overhead (2x bandwidth), and the recording mixer scheduled late TTS chunks at `Math.max(now, lastEnd)` with no pre-roll or fade-in.
+
+## Root causes
+1. **Greeting title**: `server/relay-security.ts` passed raw `iv.title` into `Topic: "${ctx.title}"`. Batch interviews saved `${generated.title} · ${contactName}` (`src/server/routers/batch.ts`), while the generator prompt included the candidate name so `generated.title` could already contain `"<role> at <name>"`.
+2. **Audio glitches & recording gaps**:
+   - `server/gemini-voice-relay.ts` forwarded every raw Gemini PCM chunk immediately as float32 (`sendBinary(int16ToFloat32(int16))`), doubling bandwidth and sending many tiny WS frames.
+   - `src/lib/voice/playback-jitter-buffer.ts` used a 200 ms initial pre-roll, +60 ms step, and 450 ms adaptive cap, and `use-voice.ts` capped the flush timer at `JITTER_BUFFER_MAX_WAIT_MS` (250 ms) instead of scaling with the adaptive target.
+   - `src/hooks/use-interview-recording.ts` created a default-sample-rate `AudioContext` and scheduled each TTS chunk with no gap pre-roll or fade-in.
+   - Per-session underrun gap duration and aggregate telemetry were not tracked/reported under `stage: "audio_underrun"`.
+
+## Files changed
+- `src/lib/documents/candidate-name.ts`: added `spokenInterviewTitle(title, candidateName?)`.
+- `server/relay-security.ts`: applied `spokenInterviewTitle` in `buildRelayInterviewContext`; allowed optional `audioFormat` on `init` frames in `parseClientMessage`.
+- `server/gemini-voice-relay.ts`: added topic greeting rule (EN + ZH); negotiated `audioFormat: "pcm16" | "float32"` via `init`/`ready`; coalesced outgoing model audio with `Pcm16Coalescer` (80 ms / 40 ms timer, flush on `generationComplete`/`turnComplete`/`reconnect`, discard on `interrupted`/close).
+- `server/openai-voice-relay.ts`: added topic greeting rule (EN + ZH).
+- `src/server/routers/batch.ts`: instructed generator not to include candidate name in title; stripped candidate name via `spokenInterviewTitle` before saving `${cleanedTitle} · ${contactName}`.
+- `src/lib/recording-tts-schedule.ts`: pure `nextTtsStart()` + `applyTtsFadeIn()` helper.
+- `src/hooks/use-interview-recording.ts`: created mix `AudioContext` at 24 kHz where supported (fallback to default); scheduled TTS via `nextTtsStart()` with 0.18 s pre-roll and 4 ms fade-in after gaps.
+- `src/lib/voice/playback-jitter-buffer.ts`: raised pre-roll bounds (initial 320 ms, step +80 ms, cap 1200 ms, max wait 400 ms scaled with target) and added `decayJitterTargetMs()` (-40 ms per 3 clean replies, floor = initial).
+- `src/lib/voice/pcm16.ts`: shared `int16BytesToFloat32`, `float32ToInt16Bytes`, and `Pcm16Coalescer`.
+- `src/lib/voice/underrun-stats.ts`: pure `UnderrunStatsTracker` (accumulates count, total/max gap ms, affected replies, jitter target; rate-limited to 1 report / 30 s, max 10 per session, final summary on end/unmount).
+- `src/hooks/use-voice.ts`: negotiated `audioFormat: "pcm16"` in `init` / `ready` (fallback float32), decoded incoming PCM16 frames for playback + float32 recording callback, scaled flush timer with adaptive jitter target, decayed target on clean replies, and reported `audio_underrun` telemetry via `reportSessionError`.
+- `package.json`: registered new tests in `test:web`.
+
+## Tests
+- `tests/interview-title.test.ts` (9 tests)
+- `tests/recording-tts-schedule.test.ts` (4 tests)
+- `tests/playback-jitter-buffer.test.ts` (8 tests, updated + new adaptive cap/max-wait/decay cases)
+- `tests/pcm16.test.ts` (6 tests)
+- `tests/underrun-stats.test.ts` (3 tests)
+
+## How to verify on dev
+1. **Greeting title**: Start a batch interview whose DB title is `"<Role> · <Candidate>"` (or `"<Role> at <Candidate> · <Candidate>"`). Confirm the AI greeting says the role once without reading `"·"` or repeating the candidate's name.
+2. **PCM16 transport**: Open DevTools → Network → WS on the Gemini relay connection. Confirm the client `init` frame sends `"audioFormat":"pcm16"`, the server `ready` frame replies `"audioFormat":"pcm16"`, and binary frames are half-size int16 chunks (~3.8 KB per 80 ms instead of tiny float32 frames).
+3. **Recording playback**: Complete a short voice interview, open `/admin/storage`, play the saved recording, and listen for smooth AI speech without mid-reply clicks or silent gaps.
+4. **Underrun telemetry**: Throttle network briefly during an AI reply, then check Admin → Session Error Log for `category: "client"`, `severity: "warning"`, `context.stage === "audio_underrun"` entries with `count`, `totalGapMs`, `maxGapMs`, `jitterTargetMs`, and `replies`.
+
+
