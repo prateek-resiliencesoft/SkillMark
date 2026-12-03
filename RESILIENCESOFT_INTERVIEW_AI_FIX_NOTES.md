@@ -343,3 +343,86 @@ Voice interview, whenever connected and not in `preview`. Always visible, ~44px 
 - iOS Safari may keep a second AudioContext suspended until a tap; the meter then stays flat until the user touches the page.
 - Pre-flight mic test not given the meter (separate stream and flow); would be a follow-up (pass its `micStreamRef` through state).
 - `graphify` CLI/graph was not available in this environment, so exploration used grep.
+
+---
+
+# Pass 6 — Admin media storage
+
+_(Note: the fix-notes file in this repo is `RESILIENCESOFT_INTERVIEW_AI_FIX_NOTES.md`, carrying Passes 1–5; appended Pass 6 here.)_
+
+## Root causes
+
+### 1. Why one interview produced dozens of audio cards
+- **Mixed recording (`part-*` → `recording-{sid}.{ext}`)**: `src/hooks/use-interview-recording.ts` uploads ~10 s slices (`type="recording_part"`). On end, `/api/session/recording/finalize` (`src/lib/recording-parts-server.ts`) joins `part-*` into `recording-{sid}.{ext}` and deletes the `part-*` chunks.
+- **Candidate-only mic track (`micpart-{sid}-{runId}-{seq}-{elapsedSec}.webm`)**: `createMicTrackRecorder()` (`src/lib/mic-track-recorder.ts`) uploads parallel ~10 s candidate-only slices (`type="mic_part"`) into the same `recordings/` folder for post-interview STT (`src/lib/transcript/retranscribe.ts`). By design `groupRecordingParts()` ignores `micpart-*`, so `micpart-*` chunks were **never merged and never cleaned up** — a 10-minute interview permanently left ~60 `micpart-*.webm` files.
+- **Orphan bug in `src/lib/media-review.ts`**: `sessionOwnedMediaKeys()` matched `part-${sid}-` and `transcript-backup-${sid}-` in shared candidate folders, but omitted `micpart-${sid}-`, leaving mic chunks orphaned even when a session's media was cleared.
+- **Misclassified `transcript-backup-*.json` shown as `audio/m4a`**: `retranscribe.ts` writes `transcript-backup-{sid}-{ts}.json` into `recordings/`. `storage-explorer.ts` classified everything under `recordings/` as `category: "recording"` without a `.json` MIME mapping, and `admin/storage/page.tsx` fell back to `{item.contentType || "audio/m4a"}` inside an `<audio>` element.
+
+### 2. Why every audio player showed `0:00 / 0:00` and failed to play
+- `<audio preload="none">` in `admin/storage/page.tsx` prevented browsers from fetching metadata on load, showing `0:00 / 0:00` for every card.
+- Non-first `micpart-*` chunks (`seq >= 1`) are continuation WebM Cluster fragments without the EBML header (which only exists in `seq === 0`); browsers cannot play them standalone, and WebM MediaRecorder streams also report `duration === Infinity` unless remuxed.
+- `transcript-backup-*.json` was rendered inside `<audio>` and failed decoding.
+- `/api/files/[bucket]/[...path]/route.ts` did not run extension MIME fallback/normalization on local disk reads (`GET`/`HEAD`): files missing a `.meta` sidecar or stored as `application/octet-stream` / `audio/m4a` were served with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`, blocking `<audio>` playback.
+- Signed URLs generated in `platform.storedFiles` only covered the first 800 items and prepended `NEXT_PUBLIC_APP_URL`, making admin playback vulnerable to expiry or origin/protocol mismatch. Admin playback now uses same-origin cookie-authenticated `/api/admin/media/...` routes.
+
+## What changed
+- **Pure media engine (`src/lib/admin-media.ts`) & STORE ZIP (`src/lib/zip-store.ts`)**:
+  - MIME normalization (`audio/m4a` → `audio/mp4`, extension fallback, active-type XSS guard).
+  - Recording role classification (`assembled`, `mic_part`, `recording_part`, `transcript_backup`, `other_audio`) and session UUID extraction.
+  - Contiguous run selection (`selectSessionPartsForPlayback`), exact multi-part byte-offset Range planning (`planMultipartRange`), safe download filename builder (`<candidate>-<session>-recording.<ext>`), path-traversal key guard (`isValidAdminStorageKey`).
+  - Session grouping (`groupFilesBySession`) yielding **exactly ONE primary audio per session** (preferring verified non-empty assembled recordings, falling back to merged `micpart-*`/`part-*`, with candidate-mic track switch when both exist), newest-first ordering, collapsed `micParts`/`recordingParts`, separated JSON transcript backups, orphan flags, and safe `findRedundantPartKeys()` (never flags parts when no non-empty assembled recording exists).
+  - Minimal zero-dep STORE ZIP builder for session archive downloads.
+- **Admin-only media routes & `/api/files` fix**:
+  - `src/lib/admin-auth.ts`: superadmin cookie guard (`401` / `403`).
+  - `src/lib/admin-media-server.ts`: single-object streaming, back-to-back multi-part streaming with Range/206 + exact `Content-Length`, and optional `ffmpeg -c copy` remux cache (when `ffmpeg` is available) for accurate WebM duration/seeking with transparent fallback to pure byte concatenation.
+  - `GET/HEAD /api/admin/media/session/[sessionId]/audio`: unified single playable/downloadable session audio (`?source=auto|assembled|mic`, `?download=1&filename=...`).
+  - `GET/HEAD /api/admin/media/file`: superadmin file stream/download with path-traversal check and Range/206.
+  - `GET /api/admin/media/session/[sessionId]/archive`: superadmin `.zip` download of a session's primary audio + images + CVs + transcript backups.
+  - `src/app/api/files/[bucket]/[...path]/route.ts`: fixed local disk MIME normalization/fallback on `GET`/`HEAD`, safe `decodeURIComponent`, and `?download=1`.
+- **Storage snapshot & tRPC mutations (`src/server/storage-explorer.ts`, `src/server/routers/platform.ts`, `src/server/routers/platform-ops.ts`)**:
+  - Fetch all DB sessions (not only `mediaStoragePrefix IS NOT NULL`) for accurate orphan detection and per-session attribution; classify `.json` backups as `raw`; never mutate cached `StorageSnapshot.items` in-place.
+  - `platform.storedFiles` returns `sessionGroups`, `redundantSummary`, `orphanSummary`, search by candidate/email/sessionId/filename, and `offset`/`limit` pagination.
+  - Added superadmin audited mutations (with path-traversal checks & stale DB media ref cleanup preserving scores/transcripts): `deleteStoredFilesByKeys`, `deleteSessionMedia`, `redundantPartsPreview`, `cleanupRedundantParts`.
+  - `platformOps.sessionDetail` now includes `primaryAudio` so admin session inspect modals play the unified session recording too.
+- **Admin UI (`src/components/admin/admin-audio-player.tsx`, `src/components/admin/session-media-card.tsx`, `src/app/(admin)/admin/storage/page.tsx`, `src/components/admin/org-activity.tsx`)**:
+  - `AdminAudioPlayer` uses `<audio controls preload="metadata">`, handles WebM `duration === Infinity` by showing elapsed / estimated time, exposes Full vs. Mic Only track toggle when both exist, Download button (`<candidate>-<session>-recording.<ext>`), retry on error, and Delete Audio trigger.
+  - Stored Files defaults to **By Session** (newest first) with ONE audio player per session, collapsed **Recording parts (N)** disclosure (marking `seq > 0` chunks honestly as non-standalone), JSON backups separated from audio, Orphan & Redundant filter chips, **Download All (.zip)**, **Delete Audio**, **Delete All**, single-file Delete, Flat Table bulk-select Delete + pagination, and **Clean up redundant parts** with dry-run count/MB confirmation dialog. All destructive actions require `ConfirmAction` and log to Audit Activity.
+  - Candidate Dossiers and Folder Directory drill-downs also render `SessionMediaCard` (ONE audio per session).
+
+## Admin pages audit findings
+
+### Fixed in this pass (small, safe)
+1. `src/lib/media-review.ts`: included `micpart-${sid}-` in `sessionOwnedMediaKeys()` so clearing a session's media no longer orphans candidate mic chunks.
+2. `src/app/(admin)/admin/config/page.tsx` & `src/app/(admin)/admin/organizations/[id]/page.tsx`: added `e.stopPropagation()` on feature-flag `<input type="checkbox">` inside `<li onClick>` so clicking the checkbox itself doesn't double-toggle back.
+3. `src/server/routers/platform.ts`: sanitized `,`, `(`, `)` in PostgREST `.or()` search filters (`listOrganizations`, `listPeople`) to prevent 400/500 errors on punctuation.
+4. `src/server/routers/platform.ts`, `src/app/(admin)/admin/activity/page.tsx`, `src/lib/admin-actions.ts`: added `"storage"` (and other audit target types) to `recentAudit`, added Storage & Media scope filter + readable labels/metadata in Audit Activity.
+5. `src/app/(admin)/admin/status/page.tsx`: fixed overall status banner indicator dot so it reflects `operational`/`degraded`/`down`/`unknown` instead of always green.
+6. `src/app/(admin)/admin/organizations/[id]/page.tsx`: corrected Danger Zone copy (removal permanently purges org data & files rather than soft-preserving candidate records).
+7. `src/components/admin/org-activity.tsx`: added `AdminAudioPlayer` inside the session detail modal.
+
+### Listed for future follow-up (larger / non-blocking)
+- `AdminAiPresetsPage` (`admin/ai-presets/page.tsx`) deletes AI presets without a confirmation modal; `AdminOrgAiPage` (`admin/organizations/[id]/ai/page.tsx`) "Purge Provider Keys" also lacks a confirmation modal.
+- `AdminOrgAiPage` and `AdminOrgIntegrationsPage` do not display an error banner if their queries fail (only loading skeletons).
+- `AdminOrganizationsPage` and `AdminPeoplePage` hardcode `limit: 50` without pagination controls.
+
+## Test results
+- `npx tsc --noEmit`: clean (0 errors).
+- `npm run lint`: clean (0 errors; pre-existing warnings only).
+- `TZ=UTC npm run test:web`: **1152 pass, 0 fail** (including 11 new tests in `tests/admin-media-storage.test.ts` + 5 existing in `tests/files-route-range.test.ts`).
+- New tests verify: MIME mapping/normalization & active-content XSS blocking, `micpart-*` merge ordering & contiguous `seq=0` run selection, multi-part Range math (200, cross-part 206, suffix, open-ended, 416), disk-backed multipart HTTP streaming (`Content-Type`, summed `Content-Length`, 206 bytes, `Content-Disposition` download filename), `/api/files` MIME fallback on disk reads, session grouping/sorting (newest first, ONE audio per session, assembled preferred over merged parts, JSON backup excluded from audio, orphan detection), redundant-part safety invariant (never flags parts without a non-empty assembled recording), path-traversal guard, superadmin 401/403 authorization, and STORE ZIP integrity.
+
+## Manual QA checklist
+1. Open `/admin/storage` as superadmin → **By Session** view shows newest sessions first; candidate `dewashish` (`1a41de35...`) shows **ONE** audio player (assembled `recording-*.mp4`, with optional `Mic Only` switch), `Recording parts (N)` collapsed by default, and `transcript-backup-*.json` under Backups (not an `<audio>` card).
+2. Play both an assembled recording and a micpart-only session → audio plays cleanly, seeking works (206 Range in DevTools Network), WebM elapsed time updates cleanly without stuck `0:00 / 0:00`.
+3. Click **Download** on the audio player → downloads `<candidate>-<shortSession>-recording.<ext>` as one playable file.
+4. Click **Download All (.zip)** → downloads `<candidate>-<shortSession>-media.zip` containing `audio/`, `images/`, `CV/`, `transcripts/`.
+5. Expand **Recording parts (N)** → verify parts are ordered by sequence with `chunk (not standalone playable)` noted for `#1+`; test downloading a single part.
+6. Test **Flat Table** bulk checkboxes + **Delete Selected**, single-file **Delete**, **Delete Audio**, and **Delete All** on a test session → verify confirmation dialog appears, files are removed, database scores/transcripts remain intact, and entries appear in `/admin/activity` under **Storage & Media Events**.
+7. Click **Clean up redundant parts** → verify dry-run preview count & MB match redundant sessions only; confirm sessions without an assembled recording are NOT affected.
+8. Open `/admin/organizations/<id>` → Sessions → **Inspect** → verify the single `AdminAudioPlayer` renders and plays in the modal.
+9. Verify unauthenticated or non-admin requests to `/api/admin/media/...` return `401` / `403`, and `../` keys return `400`.
+
+## Recommended follow-ups
+- **Do NOT auto-delete `micpart-*` automatically yet** without verifying STT retranscription is finished; after reviewing dev/prod in `/admin/storage`, run the admin **"Clean up redundant parts"** action once to reclaim disk space from sessions that already have verified complete recordings.
+- Consider adding a post-retranscription background job later that removes `micpart-*` only after BOTH `recording-{sid}.{ext}` is verified non-empty AND retranscription is complete/skipped.
+

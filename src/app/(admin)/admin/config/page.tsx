@@ -508,6 +508,7 @@ export default function AdminConfigPage() {
                   type="checkbox"
                   className="mt-0.5 h-4 w-4 rounded border-border/80 text-primary accent-primary"
                   checked={Boolean(flags[item.key])}
+                  onClick={(e) => e.stopPropagation()}
                   onChange={(e) =>
                     setFlags((prev) => ({
                       ...prev,

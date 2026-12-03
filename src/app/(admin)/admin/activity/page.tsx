@@ -39,6 +39,11 @@ function metaBits(meta: Record<string, unknown>): string {
     parts.push(String(meta.plan).replace(/_/g, " ").toLowerCase());
   }
   if (typeof meta.role === "string") parts.push(String(meta.role));
+  if (typeof meta.deleted === "number") parts.push(`${meta.deleted} file(s) deleted`);
+  if (typeof meta.freedBytes === "number" && meta.freedBytes > 0) {
+    parts.push(`${(meta.freedBytes / (1024 * 1024)).toFixed(2)} MB freed`);
+  }
+  if (typeof meta.scope === "string") parts.push(`scope: ${meta.scope}`);
   if (meta.limits && typeof meta.limits === "object") {
     parts.push("custom limits");
   }
@@ -46,7 +51,7 @@ function metaBits(meta: Record<string, unknown>): string {
 }
 
 export default function AdminActivityPage() {
-  const [filter, setFilter] = useState<"all" | "org" | "user" | "member">("all");
+  const [filter, setFilter] = useState<"all" | "org" | "user" | "member" | "storage">("all");
 
   const audit = trpc.platform.recentAudit.useQuery(
     {
@@ -58,7 +63,9 @@ export default function AdminActivityPage() {
             ? "user."
             : filter === "member"
               ? "org.member."
-              : undefined,
+              : filter === "storage"
+                ? "storage."
+                : undefined,
     },
     { staleTime: 10_000 },
   );
@@ -80,7 +87,7 @@ export default function AdminActivityPage() {
         <Select
           value={filter}
           onValueChange={(v) =>
-            setFilter(v as "all" | "org" | "user" | "member")
+            setFilter(v as "all" | "org" | "user" | "member" | "storage")
           }
         >
           <SelectTrigger className="h-9 w-[180px] text-xs border-border/70 dark:border-white/[0.08] dark:bg-zinc-900/80" aria-label="Filter activity">
@@ -91,6 +98,7 @@ export default function AdminActivityPage() {
             <SelectItem value="org">Organization Events</SelectItem>
             <SelectItem value="user">User & Profile Events</SelectItem>
             <SelectItem value="member">Membership Events</SelectItem>
+            <SelectItem value="storage">Storage & Media Events</SelectItem>
           </SelectContent>
         </Select>
       </FilterBar>
