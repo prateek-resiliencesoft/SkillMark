@@ -440,7 +440,9 @@ function GaugeArcInner(props: GaugeInnerProps) {
             contextSize={size}
             defaultLabel={defaultLabel}
             formatOptions={formatOptions}
-            innerRadiusPx={Math.max(size * 0.2, 52)}
+            // Center box (2r - 16) tracks the notch ring's inner hole (~0.56 * size)
+            // so text scales down with the gauge instead of overlapping the notches.
+            innerRadiusPx={Math.max(size * 0.23 + 8, 24)}
             prefix={prefix}
             suffix={suffix}
           />
