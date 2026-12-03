@@ -30,7 +30,7 @@ export async function generateMetadata({
   if (!article) return {};
   const category = getCategory(catSlug);
   return {
-    title: `${article.title} | ${category?.title} | ResilienceSoft Interview Docs`,
+    title: `${article.title} | ${category?.title} | ResilienceSoft Interview AI Docs`,
     description: article.description,
   };
 }

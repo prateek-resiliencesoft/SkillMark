@@ -11,6 +11,9 @@ import {
   Wrench,
   Plug,
   HelpCircle,
+  Video,
+  Sparkles,
+  KeyRound,
 } from "lucide-react";
 import type { DocCategory } from "@/content/docs/types";
 
@@ -26,6 +29,9 @@ const iconMap: Record<string, React.ElementType> = {
   Wrench,
   Plug,
   HelpCircle,
+  Video,
+  Sparkles,
+  KeyRound,
 };
 
 export function CategoryCard({

@@ -13,6 +13,10 @@ export const creatingInterviewsArticles: DocArticle[] = [
     order: 1,
     content: () => (
       <>
+        <p>
+          Go to <strong>Interviews &gt; New Interview</strong>. There are three tabs: <strong>AI Generator</strong>, <strong>Manual</strong>, and <strong>Bulk from CVs</strong> (see <em>Batches and Bulk CV Imports</em> under Managing Candidates).
+        </p>
+
         <h2>AI Generator</h2>
         <p>
           Describe what you want to assess in natural language — the role, skills, duration, and any constraints. The AI generates a complete interview with questions, types, and assessment criteria.
@@ -52,7 +56,7 @@ export const creatingInterviewsArticles: DocArticle[] = [
             Text-based Q&amp;A where the candidate types responses.
           </DocFeature>
           <DocFeature title="Video">
-            Camera and screen recording alongside voice interaction.
+            Voice interview plus periodic camera and screen snapshots. The audio is recorded; video is not streamed to a file.
           </DocFeature>
         </DocFeatureGrid>
 
@@ -109,7 +113,7 @@ export const creatingInterviewsArticles: DocArticle[] = [
             Real-time speech conversation. Required if Video is enabled.
           </DocFeature>
           <DocFeature title="Video">
-            Camera and screen recording alongside voice. Depends on Voice being enabled.
+            Voice interview plus camera and screen snapshots taken about once a minute. Depends on Voice being enabled.
           </DocFeature>
         </DocFeatureGrid>
 
@@ -118,6 +122,7 @@ export const creatingInterviewsArticles: DocArticle[] = [
         <h2>AI Configuration</h2>
         <ul>
           <li><strong>AI Name</strong> — the name the AI interviewer uses to introduce itself</li>
+          <li><strong>Interviewer gender</strong> — <strong>Female</strong> (default name Sarah) or <strong>Male</strong> (default name Alex). New interviews start from your organization default, which you can change under <strong>Organization &gt; Settings</strong>.</li>
         </ul>
 
         <h3>Tone</h3>
@@ -145,7 +150,12 @@ export const creatingInterviewsArticles: DocArticle[] = [
 
         <h3>Language</h3>
         <p>
-          The AI conducts the session and evaluates responses in the selected language. Currently supported: <strong>English</strong>, <strong>Chinese (中文)</strong>, <strong>Hinglish (Hindi-English)</strong>, <strong>Spanish</strong>, and <strong>French</strong>.
+          The AI conducts the session and evaluates responses in the selected language. Choose <strong>English</strong>, <strong>Hindi</strong> (written and spoken as Roman-script Hinglish), or <strong>Multi-language (Hindi + English)</strong>, which lets the candidate pick or switch the language during the interview.
+        </p>
+
+        <h3>Incomplete Follow-Up and Completion Alerts</h3>
+        <p>
+          Turn on <strong>Auto follow-up on abandon</strong> to send a WhatsApp reminder (and an email) with the resume link when a candidate leaves early. Add recipients under <strong>Completion alerts</strong> to be notified when sessions finish. See <em>Batches and Bulk CV Imports</em> for the requirements.
         </p>
       </>
     ),
@@ -162,10 +172,17 @@ export const creatingInterviewsArticles: DocArticle[] = [
       <>
         <p>
           Anti-Cheating Mode adds a layer of integrity monitoring to your
-          interviews. When enabled, the system enforces mandatory device
-          permissions, tracks tab switches, blocks external paste, and detects
-          multi-monitor setups.
+          interviews. When enabled, the system tracks tab switches and focus
+          loss, blocks copy / paste, detects multi-monitor setups, and can
+          watch head movement and flag signs of AI copilots or other voices.
         </p>
+
+        <DocCallout variant="info" title="Device checks are always required">
+          Even with Anti-Cheating off, every candidate must capture a clear photo,
+          pass the microphone test, and share their <strong>entire screen</strong>
+          before the interview starts (mobile browsers use a different mode, see
+          below).
+        </DocCallout>
 
         <hr />
 
@@ -188,20 +205,29 @@ export const creatingInterviewsArticles: DocArticle[] = [
         </p>
         <ul>
           <li>
-            <strong>Mandatory camera, microphone, and screen sharing</strong> —
-            candidates cannot skip the device permission step.
-          </li>
-          <li>
             <strong>Tab-switch and focus-loss tracking</strong> — every time a
             candidate leaves the interview tab, it is recorded and timestamped.
           </li>
           <li>
-            <strong>External paste blocking</strong> — pasting content copied
-            from outside the interview page is blocked.
+            <strong>Copy, cut and paste blocking</strong> — content copied from
+            outside the interview page cannot be pasted in.
           </li>
           <li>
             <strong>Multi-monitor detection</strong> — candidates using more
             than one screen are warned that the setup has been detected.
+          </li>
+          <li>
+            <strong>Head Movement Detection</strong> — repeatedly looking away
+            from the screen counts as a violation.
+          </li>
+          <li>
+            <strong>Integrity Checks</strong> — flags AI copilots, other voices
+            and virtual devices. Findings appear in the integrity section of
+            the session report.
+          </li>
+          <li>
+            <strong>Liveness Prompts</strong> — report-only checks that appear in
+            the integrity section of the session report.
           </li>
         </ul>
 
@@ -225,29 +251,41 @@ export const creatingInterviewsArticles: DocArticle[] = [
         />
 
         <DocSteps>
-          <DocStep step={1} title="First Departure">
+          <DocStep step={1} title="Warnings 1 to 3">
             <p>
-              A gentle notice tells the candidate they have left the page. The
-              departure count is recorded.
+              A notice tells the candidate they left the page or broke a rule,
+              and shows how many violations have been recorded. Every event is
+              timestamped.
             </p>
           </DocStep>
-          <DocStep step={2} title="Repeated Departures">
+          <DocStep step={2} title="Fourth Violation">
             <p>
-              Each subsequent departure increments the counter. The dialog
-              reminds the candidate that all departures are recorded and may be
-              reviewed.
+              The fourth violation of any kind (page departure, tab switch, focus
+              loss, head movement, extra screen, paste, copy, cut, off-screen
+              voice, device switch) <strong>disqualifies</strong> the candidate.
+              The interview ends immediately and cannot be resumed.
             </p>
           </DocStep>
-          <DocStep step={3} title="Maximum Reached">
+          <DocStep step={3} title="Disqualified Screen">
             <p>
-              Once the limit is hit, a warning appears: further departures will
-              be flagged for review. The candidate can still continue, but the
-              session report will highlight these events.
+              The candidate sees <strong>Interview Ended — Disqualified</strong> and
+              is asked to contact the recruiter if it was a mistake. The session
+              appears as <strong>Disqualified</strong> in your Sessions list.
             </p>
           </DocStep>
         </DocSteps>
 
         <hr />
+
+        <h2>Mobile Browser Mode</h2>
+        <p>
+          Phones and tablets cannot share the entire screen, so they run in
+          <strong> Mobile Browser Mode (Tab/Focus Proctoring Active)</strong>:
+          no screen stream is captured, copy and the context menu are blocked,
+          and leaving the app, splitting the screen or the OS pausing the
+          camera counts as a focus violation. The <strong>third</strong> focus
+          violation disqualifies the candidate.
+        </p>
 
         <h2>Reviewing Violations</h2>
         <p>
@@ -328,11 +366,16 @@ export const creatingInterviewsArticles: DocArticle[] = [
 
         <h3>Saving and Reusing</h3>
         <p>
-          When editing an interview, save any question to the library. While building a new interview, search the library by title, description, or type and add questions with one click. The same question can appear in multiple interviews.
+          The library lists the questions across your project and can be searched by title, description, or type. From the <strong>Questions</strong> page use <strong>Copy Question to Interview</strong>; while editing an interview use <strong>Import Existing</strong>. Either way the interview receives an independent copy, so editing it later does not change other interviews.
+        </p>
+
+        <h3>Premade and HR Questions</h3>
+        <p>
+          You can add premade bank questions and premade section questions. Mark general or HR questions as <strong>excluded from score</strong>; they are asked and transcribed but show a <strong>Not scored</strong> badge in the report.
         </p>
 
         <DocCallout variant="tip" title="Tip">
-          Editing a library question lets you choose: update all interviews that use it, or create an independent copy for just this interview.
+          The interview editor has four tabs: <strong>Content</strong>, <strong>Settings</strong>, <strong>Sessions</strong>, and <strong>History</strong> (archived candidates whose media and transcripts were deleted).
         </DocCallout>
       </>
     ),

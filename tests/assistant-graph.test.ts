@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { confirmPendingAction, isSmallTalk, runAssistantGraph } from "@/lib/assistant/graph";
+import { confirmPendingAction, isSmallTalk, isUnclearInput, runAssistantGraph } from "@/lib/assistant/graph";
 import { AssistantStore } from "@/lib/assistant/store";
 import type { AssistantCallerContext, AssistantSseEvent, ProviderCandidate } from "@/lib/assistant/types";
 
@@ -162,10 +162,202 @@ describe("assistant LangGraph orchestrator", () => {
   });
 });
 
-describe("assistant small-talk fast path", () => {
+describe("assistant small-talk & unclear-input guards", () => {
   it("skips tools only for greetings and acknowledgements", () => {
-    for (const m of ["hey", "Hi!", "hello", "thanks", "ok", "good morning"]) assert.equal(isSmallTalk(m), true, m);
+    for (const m of ["hey", "Hi!", "hello", "thanks", "ok", "good morning", "👍"]) assert.equal(isSmallTalk(m), true, m);
     for (const m of ["hey show my sessions", "check ai setup", "summarize recent sessions"]) assert.equal(isSmallTalk(m), false, m);
     assert.equal(isSmallTalk("hey", true), false);
+  });
+
+  it("flags stray letters, pure punctuation, and repeated chars as unclear", () => {
+    for (const m of ["s", "- s", " s ", "...", "???", "---", "sss", "aaaa", "1"]) {
+      assert.equal(isUnclearInput(m, false, false), true, m);
+    }
+    for (const m of ["hi", "ok", "👍", "ai", "cv", "help", "summarize sessions"]) {
+      assert.equal(isUnclearInput(m, false, false), false, m);
+    }
+    assert.equal(isUnclearInput("s", true, false), false);
+    assert.equal(isUnclearInput("y", false, true), false);
+    assert.equal(isUnclearInput("1", false, true), false);
+    assert.equal(isUnclearInput("s", false, true), true);
+  });
+
+  it("asks for clarification immediately on stray input like 's' without calling the LLM or returning 'Done.'", async () => {
+    const store = new AssistantStore(":memory:");
+    try {
+      const thread = store.createThread({ userId: "u1", orgId: "org1", audience: "org" });
+      let llmCalls = 0;
+      const out = await runAssistantGraph({
+        store,
+        thread,
+        caller: CALLER,
+        page: { pathname: "/dashboard", audience: "org", orgId: "org1" },
+        userMessage: "s",
+        candidates: CANDIDATES,
+        executeRemoteTool: async () => {
+          throw new Error("Should not call remote tools");
+        },
+        llmDeps: {
+          invokeProvider: async () => {
+            llmCalls++;
+            return { text: "unused", toolCalls: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 } };
+          },
+        },
+      });
+      assert.equal(llmCalls, 0);
+      assert.equal(out.steps.length, 0);
+      assert.equal(out.assistantMessage.tokens, 0);
+      assert.equal(out.thread.title, "New conversation");
+      assert.match(out.assistantMessage.content, /didn't understand|clarify/i);
+      assert.equal(out.assistantMessage.content.includes("Done."), false);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("never outputs bare 'Done.' when model returns empty or 'Done.' — asks to clarify or states specific memory action", async () => {
+    const store = new AssistantStore(":memory:");
+    try {
+      // Case 1: no tools ran and model returned bare "Done."
+      const t1 = store.createThread({ userId: "u1", orgId: "org1", audience: "org" });
+      const out1 = await runAssistantGraph({
+        store,
+        thread: t1,
+        caller: CALLER,
+        page: { pathname: "/dashboard", audience: "org", orgId: "org1" },
+        userMessage: "asdfgh",
+        candidates: CANDIDATES,
+        executeRemoteTool: async () => ({}),
+        llmDeps: {
+          invokeProvider: async () => ({
+            text: "Done.",
+            toolCalls: [],
+            usage: { promptTokens: 20, completionTokens: 2, totalTokens: 22 },
+          }),
+        },
+      });
+      assert.match(out1.assistantMessage.content, /didn't understand|clarify/i);
+      assert.notEqual(out1.assistantMessage.content.trim(), "Done.");
+
+      // Case 2: save_memory ran and follow-up turn returned empty text -> confirms exact memory recorded
+      const t2 = store.createThread({ userId: "u1", orgId: "org1", audience: "org" });
+      let step2 = 0;
+      const out2 = await runAssistantGraph({
+        store,
+        thread: t2,
+        caller: CALLER,
+        page: { pathname: "/dashboard", audience: "org", orgId: "org1" },
+        userMessage: "Remember that we prefer Hindi+English voice mode",
+        candidates: CANDIDATES,
+        executeRemoteTool: async () => ({}),
+        llmDeps: {
+          invokeProvider: async () => {
+            step2++;
+            if (step2 === 1) {
+              return {
+                text: "",
+                toolCalls: [{ id: "tc-mem", name: "save_memory", args: { fact: "Prefer Hindi+English voice mode", scope: "org" } }],
+                usage: { promptTokens: 40, completionTokens: 20, totalTokens: 60 },
+              };
+            }
+            return {
+              text: "",
+              toolCalls: [],
+              usage: { promptTokens: 50, completionTokens: 0, totalTokens: 50 },
+            };
+          },
+        },
+      });
+      assert.match(out2.assistantMessage.content, /Recorded and added to memory: "Prefer Hindi\+English voice mode"\./);
+      assert.notEqual(out2.assistantMessage.content.trim(), "Done.");
+
+      // Case 3: delete_memory ran and follow-up turn returned "Done." -> confirms memory removal
+      const savedMem = store.listMemories({ orgId: "org1", userId: "u1" })[0];
+      assert.ok(savedMem);
+      const t3 = store.createThread({ userId: "u1", orgId: "org1", audience: "org" });
+      let step3 = 0;
+      const out3 = await runAssistantGraph({
+        store,
+        thread: t3,
+        caller: CALLER,
+        page: { pathname: "/dashboard", audience: "org", orgId: "org1" },
+        userMessage: "Remove that memory note",
+        candidates: CANDIDATES,
+        executeRemoteTool: async () => ({}),
+        llmDeps: {
+          invokeProvider: async () => {
+            step3++;
+            if (step3 === 1) {
+              return {
+                text: "",
+                toolCalls: [{ id: "tc-del", name: "delete_memory", args: { memoryId: savedMem.id } }],
+                usage: { promptTokens: 40, completionTokens: 15, totalTokens: 55 },
+              };
+            }
+            return {
+              text: "Done.",
+              toolCalls: [],
+              usage: { promptTokens: 50, completionTokens: 2, totalTokens: 52 },
+            };
+          },
+        },
+      });
+      assert.equal(out3.assistantMessage.content, "Removed the selected note from memory.");
+
+      // Case 4: read tool ran and follow-up turn returned empty text -> never outputs bare "Done."
+      const t4 = store.createThread({ userId: "u1", orgId: "org1", audience: "org" });
+      let step4 = 0;
+      const out4 = await runAssistantGraph({
+        store,
+        thread: t4,
+        caller: CALLER,
+        page: { pathname: "/dashboard", audience: "org", orgId: "org1" },
+        userMessage: "List my interviews",
+        candidates: CANDIDATES,
+        executeRemoteTool: async () => ({ interviews: [] }),
+        llmDeps: {
+          invokeProvider: async () => {
+            step4++;
+            if (step4 === 1) {
+              return {
+                text: "Checking interviews...",
+                toolCalls: [{ id: "tc-iv", name: "list_interviews", args: {} }],
+                usage: { promptTokens: 40, completionTokens: 15, totalTokens: 55 },
+              };
+            }
+            return {
+              text: "",
+              toolCalls: [],
+              usage: { promptTokens: 50, completionTokens: 0, totalTokens: 50 },
+            };
+          },
+        },
+      });
+      assert.match(out4.assistantMessage.content, /didn't return a summary/i);
+      assert.notEqual(out4.assistantMessage.content.trim(), "Done.");
+
+      // Case 5: model leaks third-person internal reasoning about "the user's input" -> replaced with direct user-facing clarification
+      const t5 = store.createThread({ userId: "u1", orgId: "org1", audience: "org" });
+      const out5 = await runAssistantGraph({
+        store,
+        thread: t5,
+        caller: CALLER,
+        page: { pathname: "/dashboard", audience: "org", orgId: "org1" },
+        userMessage: "settins",
+        candidates: CANDIDATES,
+        executeRemoteTool: async () => ({}),
+        llmDeps: {
+          invokeProvider: async () => ({
+            text: 'The user\'s input "settins" is unclear, incomplete, or a typo. I need to ask a brief clarifying question instead of executing tools or replying with "Done.".',
+            toolCalls: [],
+            usage: { promptTokens: 40, completionTokens: 30, totalTokens: 70 },
+          }),
+        },
+      });
+      assert.equal(out5.assistantMessage.content.includes("The user's input"), false);
+      assert.match(out5.assistantMessage.content, /clarify what you'd like help with/i);
+    } finally {
+      store.close();
+    }
   });
 });
