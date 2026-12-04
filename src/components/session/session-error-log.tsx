@@ -53,23 +53,38 @@ function download(name: string, mime: string, body: string) {
 }
 
 /** "Error Log" button + dialog next to the session report (org members only). */
-export function SessionErrorLogButton({ sessionId }: { sessionId: string }) {
-  const [open, setOpen] = useState(false);
+export function SessionErrorLogButton({
+  sessionId,
+  open: controlledOpen,
+  onOpenChange,
+  hideTrigger = false,
+}: {
+  sessionId: string;
+  /** Control the dialog from outside (e.g. a menu item); pair with `hideTrigger`. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  hideTrigger?: boolean;
+}) {
+  const [innerOpen, setInnerOpen] = useState(false);
+  const open = controlledOpen ?? innerOpen;
+  const setOpen = onOpenChange ?? setInnerOpen;
   const q = trpc.session.getErrorLog.useQuery({ sessionId }, { retry: false });
   if (q.isError) return null; // not a member / no access
   const total = q.data?.summary.total ?? 0;
   const hasSerious = (q.data?.summary.bySeverity.error ?? 0) + (q.data?.summary.bySeverity.critical ?? 0) > 0;
   return (
     <>
-      <Button variant="outline" onClick={() => setOpen(true)} disabled={q.isLoading}>
-        <Bug className="mr-2 h-4 w-4" />
-        Error Log
-        {total > 0 && (
-          <Badge variant={hasSerious ? "destructive" : "secondary"} className="ml-2 px-1.5 text-xs">
-            {total}
-          </Badge>
-        )}
-      </Button>
+      {!hideTrigger && (
+        <Button variant="outline" onClick={() => setOpen(true)} disabled={q.isLoading}>
+          <Bug className="mr-2 h-4 w-4" />
+          Error Log
+          {total > 0 && (
+            <Badge variant={hasSerious ? "destructive" : "secondary"} className="ml-2 px-1.5 text-xs">
+              {total}
+            </Badge>
+          )}
+        </Button>
+      )}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-3xl">
           <DialogHeader>

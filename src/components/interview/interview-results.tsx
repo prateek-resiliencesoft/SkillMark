@@ -20,8 +20,10 @@ import { ResizableSplit } from "@/components/ui/resizable-split";
 import { CreateRoundTwoSheet } from "@/components/round-two/create-round-two-sheet";
 import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dialog";
 import { roundTwoCta } from "@/lib/round-two/create-cta";
-import { RoundTwoStatusBadge } from "@/components/round-two/status-badge";
-import { RoundSwitcher, RoundTwoPanel, useCandidateRounds } from "@/components/candidates/round-details";
+import { RoundTwoPanel, useCandidateRounds } from "@/components/candidates/round-details";
+import { RoundTabs } from "@/components/session/round-tabs";
+import { SessionRail, type JumpItem } from "@/components/session/session-rail";
+import { RCard, RCardContent, RCardHeader, RCardTitle } from "@/components/report/report-section";
 import { NextRoundsPanel } from "@/components/rounds/next-rounds-panel";
 import { getSessionOverallScore } from "@/lib/session-score";
 import {
@@ -48,7 +50,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
@@ -89,23 +91,19 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
-  Code2,
   Copy,
   FileDown,
   FileText,
-  Lightbulb,
   Loader2,
   MessageCircle,
   MessageSquare,
   Mic,
   Monitor,
-  PenLine,
-  Search,
+  MoreHorizontal,
   Settings2,
   ShieldAlert,
   SmilePlus,
   Sparkles,
-  Tags,
   UserCheck,
   Users,
   Video,
@@ -218,18 +216,13 @@ function CreateRoundTwoBanner({
   return (
     <>
       {r2.cta === "create" && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-primary/40 bg-primary/5 px-4 py-3 no-print">
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            <Badge variant="outline" className="border-green-600 text-green-700">
-              Round 1 · Approved
-            </Badge>
-            <Badge variant="outline" className="border-muted-foreground/30 text-muted-foreground">
-              Round 2 · Not scheduled
-            </Badge>
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 no-print">
+          <p className="text-sm">
+            <span className="font-medium">Round 1 is approved.</span>{" "}
             <span className="text-muted-foreground">Plan the live panel interview and send the invites.</span>
-          </div>
+          </p>
           <Button size="sm" onClick={() => setOpen(true)}>
-            <Video className="mr-1 h-3.5 w-3.5" />
+            <Video className="mr-1.5 h-3.5 w-3.5" />
             Create Round 2
           </Button>
         </div>
@@ -279,10 +272,6 @@ function MediaReviewActions({
   const [approveOnSchedule, setApproveOnSchedule] = useState(false);
   const [approveChoice, setApproveChoice] = useState<"round2" | "later">("round2");
 
-  const roundTwo = trpc.roundTwo.forCandidate.useQuery(
-    { candidateId: candidateId ?? "" },
-    { enabled: !!candidateId },
-  );
   const r2 = useRoundTwoCta(candidateId, status === "approved");
 
   const resetDeclineForm = () => {
@@ -358,15 +347,6 @@ function MediaReviewActions({
     }),
   );
   const declineWaPreview = previewDeclineWhatsapp(who, reason);
-  const badgeLabel =
-    current === "approved"
-      ? "R1 Approved"
-      : current === "declined"
-        ? "R1 Rejected"
-        : current === "set_aside"
-          ? "R1 Put aside"
-          : current;
-
   const togglePreset = (id: string) => {
     setTags((prev) =>
       prev.includes(id) ? prev.filter((t) => t !== id) : normalizeRejectTags([...prev, id]),
@@ -381,113 +361,79 @@ function MediaReviewActions({
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="outline" className="w-fit border-muted-foreground/40 text-muted-foreground">
-          Round 1 · {current === "approved" ? "Approved" : "Completed"}
-        </Badge>
-        {roundTwo.data ? (
-          <div className="flex items-center gap-1">
-            <span className="text-[11px] text-muted-foreground">Round 2</span>
-            <RoundTwoStatusBadge status={roundTwo.data.status} />
+      <div className="space-y-3">
+        {current !== "pending" ? (
+          <div className="space-y-1">
+            <p
+              className={cn(
+                "text-sm font-medium",
+                current === "approved" && "text-green-700 dark:text-green-400",
+                current === "declined" && "text-red-700 dark:text-red-400",
+                current === "set_aside" && "text-amber-700 dark:text-amber-400",
+              )}
+            >
+              {current === "approved" ? "Approved" : current === "declined" ? "Declined" : current === "set_aside" ? "Put aside" : current}
+              {current === "set_aside" && expiresAt ? ` until ${new Date(expiresAt).toLocaleDateString()}` : ""}
+            </p>
+            {clearedAt && <p className="text-xs text-muted-foreground">Media cleared.</p>}
+            {current === "declined" && rejectReason ? <p className="line-clamp-3 text-xs text-muted-foreground">{rejectReason}</p> : null}
+            {current === "declined" && rejectTags && rejectTags.length > 0 ? (
+              <p className="text-xs text-muted-foreground">{rejectTags.map((t) => rejectTagLabel(t)).join(", ")}</p>
+            ) : null}
           </div>
         ) : (
-          <Badge variant="outline" className="w-fit border-muted-foreground/30 text-muted-foreground">
-            Round 2 · None
-          </Badge>
-        )}
-        {current !== "pending" && (
-          <div className="flex flex-col gap-0.5">
-            <Badge
-              variant="outline"
-              className={cn(
-                "w-fit capitalize",
-                current === "approved" && "border-green-600 text-green-700",
-                current === "declined" && "border-red-600 text-red-700",
-                current === "set_aside" && "border-amber-600 text-amber-700",
-              )}
-            >
-              {badgeLabel}
-              {current === "set_aside" && expiresAt
-                ? ` · until ${new Date(expiresAt).toLocaleDateString()}`
-                : ""}
-              {clearedAt ? " · media cleared" : ""}
-            </Badge>
-            {current === "declined" && rejectReason ? (
-              <span className="max-w-xs line-clamp-2 text-[11px] text-muted-foreground">
-                {rejectReason}
-              </span>
-            ) : null}
-            {current === "declined" && rejectTags && rejectTags.length > 0 ? (
-              <div className="flex flex-wrap gap-0.5">
-                {rejectTags.map((t) => (
-                  <span
-                    key={t}
-                    className="rounded border border-red-600/30 px-1 text-[9px] text-red-700/80"
-                  >
-                    {rejectTagLabel(t)}
-                  </span>
-                ))}
+          !clearedAt && (
+            <div className="space-y-2">
+              <p className="text-sm text-muted-foreground">Waiting for your decision.</p>
+              <Button className="w-full" disabled={busy} onClick={() => setApproveOpen(true)}>
+                {busy && mutation.variables?.action === "approved" ? (
+                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin motion-reduce:animate-none" />
+                ) : (
+                  <UserCheck className="mr-1.5 h-4 w-4" />
+                )}
+                Approve
+              </Button>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="outline" disabled={busy} onClick={() => mutation.mutate({ sessionId, action: "set_aside" })}>
+                  Put aside
+                </Button>
+                <Button variant="outline" className="text-destructive hover:text-destructive" disabled={busy} onClick={() => setDeclineOpen(true)}>
+                  Decline
+                </Button>
               </div>
-            ) : null}
-          </div>
+            </div>
+          )
         )}
-        {current === "pending" && !clearedAt && (
-          <>
-            <Button size="sm" disabled={busy} onClick={() => setApproveOpen(true)}>
-              {busy && mutation.variables?.action === "approved" ? (
-                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <UserCheck className="mr-1 h-3.5 w-3.5" />
-              )}
-              Approve
-            </Button>
+        <div className="flex flex-col gap-2 [&>a]:w-full [&>button]:w-full">
+          {r2.cta === "create" && (
             <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => mutation.mutate({ sessionId, action: "set_aside" })}
+              onClick={() => {
+                setApproveOnSchedule(false);
+                setRoundTwoOpen(true);
+              }}
             >
-              Put aside
+              <Video className="mr-1.5 h-4 w-4" />
+              Create Round 2
             </Button>
-            <Button
-              size="sm"
-              variant="destructive"
-              disabled={busy}
-              onClick={() => setDeclineOpen(true)}
-            >
-              Decline
+          )}
+          {r2.cta === "reschedule" && r2.latest && (
+            <RescheduleRoundTwoButton
+              roundId={r2.latest.id}
+              status={r2.latest.status}
+              canManage={r2.canManage}
+              variant="default"
+              onDone={r2.refresh}
+            />
+          )}
+          {(r2.cta === "open" || r2.cta === "reschedule") && r2.latest && (
+            <Button variant="outline" asChild>
+              <a href={`/round-two/${r2.latest.id}`}>
+                <Video className="mr-1.5 h-4 w-4" />
+                Open round 2
+              </a>
             </Button>
-          </>
-        )}
-        {r2.cta === "create" && (
-          <Button
-            size="sm"
-            onClick={() => {
-              setApproveOnSchedule(false);
-              setRoundTwoOpen(true);
-            }}
-          >
-            <Video className="mr-1 h-3.5 w-3.5" />
-            Create Round 2
-          </Button>
-        )}
-        {r2.cta === "reschedule" && r2.latest && (
-          <RescheduleRoundTwoButton
-            roundId={r2.latest.id}
-            status={r2.latest.status}
-            canManage={r2.canManage}
-            variant="default"
-            onDone={r2.refresh}
-          />
-        )}
-        {(r2.cta === "open" || r2.cta === "reschedule") && r2.latest && (
-          <Button size="sm" variant="outline" asChild>
-            <a href={`/round-two/${r2.latest.id}`}>
-              <Video className="mr-1 h-3.5 w-3.5" />
-              Open round 2
-            </a>
-          </Button>
-        )}
+          )}
+        </div>
       </div>
 
       <Dialog
@@ -587,7 +533,7 @@ function MediaReviewActions({
               }}
             >
               {busy && mutation.variables?.action === "approved" ? (
-                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                <Loader2 className="mr-1.5 h-4 w-4 animate-spin motion-reduce:animate-none" />
               ) : approveChoice === "round2" ? (
                 <Video className="mr-1.5 h-4 w-4" />
               ) : (
@@ -664,7 +610,7 @@ function MediaReviewActions({
                   }
                 >
                   {draftMutation.isLoading ? (
-                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
                   ) : null}
                   AI draft
                 </Button>
@@ -773,7 +719,7 @@ function MediaReviewActions({
               }
             >
               {busy && mutation.variables?.action === "declined" ? (
-                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
               ) : null}
               Confirm reject
             </Button>
@@ -784,24 +730,31 @@ function MediaReviewActions({
   );
 }
 
-/** Reviewer-only "doubtful" mark + remark. Informational: doesn't affect scoring or status. */
+/** Reviewer-only "doubtful" mark + remark. Informational: doesn't affect scoring or status. Opened from the More menu. */
 function DoubtfulMark({
   sessionId,
   doubtful,
+  open,
+  onOpenChange,
 }: {
   sessionId: string;
   doubtful?: { at: string; remark: string; by: string | null } | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }) {
   const { toast } = useToast();
   const utils = trpc.useUtils();
-  const [open, setOpen] = useState(false);
   const [remark, setRemark] = useState("");
+
+  useEffect(() => {
+    if (open) setRemark(doubtful?.remark ?? "");
+  }, [open, doubtful?.remark]);
 
   const mutation = trpc.session.setDoubtful.useMutation({
     onSuccess: (_d, vars) => {
       void utils.analysis.getSessionSummary.invalidate({ sessionId });
       void utils.session.listByInterview.invalidate();
-      setOpen(false);
+      onOpenChange(false);
       toast({ title: vars.doubtful ? "Marked as doubtful" : "Doubtful mark removed" });
     },
     onError: (err) => {
@@ -810,61 +763,38 @@ function DoubtfulMark({
   });
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(o) => {
-        setOpen(o);
-        if (o) setRemark(doubtful?.remark ?? "");
-      }}
-    >
-      <PopoverTrigger asChild>
-        <Button
-          variant={doubtful ? "destructive" : "outline"}
-          className={cn(!doubtful && "text-amber-700 hover:text-amber-800")}
-        >
-          <ShieldAlert className="mr-2 h-4 w-4" />
-          {doubtful ? "Marked doubtful" : "Mark doubtful"}
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 space-y-3">
-        <div>
-          <p className="text-sm font-medium">Mark candidate as doubtful</p>
-          <p className="text-xs text-muted-foreground">
-            Flag a suspected cheater so the team knows before a manual round. Visible to your
-            team only; it doesn&apos;t change the score or status.
-          </p>
-        </div>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Mark candidate as doubtful</DialogTitle>
+          <DialogDescription>
+            Flag a suspected cheater so the team knows before a manual round. Visible to your team only; it doesn&apos;t change
+            the score or status.
+          </DialogDescription>
+        </DialogHeader>
         <Textarea
           value={remark}
           onChange={(e) => setRemark(e.target.value)}
           placeholder="Remark, e.g. reading answers off screen, voice mismatch…"
+          aria-label="Remark"
           maxLength={1000}
           rows={4}
         />
-        <div className="flex justify-between gap-2">
+        <DialogFooter className="gap-2 sm:justify-between">
           {doubtful ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={mutation.isLoading}
-              onClick={() => mutation.mutate({ sessionId, doubtful: false })}
-            >
+            <Button variant="ghost" disabled={mutation.isLoading} onClick={() => mutation.mutate({ sessionId, doubtful: false })}>
               Remove mark
             </Button>
           ) : (
             <span />
           )}
-          <Button
-            size="sm"
-            disabled={mutation.isLoading || !remark.trim()}
-            onClick={() => mutation.mutate({ sessionId, doubtful: true, remark: remark.trim() })}
-          >
-            {mutation.isLoading && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
+          <Button disabled={mutation.isLoading || !remark.trim()} onClick={() => mutation.mutate({ sessionId, doubtful: true, remark: remark.trim() })}>
+            {mutation.isLoading && <Loader2 className="mr-1.5 h-4 w-4 animate-spin motion-reduce:animate-none" />}
             {doubtful ? "Update remark" : "Mark doubtful"}
           </Button>
-        </div>
-      </PopoverContent>
-    </Popover>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -1069,12 +999,18 @@ function SessionDetail({
 
   if (rounds.hasRound2 && rounds.active === 2) {
     return (
-      <div className="space-y-4">
-        <RoundSwitcher state={rounds} onBack={onBack} className="rounded-xl border" />
+      <div className="space-y-5">
+        <div className="no-print">
+          <Button variant="ghost" size="sm" className="-ml-2" onClick={onBack}>
+            <ArrowLeft className="mr-2 h-4 w-4" />
+            Back to Results
+          </Button>
+        </div>
+        <RoundTabs state={rounds} />
         <RoundTwoPanel state={rounds} />
         {candidateId && (
-          <section className="space-y-2 rounded-xl border bg-card p-4">
-            <h4 className="text-sm font-semibold">All rounds</h4>
+          <section className="space-y-2 border-t pt-5">
+            <h2 className="text-base font-semibold">All rounds</h2>
             <NextRoundsPanel candidateId={candidateId} candidateName={summary.data?.participantName} />
           </section>
         )}
@@ -1090,7 +1026,7 @@ function SessionDetail({
         candidateName={summary.data?.participantName}
         sessionApproved={r1Facts.decision === "approved"}
       />
-      {rounds.hasRound2 && <RoundSwitcher state={rounds} className="mb-4 rounded-xl border" />}
+      {rounds.hasRound2 && <RoundTabs state={rounds} className="mb-5" />}
       <ResizableSplit
         open={cvOpen && !!candidateId}
         storageKey="resiliencesoft-interview-ai:session-cv-panel-pct:v2"
@@ -1162,6 +1098,8 @@ function SessionDetailBody({
   const [retranscribing, setRetranscribing] = useState(false);
   const [showRetranscribeConfirm, setShowRetranscribeConfirm] = useState(false);
   const [showEndConfirm, setShowEndConfirm] = useState(false);
+  const [errorLogOpen, setErrorLogOpen] = useState(false);
+  const [doubtfulOpen, setDoubtfulOpen] = useState(false);
   const [transcriptOpen, setTranscriptOpen] = useState(true);
   const [transcriptCopied, setTranscriptCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -1503,6 +1441,18 @@ function SessionDetailBody({
   );
 
   const report = useMemo(() => buildReportData(summary.data), [summary.data]);
+  const hasCodeSnippets = (summary.data?.messages ?? []).some((m: { contentType?: string }) => m.contentType === "CODE");
+  const jump = [
+    report.summary && { id: "summary", label: "Summary" },
+    (report.strengths.length > 0 || report.concerns.length > 0) && { id: "strengths", label: "Strengths and concerns" },
+    report.criteria.length > 0 && { id: "skills", label: "Skills and competencies" },
+    report.coding.length > 0 && { id: "coding", label: "Coding round" },
+    report.questions.length > 0 && { id: "questions", label: "Question by question" },
+    { id: "integrity", label: "Integrity and anti-cheat" },
+    hasCodeSnippets && { id: "snippets", label: "Code snippets" },
+    !!summary.data?.audioRecordingUrl && { id: "recording", label: "Recording" },
+    { id: "transcript", label: "Transcript" },
+  ].filter((j): j is JumpItem => !!j);
   const transcriptMessages = useMemo(() => {
     const msgs = (summary.data?.messages ?? []) as {
       id: string;
@@ -1577,9 +1527,9 @@ function SessionDetailBody({
           </div>
         </div>
       )}
-      {/* Top bar */}
+      {/* Top bar: back, the everyday tools, and the rest behind "More" */}
       <div className="flex flex-wrap items-center justify-between gap-3 no-print">
-        <Button variant="outline" onClick={onBack}>
+        <Button variant="ghost" size="sm" className="-ml-2" onClick={onBack}>
           <ArrowLeft className="mr-2 h-4 w-4" />
           Back to Results
         </Button>
@@ -1589,32 +1539,6 @@ function SessionDetailBody({
             prompt={`Summarize session ${sessionId} — scores, candidate strengths, gaps, and any errors.`}
             extraContext={{ sessionId }}
           />
-          <SessionErrorLogButton sessionId={sessionId} />
-          {canDecide && <DoubtfulMark sessionId={sessionId} doubtful={summary.data?.doubtful} />}
-          {canDecide && <MediaReviewActions
-            sessionId={sessionId}
-            candidateId={summary.data?.candidateId}
-            status={(summary.data as { mediaReviewStatus?: string } | undefined)?.mediaReviewStatus}
-            expiresAt={(summary.data as { mediaExpiresAt?: string | null } | undefined)?.mediaExpiresAt}
-            clearedAt={(summary.data as { mediaClearedAt?: string | null } | undefined)?.mediaClearedAt}
-            rejectReason={(summary.data as { rejectReason?: string | null } | undefined)?.rejectReason}
-            rejectTags={(summary.data as { rejectTags?: string[] | null } | undefined)?.rejectTags}
-            candidateName={summary.data?.participantName}
-          />}
-          {canRetranscribe && !captureFailure && (
-            <Button
-              variant="outline"
-              onClick={() => setShowRetranscribeConfirm(true)}
-              disabled={retranscribing}
-            >
-              {retranscribing ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <Mic className="mr-2 h-4 w-4" />
-              )}
-              {retranscribing ? "Re-transcribing..." : "Re-transcribe from recording"}
-            </Button>
-          )}
           {summary.data?.candidateId && (
             <Button
               variant={cvOpen ? "secondary" : "outline"}
@@ -1627,47 +1551,58 @@ function SessionDetailBody({
             </Button>
           )}
           {hasReport && (
-            <Button onClick={() => setPdfBuilderOpen(true)}>
-              <Settings2 className="mr-2 h-4 w-4" />
-              Customize PDF
-            </Button>
-          )}
-          {hasReport && (
-            <Button
-              variant="outline"
-              title="Quick export of the on-screen report"
-              onClick={handleExportPDF}
-              disabled={exporting}
-              className="relative overflow-hidden"
-            >
-              {exporting && (
-                <div
-                  className="absolute inset-0 bg-primary/10 transition-all duration-300 ease-out"
-                  style={{ width: `${exportPercent}%` }}
-                />
-              )}
-              <span className="relative flex items-center">
-                {exporting ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                ) : (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" disabled={exporting}>
+                  {exporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" /> : <FileDown className="mr-2 h-4 w-4" />}
+                  {exporting ? `${exportProgress || "Exporting..."} ${exportPercent}%` : "Export"}
+                  {!exporting && <ChevronDown className="ml-1.5 h-4 w-4" aria-hidden />}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => setPdfBuilderOpen(true)}>
+                  <Settings2 className="mr-2 h-4 w-4" />
+                  Customize PDF
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void handleExportPDF()}>
                   <FileDown className="mr-2 h-4 w-4" />
-                )}
-                {exporting ? exportProgress || "Exporting..." : "Quick export"}
-              </span>
-            </Button>
+                  Quick export of this page
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="icon" aria-label="More actions">
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => setErrorLogOpen(true)}>Error log</DropdownMenuItem>
+              {canDecide && (
+                <DropdownMenuItem onSelect={() => setDoubtfulOpen(true)}>
+                  {summary.data?.doubtful ? "Edit doubtful mark" : "Mark as doubtful"}
+                </DropdownMenuItem>
+              )}
+              {canRetranscribe && !captureFailure && (
+                <DropdownMenuItem disabled={retranscribing} onSelect={() => setShowRetranscribeConfirm(true)}>
+                  {retranscribing ? "Re-transcribing..." : "Re-transcribe from recording"}
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
       {summary.isLoading ? (
         <Skeleton className="h-96" />
       ) : (
-        <>
+        <div className={cn("grid gap-6", !cvOpen && "xl:grid-cols-[minmax(0,1fr)_16rem]")}>
           {/* Report area — this div is captured for PDF */}
           <div
             ref={reportRef}
             className={cn(
-              "space-y-6 bg-background",
+              "min-w-0 space-y-6 bg-background",
               pdfCapture && "pdf-capture",
             )}
           >
@@ -1686,7 +1621,7 @@ function SessionDetailBody({
                   {canRetranscribe && (
                     <Button size="sm" onClick={handleRetranscribe} disabled={retranscribing}>
                       {retranscribing ? (
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" />
                       ) : (
                         <Mic className="mr-2 h-4 w-4" />
                       )}
@@ -1745,22 +1680,21 @@ function SessionDetailBody({
             )}
 
             <ReportSummary data={report} />
+            <ReportStrengths data={report} />
             <ReportSkills data={report} />
             <ReportCoding data={report} />
-            <ReportStrengths data={report} />
 
             <ReportQuestions data={report} />
 
             {/* Research Findings */}
             {researchFindings.length > 0 && (
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <Search className="h-4 w-4" />
+              <RCard>
+                <RCardHeader>
+                  <RCardTitle className="flex items-center gap-2">
                     Research Findings
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-6">
+                  </RCardTitle>
+                </RCardHeader>
+                <RCardContent className="space-y-6">
                   {researchFindings.map((rf, i) => (
                     <div key={i} className="space-y-3 rounded-lg border p-4">
                       <p className="text-sm font-medium">{rf.question}</p>
@@ -1798,8 +1732,8 @@ function SessionDetailBody({
                       )}
                     </div>
                   ))}
-                </CardContent>
-              </Card>
+                </RCardContent>
+              </RCard>
             )}
 
             {/* Tone & Communication */}
@@ -1807,19 +1741,18 @@ function SessionDetailBody({
               (toneAnalysis.details ||
                 (toneAnalysis.segments &&
                   toneAnalysis.segments.length > 0)) && (
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Volume2 className="h-4 w-4" />
+                <RCard>
+                  <RCardHeader>
+                    <RCardTitle className="flex items-center gap-2">
                       Tone &amp; Communication
                       {toneAnalysis.overall && (
                         <Badge variant="outline" className="ml-auto capitalize">
                           {toneAnalysis.overall}
                         </Badge>
                       )}
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
+                    </RCardTitle>
+                  </RCardHeader>
+                  <RCardContent className="space-y-4">
                     {toneAnalysis.details && (
                       <p className="text-sm leading-relaxed text-muted-foreground">
                         {toneAnalysis.details}
@@ -1867,8 +1800,8 @@ function SessionDetailBody({
                           ))}
                         </div>
                       )}
-                  </CardContent>
-                </Card>
+                  </RCardContent>
+                </RCard>
               )}
 
             {/* Key Insights + Themes + Sentiment */}
@@ -1877,7 +1810,7 @@ function SessionDetailBody({
               sentimentData) && (
               <div className="grid gap-6 md:grid-cols-3">
                 {keyInsights.length > 0 && (
-                  <Card
+                  <RCard
                     className={
                       !sentimentData &&
                       (!summary.data?.themes ||
@@ -1886,31 +1819,29 @@ function SessionDetailBody({
                         : ""
                     }
                   >
-                    <CardHeader>
-                      <CardTitle className="flex items-center gap-2">
-                        <Lightbulb className="h-4 w-4" />
+                    <RCardHeader>
+                      <RCardTitle className="flex items-center gap-2">
                         Key Insights
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent>
+                      </RCardTitle>
+                    </RCardHeader>
+                    <RCardContent>
                       <ul className="list-disc space-y-1.5 pl-4 text-sm">
                         {keyInsights.map((insight, i) => (
                           <li key={i}>{String(insight)}</li>
                         ))}
                       </ul>
-                    </CardContent>
-                  </Card>
+                    </RCardContent>
+                  </RCard>
                 )}
 
                 {summary.data?.themes && summary.data.themes.length > 0 && (
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="flex items-center gap-2">
-                        <Tags className="h-4 w-4" />
+                  <RCard>
+                    <RCardHeader>
+                      <RCardTitle className="flex items-center gap-2">
                         Themes
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent>
+                      </RCardTitle>
+                    </RCardHeader>
+                    <RCardContent>
                       <div className="flex flex-wrap gap-2">
                         {summary.data.themes.map((theme: string) => (
                           <Badge key={theme} variant="outline">
@@ -1918,14 +1849,14 @@ function SessionDetailBody({
                           </Badge>
                         ))}
                       </div>
-                    </CardContent>
-                  </Card>
+                    </RCardContent>
+                  </RCard>
                 )}
 
                 {sentimentData && (
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="flex items-center justify-between">
+                  <RCard>
+                    <RCardHeader>
+                      <RCardTitle className="flex items-center justify-between">
                         <span className="flex items-center gap-2">
                           <SmilePlus className="h-4 w-4" />
                           Sentiment
@@ -1943,16 +1874,16 @@ function SessionDetailBody({
                         >
                           {sentimentData.overall ?? "N/A"}
                         </Badge>
-                      </CardTitle>
-                    </CardHeader>
+                      </RCardTitle>
+                    </RCardHeader>
                     {sentimentData.details && (
-                      <CardContent>
+                      <RCardContent>
                         <p className="text-sm text-muted-foreground">
                           {sentimentData.details}
                         </p>
-                      </CardContent>
+                      </RCardContent>
                     )}
-                  </Card>
+                  </RCard>
                 )}
               </div>
             )}
@@ -1965,18 +1896,17 @@ function SessionDetailBody({
               );
               if (!whiteboardMsgs || whiteboardMsgs.length === 0) return null;
               return (
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <PenLine className="h-4 w-4" />
+                <RCard>
+                  <RCardHeader>
+                    <RCardTitle className="flex items-center gap-2">
                       Whiteboard
                       <Badge variant="secondary" className="ml-1 font-normal">
                         {whiteboardMsgs.length}{" "}
                         {whiteboardMsgs.length === 1 ? "drawing" : "drawings"}
                       </Badge>
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
+                    </RCardTitle>
+                  </RCardHeader>
+                  <RCardContent>
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                       {whiteboardMsgs.map((msg: any) => {
                         const label = (
@@ -2021,8 +1951,8 @@ function SessionDetailBody({
                         );
                       })}
                     </div>
-                  </CardContent>
-                </Card>
+                  </RCardContent>
+                </RCard>
               );
             })()}
 
@@ -2032,13 +1962,13 @@ function SessionDetailBody({
               signals={summary.data?.integritySignals}
             />
             {strikeEvents.length > 0 && (
-              <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <Camera className="h-4 w-4 text-amber-600" /> Strike evidence
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
+              <RCard>
+                <RCardHeader className="pb-3">
+                  <RCardTitle className="flex items-center gap-2 text-base">
+                    Strike evidence
+                  </RCardTitle>
+                </RCardHeader>
+                <RCardContent>
                   <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                     {strikeEvents.map((v, i) => {
                       const label = STRIKE_LABEL[v.type] ?? v.type;
@@ -2068,7 +1998,7 @@ function SessionDetailBody({
                                   No webcam
                                 </div>
                               )}
-                              <p className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                              <p className="px-2 py-1 text-xs text-muted-foreground">
                                 Webcam
                               </p>
                             </div>
@@ -2098,7 +2028,7 @@ function SessionDetailBody({
                                     : "No screen share"}
                                 </div>
                               )}
-                              <p className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                              <p className="px-2 py-1 text-xs text-muted-foreground">
                                 Shared screen
                               </p>
                             </div>
@@ -2132,8 +2062,8 @@ function SessionDetailBody({
                       );
                     })}
                   </div>
-                </CardContent>
-              </Card>
+                </RCardContent>
+              </RCard>
             )}
 
             {/* Code Snippets */}
@@ -2178,23 +2108,22 @@ function SessionDetailBody({
               };
 
               return (
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Code2 className="h-4 w-4" />
+                <RCard id="snippets">
+                  <RCardHeader>
+                    <RCardTitle className="flex items-center gap-2">
                       Code Snippets
                       <Badge variant="secondary" className="ml-1 font-normal">
                         {codeMsgs.length}{" "}
                         {codeMsgs.length === 1 ? "snippet" : "snippets"}
                       </Badge>
-                    </CardTitle>
+                    </RCardTitle>
                     {codeEvaluations.length === 0 && (
                       <p className="text-xs text-muted-foreground">
                         Regenerate the report to attach question, expected approach, and level-calibrated review for each snippet.
                       </p>
                     )}
-                  </CardHeader>
-                  <CardContent className="space-y-6">
+                  </RCardHeader>
+                  <RCardContent className="space-y-6">
                     {codeMsgs.map((msg: any) => {
                       const data = msg.whiteboardData as Record<
                         string,
@@ -2226,7 +2155,7 @@ function SessionDetailBody({
                             </div>
                             {ev?.question && (
                               <div>
-                                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                <p className="mb-1 text-xs font-medium text-muted-foreground">
                                   Question asked
                                 </p>
                                 <p className="text-sm">{ev.question}</p>
@@ -2234,7 +2163,7 @@ function SessionDetailBody({
                             )}
                             {ev?.candidateAnswer && (
                               <div>
-                                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                <p className="mb-1 text-xs font-medium text-muted-foreground">
                                   What they answered
                                 </p>
                                 <p className="text-sm text-muted-foreground italic">
@@ -2244,7 +2173,7 @@ function SessionDetailBody({
                             )}
                             {ev?.expectedApproach && (
                               <div>
-                                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                <p className="mb-1 text-xs font-medium text-muted-foreground">
                                   Expected approach (for their level)
                                 </p>
                                 <p className="text-sm whitespace-pre-wrap">{ev.expectedApproach}</p>
@@ -2252,7 +2181,7 @@ function SessionDetailBody({
                             )}
                             {ev?.evaluation && (
                               <div>
-                                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                <p className="mb-1 text-xs font-medium text-muted-foreground">
                                   AI review
                                 </p>
                                 <p className="text-sm whitespace-pre-wrap">{ev.evaluation}</p>
@@ -2260,7 +2189,7 @@ function SessionDetailBody({
                             )}
                             {ev?.whatWentWrong && ev.whatWentWrong.length > 0 && (
                               <div>
-                                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                <p className="mb-1 text-xs font-medium text-muted-foreground">
                                   What went wrong (vs their level)
                                 </p>
                                 <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
@@ -2321,24 +2250,23 @@ function SessionDetailBody({
                         </div>
                       );
                     })}
-                  </CardContent>
-                </Card>
+                  </RCardContent>
+                </RCard>
               );
             })()}
 
             {/* Audio Recording */}
             {summary.data?.audioRecordingUrl && (
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <Mic className="h-4 w-4" />
+              <RCard id="recording">
+                <RCardHeader>
+                  <RCardTitle className="flex items-center gap-2">
                     Audio Recording
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-2">
+                  </RCardTitle>
+                </RCardHeader>
+                <RCardContent className="space-y-2">
                   {!audioCanPlay && !audioFailed && (
                     <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
                       Loading recording…
                     </p>
                   )}
@@ -2370,23 +2298,22 @@ function SessionDetailBody({
                       if (url) void recordingFailureReason(url).then(setAudioFailReason);
                     }}
                   />
-                </CardContent>
-              </Card>
+                </RCardContent>
+              </RCard>
             )}
             {!summary.data?.audioRecordingUrl && !summary.data?.mediaClearedAt && summary.data?.status === "COMPLETED" && (
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <Mic className="h-4 w-4" />
+              <RCard>
+                <RCardHeader>
+                  <RCardTitle className="flex items-center gap-2 text-base">
                     Audio Recording
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
+                  </RCardTitle>
+                </RCardHeader>
+                <RCardContent>
                   <p className="text-sm text-muted-foreground">
                     No recording was saved for this session. New interviews always capture mic + AI audio when the session ends cleanly.
                   </p>
-                </CardContent>
-              </Card>
+                </RCardContent>
+              </RCard>
             )}
 
             {/* Screenshots */}
@@ -2407,10 +2334,9 @@ function SessionDetailBody({
                 (s) => s.type === "screen",
               );
               return (
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex flex-wrap items-center gap-2">
-                      <Camera className="h-4 w-4" />
+                <RCard>
+                  <RCardHeader>
+                    <RCardTitle className="flex flex-wrap items-center gap-2">
                       Interview Screenshots
                       <Badge variant="secondary" className="ml-1 font-normal">
                         {screenshots.length}{" "}
@@ -2424,9 +2350,9 @@ function SessionDetailBody({
                           Mobile Browser Mode (Tab/Focus Proctoring Active)
                         </Badge>
                       )}
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
+                    </RCardTitle>
+                  </RCardHeader>
+                  <RCardContent className="space-y-4">
                     {cameraShots.length > 0 && (
                       <div>
                         <p className="mb-2 flex items-center gap-1.5 text-sm font-medium text-muted-foreground">
@@ -2505,58 +2431,48 @@ function SessionDetailBody({
                         </div>
                       </div>
                     )}
-                  </CardContent>
-                </Card>
+                  </RCardContent>
+                </RCard>
               );
             })()}
 
             {/* Transcript — collapsible (forced open during PDF export) */}
-            <Card>
-              <CardHeader
-                className="cursor-pointer select-none"
-                onClick={() => setTranscriptOpen((prev) => !prev)}
-              >
-                <div className="flex items-center justify-between">
-                  <CardTitle className="flex items-center gap-2">
-                    <MessageCircle className="h-4 w-4" />
-                    Transcript
-                    <Badge variant="secondary" className="ml-1 font-normal">
-                      {transcriptMessages.length} messages
-                    </Badge>
-                    {transcriptFromRecording && (
-                      <span className="text-xs font-normal text-muted-foreground">
-                        Candidate answers rebuilt from recording
-                      </span>
-                    )}
-                  </CardTitle>
-                  {!pdfCapture && (
-                    <div className="flex items-center gap-2">
-                      {transcriptMessages.length > 0 && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="no-print h-8 gap-1.5"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void copyTranscript();
-                          }}
-                        >
-                          {transcriptCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                          {transcriptCopied ? "Copied" : "Copy"}
-                        </Button>
+            <RCard id="transcript">
+              <RCardHeader>
+                <div className="flex items-center justify-between gap-3">
+                  <RCardTitle className="min-w-0">
+                    <button
+                      type="button"
+                      aria-expanded={transcriptOpen || pdfCapture}
+                      aria-controls="report-transcript-body"
+                      onClick={() => setTranscriptOpen((prev) => !prev)}
+                      className="-ml-1 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-sm px-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      Transcript
+                      <Badge variant="secondary" className="font-normal">
+                        {transcriptMessages.length} messages
+                      </Badge>
+                      {transcriptFromRecording && (
+                        <span className="text-xs font-normal text-muted-foreground">Candidate answers rebuilt from recording</span>
                       )}
-                      {transcriptOpen ? (
-                        <ChevronUp className="h-4 w-4 text-muted-foreground" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4 text-muted-foreground" />
-                      )}
-                    </div>
+                      {!pdfCapture &&
+                        (transcriptOpen ? (
+                          <ChevronUp className="h-4 w-4 text-muted-foreground" aria-hidden />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 text-muted-foreground" aria-hidden />
+                        ))}
+                    </button>
+                  </RCardTitle>
+                  {!pdfCapture && transcriptMessages.length > 0 && (
+                    <Button type="button" variant="outline" size="sm" className="no-print h-8 gap-1.5" onClick={() => void copyTranscript()}>
+                      {transcriptCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {transcriptCopied ? "Copied" : "Copy"}
+                    </Button>
                   )}
                 </div>
-              </CardHeader>
+              </RCardHeader>
               {(transcriptOpen || pdfCapture) && (
-                <CardContent>
+                <RCardContent id="report-transcript-body">
                   <div className={pdfCapture ? "space-y-4" : ""}>
                     {transcriptMessages.length === 0 ? (
                       <p className="py-8 text-center text-muted-foreground">
@@ -2616,12 +2532,34 @@ function SessionDetailBody({
                       </div>
                     )}
                   </div>
-                </CardContent>
+                </RCardContent>
               )}
-            </Card>
+            </RCard>
           </div>
-        </>
+
+          <SessionRail
+            className={cn("order-first", !cvOpen && "xl:sticky xl:top-4 xl:order-none xl:self-start")}
+            jump={jump}
+            decision={
+              canDecide ? (
+                <MediaReviewActions
+                  sessionId={sessionId}
+                  candidateId={summary.data?.candidateId}
+                  status={(summary.data as { mediaReviewStatus?: string } | undefined)?.mediaReviewStatus}
+                  expiresAt={(summary.data as { mediaExpiresAt?: string | null } | undefined)?.mediaExpiresAt}
+                  clearedAt={(summary.data as { mediaClearedAt?: string | null } | undefined)?.mediaClearedAt}
+                  rejectReason={(summary.data as { rejectReason?: string | null } | undefined)?.rejectReason}
+                  rejectTags={(summary.data as { rejectTags?: string[] | null } | undefined)?.rejectTags}
+                  candidateName={summary.data?.participantName}
+                />
+              ) : undefined
+            }
+          />
+        </div>
       )}
+
+      <SessionErrorLogButton sessionId={sessionId} open={errorLogOpen} onOpenChange={setErrorLogOpen} hideTrigger />
+      <DoubtfulMark sessionId={sessionId} doubtful={summary.data?.doubtful} open={doubtfulOpen} onOpenChange={setDoubtfulOpen} />
 
       <PdfBuilderDialog
         open={pdfBuilderOpen}

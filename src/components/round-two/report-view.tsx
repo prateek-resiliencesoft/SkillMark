@@ -4,7 +4,13 @@ import { ExpandableText, ScoreChip, ScoreGauge } from "@/components/report/repor
 import { PanelVsAi } from "@/components/round-two/scorecard-panel";
 import { RecommendationBadge } from "@/components/round-two/status-badge";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+// Ruled sections instead of boxed cards, matching the Round 1 report.
+import {
+  RCard as Card,
+  RCardContent as CardContent,
+  RCardHeader as CardHeader,
+  RCardTitle as CardTitle,
+} from "@/components/report/report-section";
 import { scoreColor, toBullets } from "@/lib/report-data";
 import { buildRubricComparison } from "@/lib/round-two/scorecard";
 import type { RoundTwoReport, StyleMetrics } from "@/lib/round-two/types";
@@ -276,9 +282,9 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
       )}
 
       {/* Hero: Overall gauge, recommendation, confidence meter & executive summary */}
-      <Card className="overflow-hidden">
-        <div className="bg-gradient-to-br from-primary/10 via-background to-background">
-          <CardContent className="flex flex-col gap-6 p-6 md:flex-row md:items-center">
+      <Card className="border-t-0 pt-0">
+        <div className="space-y-4">
+          <CardContent className="flex flex-col gap-6 md:flex-row md:items-center">
             <div className="min-w-0 flex-1 space-y-3">
               <div className="flex flex-wrap items-center gap-2.5">
                 {report.insufficientEvidence ? (
@@ -323,7 +329,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
           </CardContent>
 
           {b && (b.questions != null || b.criteria != null || b.coding != null) && (
-            <div className="border-t bg-background/60 px-6 py-4">
+            <div className="border-t pt-4">
               <div className="flex flex-wrap gap-3">
                 <BreakdownPill label="Questions avg" value={b.questions} />
                 <BreakdownPill label="Skills avg" value={b.criteria} />
@@ -340,7 +346,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
       {/* Panel rubric (1-5) with Panel vs AI radar visualization */}
       {hasPanelRubric && (
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Layers className="h-4 w-4 text-primary" aria-hidden />
               Panel rubric · 1–5
@@ -392,7 +398,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
       {/* Job Skills (1-10) — Radar + color-coded bars like Round 1 */}
       {!!report.criteriaEvaluations?.length && (
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Target className="h-4 w-4 text-primary" aria-hidden />
               Job Skills · 1–10
@@ -457,8 +463,8 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
       {/* Strengths & Concerns — tinted cards with semantic icons like Round 1 */}
       {(report.strengths.length > 0 || report.concerns.length > 0) && (
         <div className="grid gap-4 md:grid-cols-2">
-          <Card className="h-full border-green-200 dark:border-green-900">
-            <CardHeader className="pb-3">
+          <Card className="h-full">
+            <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
                 <ThumbsUp className="h-4 w-4 text-green-600" aria-hidden />
                 Strengths
@@ -481,8 +487,8 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
             </CardContent>
           </Card>
 
-          <Card className="h-full border-amber-200 dark:border-amber-900">
-            <CardHeader className="pb-3">
+          <Card className="h-full">
+            <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
                 <TriangleAlert className="h-4 w-4 text-amber-600" aria-hidden />
                 Concerns
@@ -510,7 +516,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
       {/* Question by question — collapsible rows with score chips & verified quotes like Round 1 */}
       {report.questions.length > 0 && (
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2 text-base">
                 <HelpCircle className="h-4 w-4 text-primary" aria-hidden />
@@ -530,7 +536,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
                   <button
                     type="button"
                     onClick={toggleAllQuestions}
-                    className="font-medium text-primary hover:underline"
+                    className="rounded-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {allOpen ? "Collapse all" : "Expand all"}
                   </button>
@@ -547,7 +553,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
                     type="button"
                     onClick={() => toggleQuestion(i)}
                     aria-expanded={isOpen}
-                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/50"
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     <span className="min-w-0 flex-1 text-sm font-medium">
                       <span className="mr-1.5 text-muted-foreground tabular-nums">Q{i + 1}.</span>
@@ -555,7 +561,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
                     </span>
                     <ScoreChip score={Number(q.score.toFixed(1))} />
                     <ChevronDown
-                      className={cn("h-4 w-4 shrink-0 text-muted-foreground transition-transform", isOpen && "rotate-180")}
+                      className={cn("h-4 w-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none", isOpen && "rotate-180")}
                       aria-hidden
                     />
                   </button>
@@ -609,7 +615,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
       {/* Coding (shared editor) */}
       {!!report.codeEvaluations?.length && (
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Code2 className="h-4 w-4 text-primary" aria-hidden />
               Coding (shared editor)
@@ -677,7 +683,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
       {/* Whiteboard */}
       {!!report.whiteboardEvaluations?.length && (
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <PenTool className="h-4 w-4 text-primary" aria-hidden />
               Whiteboard
@@ -721,7 +727,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
         report.sentiment ||
         report.toneAnalysis) && (
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Sparkles className="h-4 w-4 text-primary" aria-hidden />
               Insights
@@ -789,7 +795,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
       {/* Round 1 vs Round 2 comparison + Speaking style visual bars */}
       <div className="grid gap-4 md:grid-cols-2">
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader>
             <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
               <span className="flex items-center gap-2">
                 <GitCompare className="h-4 w-4 text-primary" aria-hidden />
@@ -829,7 +835,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
         </Card>
 
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Mic className="h-4 w-4 text-primary" aria-hidden />
               Speaking style (signals only)
@@ -853,7 +859,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
       {/* Panel summary */}
       {report.panel.length > 0 && (
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Users className="h-4 w-4 text-primary" aria-hidden />
               Panel
@@ -916,7 +922,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
       {/* Integrity and evidence basis */}
       {!!report.integrity?.notes.length && (
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               {report.integrity.snapshotCount > 0 ? (
                 <ShieldCheck className="h-4 w-4 text-green-600" aria-hidden />
