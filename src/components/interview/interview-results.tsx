@@ -23,7 +23,7 @@ import { roundTwoCta } from "@/lib/round-two/create-cta";
 import { RoundTwoPanel, useCandidateRounds } from "@/components/candidates/round-details";
 import { RoundTabs } from "@/components/session/round-tabs";
 import { SessionRail, type JumpItem } from "@/components/session/session-rail";
-import { RCard, RCardContent, RCardHeader, RCardTitle } from "@/components/report/report-section";
+import { RCard, RCardContent, RCardHeader, RCardTitle, ReportSection } from "@/components/report/report-section";
 import { NextRoundsPanel } from "@/components/rounds/next-rounds-panel";
 import { getSessionOverallScore } from "@/lib/session-score";
 import {
@@ -111,7 +111,7 @@ import {
   X,
 } from "lucide-react";
 import { responseErrorMessage } from "@/lib/fetch-json";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 interface QuestionEvaluation {
   question: string;
   score: number;
@@ -997,24 +997,70 @@ function SessionDetail({
   // Without "Manage next rounds" the Round 2 switcher/report stay hidden (Round 1 only).
   const rounds = canPerm("round2.manage", false) ? roundsState : { ...roundsState, hasRound2: false };
 
+  // Same frame for every round: toolbar, round tabs, then the round's content beside the sticky rail.
+  const cvSplit = (children: ReactNode) => (
+    <ResizableSplit
+      open={cvOpen && !!candidateId}
+      storageKey="resiliencesoft-interview-ai:session-cv-panel-pct:v2"
+      defaultPanelPct={42}
+      minPanelPct={28}
+      maxPanelPct={75}
+      panel={
+        candidateId ? (
+          <CvViewerPanel
+            key={candidateId}
+            candidateId={candidateId}
+            candidateName={summary.data?.participantName}
+            onClose={() => setCvOpen(false)}
+          />
+        ) : null
+      }
+    >
+      {children}
+    </ResizableSplit>
+  );
+
   if (rounds.hasRound2 && rounds.active === 2) {
-    return (
-      <div className="space-y-5">
-        <div className="no-print">
+    return cvSplit(
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 no-print">
           <Button variant="ghost" size="sm" className="-ml-2" onClick={onBack}>
             <ArrowLeft className="mr-2 h-4 w-4" />
             Back to Results
           </Button>
+          {candidateId && (
+            <Button
+              variant={cvOpen ? "secondary" : "outline"}
+              onClick={() => setCvOpen((v) => !v)}
+              aria-pressed={cvOpen}
+              title={cvOpen ? "Hide the candidate's CV" : "Show the candidate's CV beside the report"}
+            >
+              <FileText className="mr-2 h-4 w-4" />
+              {cvOpen ? "Hide CV" : "Show CV"}
+            </Button>
+          )}
         </div>
         <RoundTabs state={rounds} />
-        <RoundTwoPanel state={rounds} />
-        {candidateId && (
-          <section className="space-y-2 border-t pt-5">
-            <h2 className="text-base font-semibold">All rounds</h2>
-            <NextRoundsPanel candidateId={candidateId} candidateName={summary.data?.participantName} />
-          </section>
-        )}
-      </div>
+        <div className={cn("grid gap-6", !cvOpen && "xl:grid-cols-[minmax(0,1fr)_16rem]")}>
+          <div className="min-w-0 space-y-6">
+            <div id="report-round-two" className="scroll-mt-4">
+              <RoundTwoPanel state={rounds} />
+            </div>
+            {candidateId && (
+              <ReportSection id="all-rounds" title="All rounds">
+                <NextRoundsPanel candidateId={candidateId} candidateName={summary.data?.participantName} />
+              </ReportSection>
+            )}
+          </div>
+          <SessionRail
+            className={cn("order-first", !cvOpen && "xl:sticky xl:top-4 xl:order-none xl:self-start")}
+            jump={[
+              { id: "round-two", label: "Round 2 report" },
+              ...(candidateId ? [{ id: "all-rounds", label: "All rounds" }] : []),
+            ]}
+          />
+        </div>
+      </div>,
     );
   }
 
@@ -1026,31 +1072,15 @@ function SessionDetail({
         candidateName={summary.data?.participantName}
         sessionApproved={r1Facts.decision === "approved"}
       />
-      {rounds.hasRound2 && <RoundTabs state={rounds} className="mb-5" />}
-      <ResizableSplit
-        open={cvOpen && !!candidateId}
-        storageKey="resiliencesoft-interview-ai:session-cv-panel-pct:v2"
-        defaultPanelPct={42}
-        minPanelPct={28}
-        maxPanelPct={75}
-        panel={
-          candidateId ? (
-            <CvViewerPanel
-              key={candidateId}
-              candidateId={candidateId}
-              candidateName={summary.data?.participantName}
-              onClose={() => setCvOpen(false)}
-            />
-          ) : null
-        }
-      >
+      {cvSplit(
         <SessionDetailBody
           sessionId={sessionId}
           onBack={onBack}
           cvOpen={cvOpen}
           onToggleCv={() => setCvOpen((v) => !v)}
-        />
-      </ResizableSplit>
+          roundTabs={rounds.hasRound2 ? <RoundTabs state={rounds} /> : null}
+        />,
+      )}
     </>
   );
 }
@@ -1060,11 +1090,14 @@ function SessionDetailBody({
   onBack,
   cvOpen,
   onToggleCv,
+  roundTabs,
 }: {
   sessionId: string;
   onBack: () => void;
   cvOpen: boolean;
   onToggleCv: () => void;
+  /** Round switcher, shown under the toolbar (same place as on the other rounds). */
+  roundTabs?: ReactNode;
 }) {
   const { toast } = useToast();
   const { currentOrg } = useOrg();
@@ -1593,6 +1626,8 @@ function SessionDetailBody({
           </DropdownMenu>
         </div>
       </div>
+
+      {roundTabs}
 
       {summary.isLoading ? (
         <Skeleton className="h-96" />
