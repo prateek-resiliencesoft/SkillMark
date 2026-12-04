@@ -8,6 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useRefreshRounds } from "@/hooks/use-refresh-rounds";
 import { useToast } from "@/hooks/use-toast";
 import type { QuestionPlanItem } from "@/lib/round-two/types";
 import { trpc } from "@/lib/trpc/client";
@@ -65,6 +66,7 @@ export function AiRoundEditor({
 }) {
   const { toast } = useToast();
   const utils = trpc.useUtils();
+  const refreshRounds = useRefreshRounds();
   const [roundId, setRoundId] = useState<string | null>(resumeId ?? null);
   const [roundNumber, setRoundNumber] = useState<number | null>(null);
   const [mode, setMode] = useState<Mode>("fixed");
@@ -80,10 +82,7 @@ export function AiRoundEditor({
   const timeline = trpc.rounds.timeline.useQuery({ candidateId });
 
   const done = () => {
-    void utils.rounds.timeline.invalidate({ candidateId });
-    void utils.rounds.queue.invalidate();
-    void utils.rounds.list.invalidate();
-    void utils.rounds.pipeline.invalidate();
+    refreshRounds();
   };
 
   const create = trpc.rounds.createAi.useMutation({

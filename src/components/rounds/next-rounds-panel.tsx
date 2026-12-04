@@ -8,11 +8,15 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { roundLabel, type RoundDecision, type RoundKind, type RoundStatus } from "@/lib/rounds/model";
+import { decisionLockReason, roundLabel, type RoundDecision, type RoundKind, type RoundStatus } from "@/lib/rounds/model";
 import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
 import { Bot, Loader2, Plus, Sparkles, Users, Video } from "lucide-react";
 import Link from "next/link";
+import { DecisionActions } from "@/components/rounds/pipeline/decision-actions";
+import { DraftActions } from "@/components/session/next-round-view";
+import { useRefreshRounds } from "@/hooks/use-refresh-rounds";
+import { roundsNeedPolling } from "@/lib/rounds/session-rounds";
 import { useState } from "react";
 
 const STATUS: Record<RoundStatus, { label: string; className: string }> = {
@@ -106,32 +110,102 @@ export function AddNextRoundDialog({
 }
 
 /** All rounds of one candidate: scores, decisions, links, add next round, cross-round summary. */
-export function NextRoundsPanel({ candidateId, candidateName }: { candidateId: string; candidateName?: string | null }) {
-  const { toast } = useToast();
-  const utils = trpc.useUtils();
+export function NextRoundsPanel({
+  candidateId,
+  candidateName,
+  showDecisions = true,
+  onOpenRound,
+}: {
+  candidateId: string;
+  candidateName?: string | null;
+  /** The session screen decides in its rail, so it only lists the rounds here. */
+  showDecisions?: boolean;
+  /** Open a round in place (session screen tabs) instead of following its link. */
+  onOpenRound?: (roundNumber: number) => void;
+}) {
+  const refresh = useRefreshRounds();
   const q = trpc.rounds.timeline.useQuery(
     { candidateId },
-    { refetchInterval: (d) => (d?.rounds.some((r) => r.status === "in_progress" || r.status === "invited") ? 20_000 : false) },
+    { refetchInterval: (d) => (d && roundsNeedPolling(d.rounds) ? 20_000 : false) },
   );
-  const [add, setAdd] = useState(false);
+  const { toast } = useToast();
+  const [add, setAdd] = useState<number | null>(null);
   const [resume, setResume] = useState<string | null>(null);
+  const [resumeManual, setResumeManual] = useState<string | null>(null);
 
-  const refresh = () => {
-    void utils.rounds.timeline.invalidate({ candidateId });
-    void utils.rounds.queue.invalidate();
-    void utils.rounds.list.invalidate();
-  };
-  const onError = (title: string) => (err: { message: string }) => toast({ title, description: err.message, variant: "destructive" });
-  const decide = trpc.rounds.decide.useMutation({ onSuccess: refresh, onError: onError("Couldn't save the decision") });
-  const remove = trpc.rounds.cancelAi.useMutation({ onSuccess: refresh, onError: onError("Couldn't remove the round") });
+  const onError = (title: string) => (err: { message: string }) => (toast({ title, description: err.message, variant: "destructive" }), refresh());
   const extend = trpc.rounds.extendAiInvite.useMutation({ onSuccess: refresh, onError: onError("Couldn't extend the link") });
+  const remove = trpc.rounds.cancelAi.useMutation({ onSuccess: refresh, onError: onError("Couldn't remove the round") });
   const summarise = trpc.rounds.generateSummary.useMutation({ onSuccess: refresh, onError: onError("Couldn't summarise") });
 
+  // Sheets stay mounted while the timeline refetches (a new draft flips canAdd), so they never vanish.
+  const sheets = (
+    <>
+      {add != null && (
+        <AddNextRoundDialog
+          open
+          onOpenChange={(o) => {
+            if (!o) {
+              setAdd(null);
+              refresh();
+            }
+          }}
+          candidateId={candidateId}
+          candidateName={candidateName}
+          sessionId={q.data?.rounds[0]?.sessionId}
+          roundNumber={add}
+        />
+      )}
+      <AiRoundSheet
+        open={!!resume}
+        onOpenChange={(o) => {
+          if (!o) {
+            setResume(null);
+            refresh();
+          }
+        }}
+        candidateId={candidateId}
+        candidateName={candidateName}
+        roundId={resume}
+      />
+      <CreateRoundTwoSheet
+        open={!!resumeManual}
+        onOpenChange={(o) => {
+          if (!o) {
+            setResumeManual(null);
+            refresh();
+          }
+        }}
+        candidateId={candidateId}
+        candidateName={candidateName}
+        resumeRoundTwoId={resumeManual}
+      />
+    </>
+  );
+
   if (q.isLoading) return <Skeleton className="h-32 w-full" />;
-  if (!q.data) return null;
+  if (!q.data) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/40 p-3 text-sm" role="alert">
+        <span className="text-destructive">Rounds didn&apos;t load{q.error ? `: ${q.error.message}` : "."}</span>
+        <Button size="sm" variant="outline" className="h-7" onClick={() => void q.refetch()}>
+          Retry
+        </Button>
+        {sheets}
+      </div>
+    );
+  }
   const { rounds, canManage, canAdd, combinedScore, summary } = q.data;
   const finishedNext = rounds.filter((r) => r.roundNumber >= 2 && (r.status === "completed" || r.status === "ended")).length;
-  const round1 = rounds[0];
+  const latestRejected = rounds[rounds.length - 1]?.decision === "rejected";
+  const draftHost = {
+    canManage,
+    refreshRounds: refresh,
+    openPlanner: (req: { kind: string; roundId?: string | null; roundTwoId?: string | null }) => {
+      if (req.kind === "ai" && req.roundId) setResume(req.roundId);
+      if (req.kind === "manual" && req.roundTwoId) setResumeManual(req.roundTwoId);
+    },
+  };
 
   return (
     <div className="space-y-4">
@@ -171,7 +245,7 @@ export function NextRoundsPanel({ candidateId, candidateName }: { candidateId: s
       <ol className="space-y-2">
         {rounds.map((r) => {
           const finished = r.status === "completed" || r.status === "ended";
-          const decidable = canManage && r.roundNumber >= 2 && r.id && finished && r.decision !== "rejected";
+          const isDraft = r.status === "draft";
           return (
             <li key={r.id ?? "r1"} className="space-y-2 rounded-lg border p-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -187,91 +261,65 @@ export function NextRoundsPanel({ candidateId, candidateName }: { candidateId: s
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                {r.kind === "manual" && r.roundTwoId && (
+                {onOpenRound && r.status !== "cancelled" && (
+                  <Button size="sm" variant="ghost" className="h-7" onClick={() => onOpenRound(r.roundNumber)}>
+                    View round {r.roundNumber}
+                  </Button>
+                )}
+                {!onOpenRound && r.kind === "manual" && r.roundTwoId && !isDraft && (
                   <Button size="sm" variant="ghost" className="h-7" asChild>
                     <Link href={`/round-two/${r.roundTwoId}`}>Open interview</Link>
                   </Button>
                 )}
-                {r.kind === "ai" && r.sessionId && (
+                {!onOpenRound && r.kind === "ai" && r.sessionId && (
                   <Button size="sm" variant="ghost" className="h-7" asChild>
                     <Link href={`/interviews/${r.aiInterviewId ?? q.data.interviewId}/results?session=${r.sessionId}`}>Report</Link>
                   </Button>
                 )}
-                {r.roundNumber === 1 && r.sessionId && (
+                {!onOpenRound && r.roundNumber === 1 && r.sessionId && (
                   <Button size="sm" variant="ghost" className="h-7" asChild>
                     <Link href={`/interviews/${q.data.interviewId}/results?session=${r.sessionId}`}>Report</Link>
                   </Button>
                 )}
-                {canManage && r.kind === "ai" && r.id && r.status === "draft" && (
-                  <Button size="sm" variant="outline" className="h-7" onClick={() => setResume(r.id)}>
-                    Continue draft
-                  </Button>
-                )}
+                {isDraft && r.roundNumber >= 2 && <DraftActions round={r} state={draftHost} />}
                 {canManage && r.kind === "ai" && r.id && (r.status === "invited" || r.status === "expired") && (
-                  <Button size="sm" variant="outline" className="h-7" disabled={extend.isLoading} onClick={() => extend.mutate({ roundId: r.id as string, days: 7 })}>
-                    Extend 7 days
-                  </Button>
-                )}
-                {canManage && r.kind === "ai" && r.id && (r.status === "draft" || r.status === "invited" || r.status === "expired") && (
-                  <Button size="sm" variant="ghost" className="h-7 text-destructive" disabled={remove.isLoading} onClick={() => remove.mutate({ roundId: r.id as string })}>
-                    Remove
-                  </Button>
-                )}
-                {decidable && (
-                  <span className="ml-auto flex gap-1.5">
-                    <Button size="sm" className="h-7" disabled={decide.isLoading || r.decision === "approved"} onClick={() => decide.mutate({ roundId: r.id as string, decision: "approved" })}>
-                      Approve
+                  <>
+                    <Button size="sm" variant="outline" className="h-7" disabled={extend.isLoading} onClick={() => extend.mutate({ roundId: r.id as string, days: 7 })}>
+                      Extend 7 days
                     </Button>
-                    <Button size="sm" variant="outline" className="h-7" disabled={decide.isLoading || r.decision === "hold"} onClick={() => decide.mutate({ roundId: r.id as string, decision: "hold" })}>
-                      Hold
+                    <Button size="sm" variant="ghost" className="h-7 text-destructive" disabled={remove.isLoading} onClick={() => remove.mutate({ roundId: r.id as string })}>
+                      Remove
                     </Button>
-                    <Button size="sm" variant="outline" className="h-7 text-destructive" disabled={decide.isLoading} onClick={() => decide.mutate({ roundId: r.id as string, decision: "rejected" })}>
-                      Reject
-                    </Button>
-                  </span>
+                  </>
                 )}
               </div>
+              {showDecisions && canManage && r.roundNumber >= 2 && r.id && (
+                <DecisionActions
+                  roundId={r.id}
+                  roundNumber={r.roundNumber}
+                  decision={r.decision}
+                  reason={r.decisionReason}
+                  notified={!!r.decisionNotifiedAt}
+                  canDecide={finished}
+                  locked={decisionLockReason(rounds, r.roundNumber)}
+                />
+              )}
               {r.inviteUrl && r.status === "invited" && <CopyField label={`Candidate link${r.expiresAt ? ` (expires ${new Date(r.expiresAt).toLocaleDateString()})` : ""}`} value={r.inviteUrl} />}
             </li>
           );
         })}
       </ol>
 
-      {canManage && (
+      {canManage && !latestRejected && (
         <div className="space-y-1">
-          <Button size="sm" disabled={!canAdd.ok} onClick={() => setAdd(true)}>
-            <Plus className="mr-1.5 h-3.5 w-3.5" />
-            Add round {canAdd.ok ? canAdd.roundNumber : rounds.length + 1}
-          </Button>
           {!canAdd.ok && <p className="text-xs text-muted-foreground">{canAdd.reason}</p>}
+          <Button size="sm" disabled={!canAdd.ok} onClick={() => canAdd.ok && setAdd(canAdd.roundNumber)}>
+            <Plus className="mr-1.5 h-3.5 w-3.5" />
+            {canAdd.ok ? `Add round ${canAdd.roundNumber}` : "Add next round"}
+          </Button>
         </div>
       )}
-
-      {canAdd.ok && (
-        <AddNextRoundDialog
-          open={add}
-          onOpenChange={(o) => {
-            setAdd(o);
-            if (!o) refresh();
-          }}
-          candidateId={candidateId}
-          candidateName={candidateName}
-          sessionId={round1?.sessionId}
-          roundNumber={canAdd.roundNumber}
-        />
-      )}
-      <AiRoundSheet
-        open={!!resume}
-        onOpenChange={(o) => {
-          if (!o) {
-            setResume(null);
-            refresh();
-          }
-        }}
-        candidateId={candidateId}
-        candidateName={candidateName}
-        roundId={resume}
-      />
+      {sheets}
     </div>
   );
 }

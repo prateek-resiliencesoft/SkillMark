@@ -30,7 +30,7 @@ import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
 import { AlertTriangle, ArrowLeft, ArrowRight, CalendarDays, Check, Circle, Clock, Code2, ExternalLink, HelpCircle, Loader2, Star, Users, Video, X } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 /* ------------------------------------------------------------------ */
 /*  State: rounds of one candidate + which one is shown (?round=)      */
@@ -80,17 +80,21 @@ export function useCandidateRounds(candidateId: string | null | undefined, r1: R
 
   const [param, setParam] = useState<string | null>(() => readRoundParam());
   // A different candidate (or the panel re-opened) starts from the URL again.
+  const prevCandidate = useRef<string | null | undefined>(candidateId);
   useEffect(() => {
-    setParam(readRoundParam());
+    if (candidateId) setParam(readRoundParam());
   }, [candidateId]);
   useEffect(() => {
     const onPop = () => setParam(readRoundParam());
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
-  // Panel closed: don't leave a stale ?round= behind for the next candidate.
+  // Panel closed (a candidate → none): don't leave a stale ?round= behind for the next candidate.
+  // Not on first load, where the candidate is simply not known yet (that used to drop a deep link).
   useEffect(() => {
-    if (candidateId || !readRoundParam()) return;
+    const was = prevCandidate.current;
+    prevCandidate.current = candidateId;
+    if (!was || candidateId || !readRoundParam()) return;
     window.history.replaceState(window.history.state, "", `${window.location.pathname}${withRoundParam(window.location.search, null)}${window.location.hash}`);
     setParam(null);
   }, [candidateId]);
@@ -255,6 +259,7 @@ function EmptyState({ icon: Icon = Video, title, hint, children }: { icon?: Reac
   );
 }
 
+/** Round 2 of the candidate sheet (latest attempt + attempt picker). */
 export function RoundTwoPanel({
   state,
   onSchedule,
@@ -266,23 +271,6 @@ export function RoundTwoPanel({
   const { attempts, r2 } = state;
   const [pickedId, setPickedId] = useState<string | null>(null);
   const attempt = attempts.find((a) => a.id === pickedId) ?? r2;
-  const id = attempt?.id ?? "";
-
-  const q = trpc.roundTwo.get.useQuery(
-    { id },
-    {
-      enabled: !!id,
-      retry: false,
-      refetchInterval: (d) =>
-        d?.round.reportStatus === "pending" || d?.round.reportStatus === "generating" || d?.round.status === "live" ? 8000 : false,
-    },
-  );
-  const ended = attempt?.status === "ended";
-  // Tasks given to the candidate with their answers (status, code + run output, whiteboard preview).
-  const tasksQ = trpc.roundTwo.tasks.useQuery({ id }, { enabled: !!id && (ended || attempt?.status === "live"), retry: false, refetchInterval: attempt?.status === "live" ? 8000 : false });
-  const [showTranscript, setShowTranscript] = useState(false);
-  const live = trpc.roundTwo.live.useQuery({ id }, { enabled: !!id && ended && showTranscript, retry: false });
-
   if (state.loading) {
     return (
       <div className="space-y-3" aria-busy="true">
@@ -291,12 +279,102 @@ export function RoundTwoPanel({
       </div>
     );
   }
+  return <ManualRoundBody attempt={attempt} attempts={attempts} onPick={setPickedId} roundNumber={2} onSchedule={onSchedule} />;
+}
+
+/**
+ * Any manual (live panel) round on the session screen, by its interview id. Draft actions come
+ * from the caller (Continue / Remove), so a draft is never a dead end.
+ */
+export function ManualRoundPanel({
+  roundTwoId,
+  roundNumber,
+  draftActions,
+}: {
+  roundTwoId: string;
+  roundNumber: number;
+  draftActions?: React.ReactNode;
+}) {
+  const q = trpc.roundTwo.get.useQuery({ id: roundTwoId }, { retry: false });
+  const row = q.data?.round;
+  if (q.isLoading) {
+    return (
+      <div className="space-y-3" aria-busy="true">
+        <Skeleton className="h-20 w-full" />
+        <Skeleton className="h-40 w-full" />
+      </div>
+    );
+  }
+  if (q.isError || !row) {
+    return (
+      <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" role="alert">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+        <span className="min-w-0 flex-1">Could not load round {roundNumber}: {q.error?.message ?? "not found"}</span>
+        <Button size="sm" variant="outline" onClick={() => void q.refetch()}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
+  const attempt: Round2Facts = {
+    id: roundTwoId,
+    status: row.status as string,
+    reportStatus: (row.reportStatus as string) ?? "none",
+    scheduledAt: (row.scheduledAt as string | null) ?? null,
+    startedAt: (row.startedAt as string | null) ?? null,
+    endedAt: (row.endedAt as string | null) ?? null,
+    createdAt: null,
+    title: (row.title as string | null) ?? null,
+    overallScore: null,
+    recommendation: null,
+  };
+  return <ManualRoundBody attempt={attempt} attempts={[]} onPick={() => {}} roundNumber={roundNumber} draftActions={draftActions} />;
+}
+
+function ManualRoundBody({
+  attempt,
+  attempts,
+  onPick,
+  roundNumber,
+  onSchedule,
+  draftActions,
+}: {
+  attempt: Round2Facts | null;
+  attempts: Round2Facts[];
+  onPick: (id: string) => void;
+  roundNumber: number;
+  onSchedule?: () => void;
+  draftActions?: React.ReactNode;
+}) {
+  const setPickedId = onPick;
+  const R = `Round ${roundNumber}`;
+  const id = attempt?.id ?? "";
+
+  const q = trpc.roundTwo.get.useQuery(
+    { id },
+    {
+      enabled: !!id,
+      retry: false,
+      refetchInterval: (d) =>
+        d?.round.reportStatus === "pending" || d?.round.reportStatus === "generating" || d?.round.status === "live"
+          ? 8000
+          : d?.round.status === "scheduled"
+            ? 20_000
+            : false,
+    },
+  );
+  const ended = attempt?.status === "ended";
+  // Tasks given to the candidate with their answers (status, code + run output, whiteboard preview).
+  const tasksQ = trpc.roundTwo.tasks.useQuery({ id }, { enabled: !!id && (ended || attempt?.status === "live"), retry: false, refetchInterval: attempt?.status === "live" ? 8000 : false });
+  const [showTranscript, setShowTranscript] = useState(false);
+  const live = trpc.roundTwo.live.useQuery({ id }, { enabled: !!id && ended && showTranscript, retry: false });
+
   if (!attempt) {
     return (
-      <EmptyState title="No Round 2 yet" hint="Approve the candidate in Round 1, then schedule the live panel interview.">
+      <EmptyState title={`No ${R} yet`} hint={`Approve round ${roundNumber - 1}, then schedule the live panel interview.`}>
         {onSchedule && (
           <Button size="sm" onClick={onSchedule}>
-            <Video className="mr-1.5 h-3.5 w-3.5" /> Schedule Round 2
+            <Video className="mr-1.5 h-3.5 w-3.5" /> Schedule {R}
           </Button>
         )}
       </EmptyState>
@@ -338,7 +416,7 @@ export function RoundTwoPanel({
       )}
 
       <Section
-        title={attempt.title || "Round 2 live interview"}
+        title={attempt.title || `${R} live interview`}
         icon={Video}
         aside={<RoundTwoStatusBadge status={status} />}
       >
@@ -386,7 +464,7 @@ export function RoundTwoPanel({
           )}
           <Button size="sm" variant="outline" asChild>
             <Link href={`/round-two/${id}`}>
-              Open Round 2 page <ExternalLink className="ml-1.5 h-3 w-3" />
+              Open {R} page <ExternalLink className="ml-1.5 h-3 w-3" />
             </Link>
           </Button>
           {status === "draft" && onSchedule && (
@@ -394,7 +472,8 @@ export function RoundTwoPanel({
               Continue scheduling
             </Button>
           )}
-          <RescheduleRoundTwoButton roundId={id} status={status} canManage={!!q.data?.canManage} />
+          {status !== "draft" && <RescheduleRoundTwoButton roundId={id} status={status} canManage={!!q.data?.canManage} />}
+          {status === "draft" && draftActions}
         </div>
       </Section>
 
@@ -408,14 +487,14 @@ export function RoundTwoPanel({
 
       {/* Outcome by state */}
       {status === "draft" && (
-        <EmptyState title="Round 2 is still a draft" hint="The question plan is saved, but the panel and the candidate have not been invited yet." />
+        <EmptyState title={`${R} is still a draft`} hint="The question plan is saved, but the panel and the candidate have not been invited yet. Continue it to schedule, or remove it." />
       )}
       {status === "scheduled" && (
         <EmptyState icon={Users} title="Waiting for the interview" hint="The report, code submissions and panel feedback appear here once the live round has ended." />
       )}
       {status === "live" && (
         <>
-          <EmptyState icon={Video} title="Round 2 is happening now" hint="This view updates by itself. The report and feedback show up after the interview ends." />
+          <EmptyState icon={Video} title={`${R} is happening now`} hint="This view updates by itself. The report and feedback show up after the interview ends." />
           {tasks.length > 0 && (
             <Section title="Coding & whiteboard tasks so far" icon={Code2}>
               <TaskAnswers items={tasks} />
@@ -426,8 +505,8 @@ export function RoundTwoPanel({
       {(status === "cancelled" || status === "no_show") && (
         <EmptyState
           icon={AlertTriangle}
-          title={status === "no_show" ? "The candidate did not join" : "This Round 2 was cancelled"}
-          hint="Reschedule to create a new attempt. Round 1 results are unchanged."
+          title={status === "no_show" ? "The candidate did not join" : `This ${R} was cancelled`}
+          hint="Reschedule to create a new attempt. Earlier rounds are unchanged."
         />
       )}
 
@@ -435,20 +514,20 @@ export function RoundTwoPanel({
         <>
           {round?.endReason === "auto_empty" && (
             <p className="rounded-lg border border-amber-600/40 bg-amber-600/5 p-3 text-xs">
-              Closed automatically because everyone left the room. Use Reschedule Round 2 to run it again; this attempt stays here as history.
+              Closed automatically because everyone left the room. Use Reschedule to run it again; this attempt stays here as history.
             </p>
           )}
           {reportStatus === "ready" && report ? (
             <RoundTwoReportView report={report} />
           ) : reportStatus === "failed" ? (
-            <EmptyState icon={AlertTriangle} title="The Round 2 report failed to generate" hint="Open the Round 2 page to retry it.">
+            <EmptyState icon={AlertTriangle} title={`The ${R} report failed to generate`} hint={`Open the ${R} page to retry it.`}>
               <Button size="sm" variant="outline" asChild>
-                <Link href={`/round-two/${id}`}>Open Round 2 page</Link>
+                <Link href={`/round-two/${id}`}>Open {R} page</Link>
               </Button>
             </EmptyState>
           ) : (
             <div className="flex items-center gap-2 rounded-xl border bg-card p-4 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" /> {reportStatus === "generating" ? "Transcribing the recording, then writing the Round 2 report." : "The Round 2 report is queued."} This page updates by itself.
+              <Loader2 className="h-4 w-4 animate-spin" /> {reportStatus === "generating" ? `Transcribing the recording, then writing the ${R} report.` : `The ${R} report is queued.`} This page updates by itself.
             </div>
           )}
 

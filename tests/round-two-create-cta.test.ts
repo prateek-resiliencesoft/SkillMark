@@ -31,14 +31,22 @@ describe("Create Round 2 button on the session details screen", () => {
     assert.equal(roundTwoCta({ ...base, approved: false, latest: { status: "cancelled" } }), null);
   });
 
-  it("reuses the existing Round 2 flow and permission check", () => {
+  it("the session screen adds the next round from its rounds timeline (one planner host)", () => {
     const ui = readFileSync("src/components/interview/interview-results.tsx", "utf8");
-    assert.match(ui, /<CreateRoundTwoBanner/);
-    assert.match(ui, /trpc\.roundTwo\.createEligibility\.useQuery/);
-    assert.match(ui, /<RescheduleRoundTwoButton/);
+    assert.match(ui, /<SessionRoundsProvider/);
+    assert.match(ui, /openPlanner\(\{ kind: "manual", approveRound1: true \}\)/);
+    assert.match(ui, /canAddNextRound\(rounds\)/);
     const router = readFileSync("src/server/routers/roundTwo.ts", "utf8");
     assert.match(router, /createEligibility:[\s\S]*?isProjectManager\(/);
     const sheet = readFileSync("src/components/round-two/create-round-two-sheet.tsx", "utf8");
-    assert.match(sheet, /roundsForCandidate\.invalidate\(\)/);
+    assert.match(sheet, /useRefreshRounds\(\)/);
+    assert.match(readFileSync("src/hooks/use-refresh-rounds.ts", "utf8"), /roundsForCandidate\.invalidate\(\)/);
+  });
+
+  it("session screen keeps one stable root with the planner sheets outside the swapped content", () => {
+    const src = readFileSync("src/components/interview/interview-results.tsx", "utf8");
+    assert.match(src, /<SessionRoundsProvider value=\{rounds\}>/);
+    assert.doesNotMatch(src, /useRoundTwoCta|CreateRoundTwoBanner|approveAndNotifyOnSchedule/);
+    assert.match(src, /lg:sticky lg:top-4/);
   });
 });

@@ -5,6 +5,7 @@ import { RecommendationBadge } from "@/components/round-two/status-badge";
 import { AiRoundEditor } from "@/components/rounds/ai-round-editor";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useRefreshRounds } from "@/hooks/use-refresh-rounds";
 import { useToast } from "@/hooks/use-toast";
 import { trpc } from "@/lib/trpc/client";
 import { Bot, ChevronLeft, Loader2, Sparkles, Users, Video } from "lucide-react";
@@ -27,19 +28,16 @@ export function CandidatePane({
   onBack: () => void;
 }) {
   const { toast } = useToast();
-  const utils = trpc.useUtils();
+  const refreshRounds = useRefreshRounds();
   const [view, setView] = useState<View>({ kind: "overview" });
   const [manualOpen, setManualOpen] = useState(false);
 
   const q = trpc.rounds.timeline.useQuery(
     { candidateId: candidate.id },
-    { refetchInterval: (d) => (d?.rounds.some((r) => r.status === "in_progress" || r.status === "invited" || r.reportStatus === "pending" || r.reportStatus === "generating") ? 15_000 : false) },
+    { refetchInterval: (d) => (d?.rounds.some((r) => r.status === "in_progress" || r.status === "invited" || r.status === "scheduled" || r.reportStatus === "pending" || r.reportStatus === "generating") ? 15_000 : false) },
   );
   const refresh = () => {
-    void utils.rounds.timeline.invalidate({ candidateId: candidate.id });
-    void utils.rounds.pipeline.invalidate();
-    void utils.rounds.queue.invalidate();
-    void utils.rounds.list.invalidate();
+    refreshRounds();
   };
   const summarise = trpc.rounds.generateSummary.useMutation({
     onSuccess: refresh,

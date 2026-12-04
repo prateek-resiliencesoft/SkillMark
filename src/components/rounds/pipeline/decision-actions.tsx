@@ -17,6 +17,7 @@ export function DecisionActions({
   reason,
   notified,
   canDecide,
+  locked,
 }: {
   roundId: string;
   roundNumber: number;
@@ -25,6 +26,8 @@ export function DecisionActions({
   notified?: boolean;
   /** False until the round has finished. */
   canDecide: boolean;
+  /** Set when a later round exists: the decision is shown but can't change (server refuses too). */
+  locked?: string | null;
 }) {
   const [rejecting, setRejecting] = useState(false);
   const [why, setWhy] = useState("");
@@ -32,6 +35,10 @@ export function DecisionActions({
   const { decide, busy } = useRoundDecision(() => setRejecting(false));
   const subject = `Round ${roundNumber}`;
   const set = (next: "approved" | "hold" | "none") => decide({ roundIds: [roundId], decision: next, previous: decision, subject });
+
+  if (locked) {
+    return <p className="text-xs text-muted-foreground">{locked}</p>;
+  }
 
   if (rejecting) {
     return (

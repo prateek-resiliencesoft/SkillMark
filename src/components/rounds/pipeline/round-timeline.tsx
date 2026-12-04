@@ -4,6 +4,7 @@ import { CopyField } from "@/components/round-two/create-round-two-sheet";
 import { RoundKindBadge, RoundStatusBadge } from "@/components/rounds/next-rounds-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useRefreshRounds } from "@/hooks/use-refresh-rounds";
 import { useToast } from "@/hooks/use-toast";
 import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
@@ -31,16 +32,13 @@ export function RoundTimeline({
   onContinueManualDraft: () => void;
 }) {
   const { toast } = useToast();
-  const utils = trpc.useUtils();
+  const refreshRounds = useRefreshRounds();
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const rounds = timeline.rounds;
   const newest = rounds[rounds.length - 1]?.roundNumber;
 
   const refresh = () => {
-    void utils.rounds.timeline.invalidate();
-    void utils.rounds.pipeline.invalidate();
-    void utils.rounds.queue.invalidate();
-    void utils.rounds.list.invalidate();
+    refreshRounds();
   };
   const fail = (title: string) => (err: { message: string }) => toast({ title, description: err.message, variant: "destructive" });
   const remove = trpc.rounds.cancelAi.useMutation({ onSuccess: refresh, onError: fail("Couldn't remove the round") });

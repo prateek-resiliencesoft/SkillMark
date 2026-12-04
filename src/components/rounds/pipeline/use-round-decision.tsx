@@ -1,6 +1,7 @@
 "use client";
 
 import { ToastAction } from "@/components/ui/toast";
+import { useRefreshRounds } from "@/hooks/use-refresh-rounds";
 import { useToast } from "@/hooks/use-toast";
 import { trpc } from "@/lib/trpc/client";
 import { useCallback, useEffect, useRef } from "react";
@@ -23,7 +24,7 @@ const PAST: Record<Decision | "none", string> = {
  */
 export function useRoundDecision(onChanged: () => void) {
   const { toast } = useToast();
-  const utils = trpc.useUtils();
+  const refreshRounds = useRefreshRounds();
   const decideOne = trpc.rounds.decide.useMutation();
   const decideMany = trpc.rounds.bulkDecide.useMutation();
   const notify = trpc.rounds.notifyRejected.useMutation();
@@ -31,12 +32,9 @@ export function useRoundDecision(onChanged: () => void) {
   const sendRef = useRef<(ids: string[]) => void>(() => {});
 
   const refresh = useCallback(() => {
-    void utils.rounds.pipeline.invalidate();
-    void utils.rounds.timeline.invalidate();
-    void utils.rounds.queue.invalidate();
-    void utils.rounds.list.invalidate();
+    refreshRounds();
     onChanged();
-  }, [utils, onChanged]);
+  }, [refreshRounds, onChanged]);
 
   const send = useCallback(
     (roundIds: string[]) => {
@@ -95,6 +93,7 @@ export function useRoundDecision(onChanged: () => void) {
         done = await apply(roundIds, decision, reason);
       } catch (err) {
         toast({ title: "Couldn't save the decision", description: err instanceof Error ? err.message : String(err), variant: "destructive" });
+        refreshRounds();
         return;
       }
       refresh();
@@ -139,7 +138,7 @@ export function useRoundDecision(onChanged: () => void) {
         ),
       });
     },
-    [apply, refresh, send, toast],
+    [apply, refresh, refreshRounds, send, toast],
   );
 
   return { decide, busy: decideOne.isLoading || decideMany.isLoading };

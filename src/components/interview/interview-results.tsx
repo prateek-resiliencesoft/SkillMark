@@ -18,14 +18,15 @@ import { CvViewerPanel } from "@/components/session/cv-viewer-panel";
 import { SessionRow, SessionsTable, type SessionsTableQuery } from "@/components/session/sessions-table";
 import { ResizableSplit } from "@/components/ui/resizable-split";
 import { CreateRoundTwoSheet } from "@/components/round-two/create-round-two-sheet";
-import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dialog";
-import { roundTwoCta } from "@/lib/round-two/create-cta";
-import { RoundTwoPanel, useCandidateRounds } from "@/components/candidates/round-details";
 import { RoundTabs } from "@/components/session/round-tabs";
+import { SessionRoundsProvider, useSessionRounds, useSessionRoundsCtx, type PlannerRequest } from "@/components/session/session-rounds";
+import { NextRoundContent, NextRoundDecision } from "@/components/session/next-round-view";
+import { AiRoundSheet } from "@/components/rounds/ai-round-sheet";
+import { useRefreshRounds } from "@/hooks/use-refresh-rounds";
+import { canAddNextRound, decisionLockReason } from "@/lib/rounds/model";
 import { SessionRail, type JumpItem } from "@/components/session/session-rail";
 import { RCard, RCardContent, RCardHeader, RCardTitle, ReportSection } from "@/components/report/report-section";
-import { NextRoundsPanel } from "@/components/rounds/next-rounds-panel";
-import { getSessionOverallScore } from "@/lib/session-score";
+import { AddNextRoundDialog, NextRoundsPanel } from "@/components/rounds/next-rounds-panel";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -176,71 +177,6 @@ function WhatsappPreview({ label, text, collapsible = false }: { label: string; 
   );
 }
 
-/** The Round 2 action for this session's candidate (create / reschedule / open), permission-aware. */
-function useRoundTwoCta(candidateId: string | null | undefined, sessionApproved: boolean) {
-  const utils = trpc.useUtils();
-  const enabled = !!candidateId;
-  const latest = trpc.roundTwo.forCandidate.useQuery({ candidateId: candidateId ?? "" }, { enabled });
-  const eligibility = trpc.roundTwo.createEligibility.useQuery({ candidateId: candidateId ?? "" }, { enabled, retry: false });
-  const approved = sessionApproved || eligibility.data?.decisionStatus === "approved";
-  // Round 2 is hidden entirely when the owner switched "Manage next rounds" off for this user.
-  const { can: canPerm } = useOrgPermissions();
-  const canRoundTwo = canPerm("round2.manage", false);
-  const cta =
-    !enabled || latest.isLoading || !canRoundTwo
-      ? null
-      : roundTwoCta({ approved, latest: latest.data ?? null, canManage: eligibility.data?.canManage, hasCandidate: enabled });
-  const refresh = () => {
-    void utils.roundTwo.forCandidate.invalidate();
-    void utils.roundTwo.roundsForCandidate.invalidate();
-    void utils.roundTwo.projectRoundMeta.invalidate();
-  };
-  return { cta, latest: latest.data ?? null, canManage: canRoundTwo && !!eligibility.data?.canManage, canRoundTwo, refresh };
-}
-
-/** Shown above the Round 1 report when the candidate is approved but has no Round 2 yet. */
-function CreateRoundTwoBanner({
-  sessionId,
-  candidateId,
-  candidateName,
-  sessionApproved,
-}: {
-  sessionId: string;
-  candidateId: string | null;
-  candidateName?: string | null;
-  sessionApproved: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const r2 = useRoundTwoCta(candidateId, sessionApproved);
-  if (r2.cta !== "create" && !open) return null;
-  return (
-    <>
-      {r2.cta === "create" && (
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 no-print">
-          <p className="text-sm">
-            <span className="font-medium">Round 1 is approved.</span>{" "}
-            <span className="text-muted-foreground">Plan the live panel interview and send the invites.</span>
-          </p>
-          <Button size="sm" onClick={() => setOpen(true)}>
-            <Video className="mr-1.5 h-3.5 w-3.5" />
-            Create Round 2
-          </Button>
-        </div>
-      )}
-      <CreateRoundTwoSheet
-        open={open}
-        onOpenChange={(next) => {
-          setOpen(next);
-          if (!next) r2.refresh();
-        }}
-        sessionId={sessionId}
-        candidateId={candidateId ?? undefined}
-        candidateName={candidateName}
-      />
-    </>
-  );
-}
-
 function MediaReviewActions({
   sessionId,
   candidateId,
@@ -261,18 +197,24 @@ function MediaReviewActions({
   candidateName?: string | null;
 }) {
   const { toast } = useToast();
-  const utils = trpc.useUtils();
   const [declineOpen, setDeclineOpen] = useState(false);
   const [approveOpen, setApproveOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [tags, setTags] = useState<string[]>([]);
   const [customTag, setCustomTag] = useState("");
   const [deleteMedia, setDeleteMedia] = useState(false);
-  const [roundTwoOpen, setRoundTwoOpen] = useState(false);
-  const [approveOnSchedule, setApproveOnSchedule] = useState(false);
   const [approveChoice, setApproveChoice] = useState<"round2" | "later">("round2");
+  const [reopenAsk, setReopenAsk] = useState(false);
 
-  const r2 = useRoundTwoCta(candidateId, status === "approved");
+  // Rounds of this candidate (from the session screen). Round 1 is locked once a round 2 exists.
+  const rs = useSessionRoundsCtx();
+  const refreshRounds = useRefreshRounds();
+  const { can: canPerm } = useOrgPermissions();
+  const canRoundTwo = canPerm("round2.manage", false) && !!rs?.canManage && !!candidateId;
+  const rounds = rs?.rounds ?? [];
+  const locked = decisionLockReason(rounds, 1);
+  const r1Decision = rounds.find((r) => r.roundNumber === 1)?.decision ?? "none";
+  const gate = rs?.data ? canAddNextRound(rounds) : null;
 
   const resetDeclineForm = () => {
     setReason("");
@@ -283,10 +225,12 @@ function MediaReviewActions({
 
   const mutation = trpc.session.setMediaReview.useMutation({
     onSuccess: (data) => {
-      void utils.analysis.getSessionSummary.invalidate({ sessionId });
-      void utils.session.listByInterview.invalidate();
-      void utils.roundTwo.forCandidate.invalidate();
-      void utils.roundTwo.projectRoundMeta.invalidate();
+      refreshRounds();
+      if (data.status === "approved" && "shortlistDeferred" in data && data.shortlistDeferred) {
+        toast({ title: "Round 1 marked approved", description: "No message was sent." });
+        setApproveOpen(false);
+        return;
+      }
       if (data.status === "declined" || data.status === "approved") {
         const summary = formatDeclineDeliverySummary(
           "email" in data ? (data.email as DeclineChannelOutcome | undefined) : undefined,
@@ -311,7 +255,20 @@ function MediaReviewActions({
       });
     },
     onError: (err) => {
+      refreshRounds();
       toast({ title: "Failed", description: err.message, variant: "destructive" });
+    },
+  });
+  const reopen = trpc.session.reopenReview.useMutation({
+    onSuccess: () => {
+      setReopenAsk(false);
+      refreshRounds();
+      toast({ title: "Round 1 reopened", description: "Messages already sent are not recalled." });
+    },
+    onError: (err) => {
+      setReopenAsk(false);
+      refreshRounds();
+      toast({ title: "Couldn't reopen", description: err.message, variant: "destructive" });
     },
   });
 
@@ -333,8 +290,10 @@ function MediaReviewActions({
     },
   });
 
-  const current = status ?? "pending";
-  const busy = mutation.isLoading;
+  // The candidate can be approved from elsewhere (pipeline) while the session review is still pending.
+  const reviewed = status ?? "pending";
+  const current = reviewed === "pending" && r1Decision === "approved" ? "approved" : reviewed === "pending" && r1Decision === "rejected" ? "declined" : reviewed;
+  const busy = mutation.isLoading || reopen.isLoading;
   const canAiDraft = Boolean(reason.trim() || tags.length > 0);
   const who = (candidateName ?? "").trim() || "Candidate";
   const approvalLaterPreview = previewApprovalWhatsapp(who, APPROVAL_NEXT_ROUND_PENDING);
@@ -362,18 +321,10 @@ function MediaReviewActions({
   return (
     <>
       <div className="space-y-3">
-        {current !== "pending" ? (
+        {current === "approved" || current === "declined" ? (
           <div className="space-y-1">
-            <p
-              className={cn(
-                "text-sm font-medium",
-                current === "approved" && "text-green-700 dark:text-green-400",
-                current === "declined" && "text-red-700 dark:text-red-400",
-                current === "set_aside" && "text-amber-700 dark:text-amber-400",
-              )}
-            >
-              {current === "approved" ? "Approved" : current === "declined" ? "Declined" : current === "set_aside" ? "Put aside" : current}
-              {current === "set_aside" && expiresAt ? ` until ${new Date(expiresAt).toLocaleDateString()}` : ""}
+            <p className={cn("text-sm font-medium", current === "approved" ? "text-green-700 dark:text-green-400" : "text-red-700 dark:text-red-400")}>
+              {current === "approved" ? "Approved" : "Declined"}
             </p>
             {clearedAt && <p className="text-xs text-muted-foreground">Media cleared.</p>}
             {current === "declined" && rejectReason ? <p className="line-clamp-3 text-xs text-muted-foreground">{rejectReason}</p> : null}
@@ -381,10 +332,22 @@ function MediaReviewActions({
               <p className="text-xs text-muted-foreground">{rejectTags.map((t) => rejectTagLabel(t)).join(", ")}</p>
             ) : null}
           </div>
+        ) : locked ? (
+          // Round 2 was created before Round 1 got a decision (older data): only approving fits.
+          <div className="space-y-2">
+            <p className="text-sm text-muted-foreground">Round 2 already exists but Round 1 has no decision yet.</p>
+            <Button className="w-full" disabled={busy} onClick={() => mutation.mutate({ sessionId, action: "approved", deferShortlist: true })}>
+              {busy ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin motion-reduce:animate-none" /> : <UserCheck className="mr-1.5 h-4 w-4" />}
+              Mark Round 1 approved
+            </Button>
+            <p className="text-xs text-muted-foreground">No message is sent.</p>
+          </div>
         ) : (
           !clearedAt && (
             <div className="space-y-2">
-              <p className="text-sm text-muted-foreground">Waiting for your decision.</p>
+              <p className={cn("text-sm", current === "set_aside" ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground")}>
+                {current === "set_aside" ? `Put aside${expiresAt ? ` until ${new Date(expiresAt).toLocaleDateString()}` : ""}` : "Waiting for your decision."}
+              </p>
               <Button className="w-full" disabled={busy} onClick={() => setApproveOpen(true)}>
                 {busy && mutation.variables?.action === "approved" ? (
                   <Loader2 className="mr-1.5 h-4 w-4 animate-spin motion-reduce:animate-none" />
@@ -393,10 +356,12 @@ function MediaReviewActions({
                 )}
                 Approve
               </Button>
-              <div className="grid grid-cols-2 gap-2">
-                <Button variant="outline" disabled={busy} onClick={() => mutation.mutate({ sessionId, action: "set_aside" })}>
-                  Put aside
-                </Button>
+              <div className={cn("grid gap-2", current === "set_aside" ? "grid-cols-1" : "grid-cols-2")}>
+                {current !== "set_aside" && (
+                  <Button variant="outline" disabled={busy} onClick={() => mutation.mutate({ sessionId, action: "set_aside" })}>
+                    Put aside
+                  </Button>
+                )}
                 <Button variant="outline" className="text-destructive hover:text-destructive" disabled={busy} onClick={() => setDeclineOpen(true)}>
                   Decline
                 </Button>
@@ -404,43 +369,47 @@ function MediaReviewActions({
             </div>
           )
         )}
-        <div className="flex flex-col gap-2 [&>a]:w-full [&>button]:w-full">
-          {r2.cta === "create" && (
-            <Button
-              onClick={() => {
-                setApproveOnSchedule(false);
-                setRoundTwoOpen(true);
-              }}
-            >
-              <Video className="mr-1.5 h-4 w-4" />
-              Create Round 2
+        {current !== "pending" && !clearedAt && current !== "set_aside" ? (
+          locked ? (
+            <p className="text-xs text-muted-foreground">{locked}</p>
+          ) : reopenAsk ? (
+            <div className="space-y-2 rounded-md border p-2 text-xs">
+              <p>Undo Round 1&apos;s decision? Messages already sent are not recalled.</p>
+              <div className="flex gap-2">
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => reopen.mutate({ sessionId })}>
+                  {reopen.isLoading && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />}
+                  Undo decision
+                </Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setReopenAsk(false)}>
+                  Keep
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button variant="ghost" size="sm" className="w-full" disabled={busy} onClick={() => setReopenAsk(true)}>
+              Reopen decision
             </Button>
-          )}
-          {r2.cta === "reschedule" && r2.latest && (
-            <RescheduleRoundTwoButton
-              roundId={r2.latest.id}
-              status={r2.latest.status}
-              canManage={r2.canManage}
-              variant="default"
-              onDone={r2.refresh}
-            />
-          )}
-          {(r2.cta === "open" || r2.cta === "reschedule") && r2.latest && (
-            <Button variant="outline" asChild>
-              <a href={`/round-two/${r2.latest.id}`}>
-                <Video className="mr-1.5 h-4 w-4" />
-                Open round 2
-              </a>
-            </Button>
-          )}
-        </div>
+          )
+        ) : null}
+        {current === "set_aside" && locked && <p className="text-xs text-muted-foreground">{locked}</p>}
+        {current === "approved" && canRoundTwo && rs && gate?.ok && gate.roundNumber === 2 && (
+          <Button className="w-full" onClick={() => rs.openPlanner({ kind: "choose", roundNumber: 2 })}>
+            <Video className="mr-1.5 h-4 w-4" />
+            {gate.replaces ? "Add round 2 again" : "Add round 2"}
+          </Button>
+        )}
+        {current === "approved" && rs?.hasNextRounds && (
+          <Button variant="outline" className="w-full" onClick={() => rs.setActive(Math.max(...rounds.map((r) => r.roundNumber)))}>
+            View latest round
+          </Button>
+        )}
       </div>
 
       <Dialog
         open={approveOpen}
         onOpenChange={(open) => {
           setApproveOpen(open);
-          if (open) setApproveChoice(r2.canRoundTwo ? "round2" : "later");
+          if (open) setApproveChoice(canRoundTwo ? "round2" : "later");
         }}
       >
         {/* Header + scrolling body + sticky footer: the confirm button is always on screen. */}
@@ -452,12 +421,12 @@ function MediaReviewActions({
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 py-4" role="radiogroup" aria-label="After approval">
             {(
               [
-                ...(r2.canRoundTwo ? [{
+                ...(canRoundTwo ? [{
                   id: "round2" as const,
                   icon: Video,
                   title: "Create Round 2 now",
-                  hint: "Opens Round 2 planner. Approve + WhatsApp only after schedule succeeds.",
-                  previewLabel: "WhatsApp after you schedule (preview)",
+                  hint: "Approves Round 1 without messaging and opens the Round 2 planner. After scheduling you can send the shortlist notice with the join link.",
+                  previewLabel: "WhatsApp if you send it after scheduling (preview)",
                   preview: approvalRoundTwoPreview,
                 }] : []),
                 {
@@ -518,10 +487,7 @@ function MediaReviewActions({
                 if (approveChoice === "round2") {
                   // Close dialog then open sheet (Radix focus trap needs a tick).
                   setApproveOpen(false);
-                  window.setTimeout(() => {
-                    setApproveOnSchedule(true);
-                    setRoundTwoOpen(true);
-                  }, 50);
+                  window.setTimeout(() => rs?.openPlanner({ kind: "manual", approveRound1: true }), 50);
                   return;
                 }
                 mutation.mutate({
@@ -544,18 +510,6 @@ function MediaReviewActions({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      <CreateRoundTwoSheet
-        open={roundTwoOpen}
-        onOpenChange={(open) => {
-          setRoundTwoOpen(open);
-          if (!open) setApproveOnSchedule(false);
-        }}
-        sessionId={sessionId}
-        candidateId={candidateId ?? undefined}
-        candidateName={candidateName}
-        approveAndNotifyOnSchedule={approveOnSchedule}
-      />
 
       <Dialog
         open={declineOpen}
@@ -977,111 +931,130 @@ function SessionDetail({
   const summary = trpc.analysis.getSessionSummary.useQuery({ sessionId });
   const [cvOpen, setCvOpen] = useState(false);
   const candidateId = summary.data?.candidateId ?? null;
+  const candidateName = summary.data?.participantName ?? null;
   const { can: canPerm } = useOrgPermissions();
+  const canRounds = canPerm("round2.manage", false);
 
   // The CV belongs to one candidate: close it when switching to another session.
   useEffect(() => setCvOpen(false), [sessionId]);
 
-  // Round switcher (only shown once a Round 2 exists): Round 1 report vs Round 2 panel report.
-  const r1Facts = useMemo(
-    () => ({
-      status: summary.data?.status ?? null,
-      score: summary.data?.insights ? getSessionOverallScore(summary.data.insights) : null,
-      decision:
-        summary.data?.mediaReviewStatus === "approved" ? "approved" : summary.data?.mediaReviewStatus === "declined" ? "rejected" : null,
-      hasSession: !!summary.data && summary.data.status !== "NOT_STARTED",
-    }),
-    [summary.data],
-  );
-  const roundsState = useCandidateRounds(candidateId, r1Facts);
-  // Without "Manage next rounds" the Round 2 switcher/report stay hidden (Round 1 only).
-  const rounds = canPerm("round2.manage", false) ? roundsState : { ...roundsState, hasRound2: false };
+  // One planner host for the whole screen. It sits outside the swapped round content, so a sheet
+  // never unmounts when the rounds refetch or the selected round changes.
+  const [planner, setPlanner] = useState<PlannerRequest | null>(null);
+  useEffect(() => setPlanner(null), [sessionId]);
+  const rounds = useSessionRounds({
+    sessionId,
+    candidateId,
+    candidateName,
+    round1SessionStatus: summary.data?.status,
+    enabled: canRounds,
+    openPlanner: setPlanner,
+  });
+  const closePlanner = () => {
+    setPlanner(null);
+    rounds.refreshRounds();
+  };
+  const activeRound = rounds.active >= 2 ? rounds.rounds.find((r) => r.roundNumber === rounds.active) ?? null : null;
+  const showTabs = canRounds && rounds.hasNextRounds;
 
-  // Same frame for every round: toolbar, round tabs, then the round's content beside the sticky rail.
-  const cvSplit = (children: ReactNode) => (
-    <ResizableSplit
-      open={cvOpen && !!candidateId}
-      storageKey="resiliencesoft-interview-ai:session-cv-panel-pct:v2"
-      defaultPanelPct={42}
-      minPanelPct={28}
-      maxPanelPct={75}
-      panel={
-        candidateId ? (
-          <CvViewerPanel
-            key={candidateId}
-            candidateId={candidateId}
-            candidateName={summary.data?.participantName}
-            onClose={() => setCvOpen(false)}
-          />
-        ) : null
-      }
-    >
-      {children}
-    </ResizableSplit>
+  const toolbar = (
+    <div className="flex flex-wrap items-center justify-between gap-3 no-print">
+      <Button variant="ghost" size="sm" className="-ml-2" onClick={onBack}>
+        <ArrowLeft className="mr-2 h-4 w-4" />
+        Back to Results
+      </Button>
+      {candidateId && (
+        <Button
+          variant={cvOpen ? "secondary" : "outline"}
+          onClick={() => setCvOpen((v) => !v)}
+          aria-pressed={cvOpen}
+          title={cvOpen ? "Hide the candidate's CV" : "Show the candidate's CV beside the report"}
+        >
+          <FileText className="mr-2 h-4 w-4" />
+          {cvOpen ? "Hide CV" : "Show CV"}
+        </Button>
+      )}
+    </div>
   );
-
-  if (rounds.hasRound2 && rounds.active === 2) {
-    return cvSplit(
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 no-print">
-          <Button variant="ghost" size="sm" className="-ml-2" onClick={onBack}>
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Back to Results
-          </Button>
-          {candidateId && (
-            <Button
-              variant={cvOpen ? "secondary" : "outline"}
-              onClick={() => setCvOpen((v) => !v)}
-              aria-pressed={cvOpen}
-              title={cvOpen ? "Hide the candidate's CV" : "Show the candidate's CV beside the report"}
-            >
-              <FileText className="mr-2 h-4 w-4" />
-              {cvOpen ? "Hide CV" : "Show CV"}
-            </Button>
-          )}
-        </div>
-        <RoundTabs state={rounds} />
-        <div className={cn("grid gap-6", !cvOpen && "xl:grid-cols-[minmax(0,1fr)_16rem]")}>
-          <div className="min-w-0 space-y-6">
-            <div id="report-round-two" className="scroll-mt-4">
-              <RoundTwoPanel state={rounds} />
-            </div>
-            {candidateId && (
-              <ReportSection id="all-rounds" title="All rounds">
-                <NextRoundsPanel candidateId={candidateId} candidateName={summary.data?.participantName} />
-              </ReportSection>
-            )}
-          </div>
-          <SessionRail
-            className={cn("order-first", !cvOpen && "xl:sticky xl:top-4 xl:order-none xl:self-start")}
-            jump={[
-              { id: "round-two", label: "Round 2 report" },
-              ...(candidateId ? [{ id: "all-rounds", label: "All rounds" }] : []),
-            ]}
-          />
-        </div>
-      </div>,
-    );
-  }
 
   return (
-    <>
-      <CreateRoundTwoBanner
-        sessionId={sessionId}
-        candidateId={candidateId}
-        candidateName={summary.data?.participantName}
-        sessionApproved={r1Facts.decision === "approved"}
-      />
-      {cvSplit(
-        <SessionDetailBody
+    <SessionRoundsProvider value={rounds}>
+      {candidateId && planner?.kind === "choose" && (
+        <AddNextRoundDialog
+          open
+          onOpenChange={(o) => !o && closePlanner()}
+          candidateId={candidateId}
+          candidateName={candidateName}
           sessionId={sessionId}
-          onBack={onBack}
-          cvOpen={cvOpen}
-          onToggleCv={() => setCvOpen((v) => !v)}
-          roundTabs={rounds.hasRound2 ? <RoundTabs state={rounds} /> : null}
-        />,
+          roundNumber={planner.roundNumber}
+        />
       )}
-    </>
+      <CreateRoundTwoSheet
+        open={planner?.kind === "manual"}
+        onOpenChange={(o) => !o && closePlanner()}
+        sessionId={sessionId}
+        candidateId={candidateId ?? undefined}
+        candidateName={candidateName}
+        approveRound1={planner?.kind === "manual" && !!planner.approveRound1}
+        resumeRoundTwoId={planner?.kind === "manual" ? planner.roundTwoId ?? null : null}
+      />
+      {candidateId && (
+        <AiRoundSheet
+          open={planner?.kind === "ai"}
+          onOpenChange={(o) => !o && closePlanner()}
+          candidateId={candidateId}
+          candidateName={candidateName}
+          roundId={planner?.kind === "ai" ? planner.roundId : null}
+        />
+      )}
+      <ResizableSplit
+        open={cvOpen && !!candidateId}
+        storageKey="resiliencesoft-interview-ai:session-cv-panel-pct:v2"
+        defaultPanelPct={42}
+        minPanelPct={28}
+        maxPanelPct={75}
+        panel={
+          candidateId ? (
+            <CvViewerPanel key={candidateId} candidateId={candidateId} candidateName={candidateName} onClose={() => setCvOpen(false)} />
+          ) : null
+        }
+      >
+        {activeRound ? (
+          <div className="space-y-6">
+            {toolbar}
+            {showTabs && <RoundTabs state={rounds} />}
+            <div className={cn("grid gap-6", !cvOpen ? "xl:grid-cols-[minmax(0,1fr)_16rem]" : "lg:grid-cols-[minmax(0,1fr)_13rem]")}>
+              <div className="min-w-0 space-y-6">
+                <div id="report-round-next" className="scroll-mt-4">
+                  <NextRoundContent round={activeRound} />
+                </div>
+                {candidateId && (
+                  <ReportSection id="all-rounds" title="All rounds">
+                    <NextRoundsPanel candidateId={candidateId} candidateName={candidateName} showDecisions={false} onOpenRound={rounds.setActive} />
+                  </ReportSection>
+                )}
+              </div>
+              <SessionRail
+                className={cn("order-first", !cvOpen ? "xl:sticky xl:top-4 xl:order-none xl:self-start" : "lg:sticky lg:top-4 lg:order-none lg:self-start")}
+                decision={<NextRoundDecision round={activeRound} />}
+                jump={[
+                  { id: "round-next", label: `Round ${activeRound.roundNumber}` },
+                  ...(candidateId ? [{ id: "all-rounds", label: "All rounds" }] : []),
+                ]}
+              />
+            </div>
+          </div>
+        ) : (
+          <SessionDetailBody
+            sessionId={sessionId}
+            onBack={onBack}
+            cvOpen={cvOpen}
+            onToggleCv={() => setCvOpen((v) => !v)}
+            roundTabs={showTabs ? <RoundTabs state={rounds} /> : null}
+          />
+        )}
+      </ResizableSplit>
+    </SessionRoundsProvider>
   );
 }
 
@@ -1631,8 +1604,17 @@ function SessionDetailBody({
 
       {summary.isLoading ? (
         <Skeleton className="h-96" />
+      ) : summary.isError && !summary.data ? (
+        <Card className="border-destructive/40" role="alert">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
+            <p className="text-sm text-destructive">This report didn&apos;t load: {summary.error.message}</p>
+            <Button size="sm" variant="outline" onClick={() => void summary.refetch()}>
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
       ) : (
-        <div className={cn("grid gap-6", !cvOpen && "xl:grid-cols-[minmax(0,1fr)_16rem]")}>
+        <div className={cn("grid gap-6", !cvOpen ? "xl:grid-cols-[minmax(0,1fr)_16rem]" : "lg:grid-cols-[minmax(0,1fr)_13rem]")}>
           {/* Report area — this div is captured for PDF */}
           <div
             ref={reportRef}
@@ -2573,7 +2555,7 @@ function SessionDetailBody({
           </div>
 
           <SessionRail
-            className={cn("order-first", !cvOpen && "xl:sticky xl:top-4 xl:order-none xl:self-start")}
+            className={cn("order-first", !cvOpen ? "xl:sticky xl:top-4 xl:order-none xl:self-start" : "lg:sticky lg:top-4 lg:order-none lg:self-start")}
             jump={jump}
             decision={
               canDecide ? (
