@@ -1,0 +1,37 @@
+---
+description: UI design with Impeccable (project UI) and Hallmark (new landing/marketing pages). Apply when designing, building, restyling, polishing or critiquing any frontend UI, page, component or screen.
+alwaysApply: false
+---
+
+# UI design skills: Impeccable + Hallmark
+
+Two design skills are installed. Pick by surface, read the skill file first, then edit.
+
+## Impeccable (default for the app UI)
+
+Skill: `.cursor/skills/impeccable/SKILL.md`. Use for dashboards, forms, settings, tables, sheets, empty states, existing screens and any component work.
+
+1. Read `SKILL.md`, run its `context` step once per session, then load the playbook for the request:
+   - steer: `bolder`, `quieter`, `distill`, `colorize`, `typeset`, `layout`, `animate`, `delight`
+   - review: `critique` (UX), `audit` (a11y, perf, theming, responsive)
+   - finish: `polish`, `harden`, `clarify`, `adapt`, `optimize`, `onboard`
+   - plan: `shape` before building anything new
+2. Read `reference/craft-floor.md` before any UI edit, including small ones.
+3. Match the existing system first: Tailwind tokens, shadcn components in `src/components/ui`, the Hugeicons set. Do not introduce a new font, palette or component library.
+4. Scan changed UI with `npx impeccable detect <paths>` and fix findings before handing back.
+5. First use in a fresh clone: run `/impeccable init` (writes `PRODUCT.md`) and, once, `/impeccable document` (writes `DESIGN.md`). Both then become the source of truth.
+
+## Hallmark (new marketing / landing pages only)
+
+Skill: `.agents/skills/hallmark/SKILL.md`. Use only for new public pages (landing, pricing, about, docs hero) or when the user names it: `/hallmark <prompt>`, `/hallmark redesign <path>`, `/hallmark audit <path>`.
+
+- Never apply Hallmark to existing dashboard screens or restyle an existing design unless the user names Hallmark. Its floor (tokens at `:root`, no tracked-caps labels, ~80 words per screen, hero above the fold) is tuned for pages, not dense app UI.
+- If `design.md` / `DESIGN.md` exists, it overrides Hallmark's themes.
+- Run `node .agents/skills/hallmark/scripts/sloplint.mjs <output> --render` and fix every FAIL before finishing.
+- Never invent metrics, testimonials, logos or case-study counts.
+
+## Combining with the other UI rules
+
+- UI/UX review requests still follow `ui-ux-check.mdc` (better-interface). Use Impeccable `critique` or `audit` as a second opinion, not a replacement.
+- After any TS/TSX edit, `typecheck-after-edits.mdc` still applies.
+- Keep changes surgical (`karpathy-guidelines.mdc`): do not restyle unrelated screens because a skill suggests it.
