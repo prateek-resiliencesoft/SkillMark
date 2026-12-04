@@ -521,7 +521,7 @@ export function CandidateDetailSheet({
               </div>
             )}
             {c && showRound2 && <RoundTwoPanel state={rounds} onSchedule={() => setRoundTwoOpen(true)} />}
-            {c && showRound2 && c.decisionStatus === "approved" && (
+            {c && showRound2 && (
               <section className="mt-6 space-y-2">
                 <h4 className="text-sm font-semibold">All rounds</h4>
                 <NextRoundsPanel candidateId={c.id} candidateName={c.name} />

@@ -22,6 +22,7 @@ import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dial
 import { roundTwoCta } from "@/lib/round-two/create-cta";
 import { RoundTwoStatusBadge } from "@/components/round-two/status-badge";
 import { RoundSwitcher, RoundTwoPanel, useCandidateRounds } from "@/components/candidates/round-details";
+import { NextRoundsPanel } from "@/components/rounds/next-rounds-panel";
 import { getSessionOverallScore } from "@/lib/session-score";
 import {
   AlertDialog,
@@ -1071,6 +1072,12 @@ function SessionDetail({
       <div className="space-y-4">
         <RoundSwitcher state={rounds} onBack={onBack} className="rounded-xl border" />
         <RoundTwoPanel state={rounds} />
+        {candidateId && (
+          <section className="space-y-2 rounded-xl border bg-card p-4">
+            <h4 className="text-sm font-semibold">All rounds</h4>
+            <NextRoundsPanel candidateId={candidateId} candidateName={summary.data?.participantName} />
+          </section>
+        )}
       </div>
     );
   }
