@@ -2,6 +2,7 @@ import "server-only";
 import { createLogger } from "@/lib/logger";
 import { toBullets } from "@/lib/report-data";
 import type { Round1Claim, Round1Context } from "@/lib/round-two/types";
+import { priorRoundsPrompt } from "@/lib/rounds/prior-context";
 import { getSessionOverallScore, type SessionScoreInsights } from "@/lib/session-score";
 import type { Context } from "../context";
 import { callJson, clip } from "./ai";
@@ -117,5 +118,7 @@ export function round1ContextPrompt(ctx: Round1Context): string {
   }
   if (ctx.skills?.length) lines.push(`CV skills: ${ctx.skills.join(", ")}`);
   if (ctx.resumeMarkdown) lines.push(`CV:\n${clip(ctx.resumeMarkdown, 4000)}`);
+  const earlier = priorRoundsPrompt(ctx.priorRounds);
+  if (earlier) lines.push(`Earlier rounds:\n${earlier}`);
   return lines.join("\n");
 }
