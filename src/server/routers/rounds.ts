@@ -5,6 +5,7 @@ import { nanoid } from "@/lib/id";
 import { RECOMMENDATIONS, normalizePlan, type Recommendation, type Round1Context } from "@/lib/round-two/types";
 import { composeAiObjective, planToQuestionRows } from "@/lib/rounds/ai-objective";
 import { canAddNextRound, combinedScore, roundsSignature } from "@/lib/rounds/model";
+import { summarizePipeline } from "@/lib/rounds/pipeline";
 import { priorRoundsPrompt, type PriorRoundContext } from "@/lib/rounds/prior-context";
 import { inviteLink } from "../batch-access";
 import type { Context } from "../context";
@@ -15,7 +16,8 @@ import { isProjectManager, requireProjectManager } from "../round-two/access";
 import { generateQuestionPlan } from "../round-two/plan";
 import { planChatErrorToTrpc } from "../round-two/plan-chat-errors";
 import { getSessionOverallScore, type SessionScoreInsights } from "@/lib/session-score";
-import { loadLatestRounds, loadPriorRounds, loadProjectRounds, loadTimeline, type TimelineRound } from "../rounds/timeline";
+import { loadLatestRounds, loadPriorRounds, loadProjectRounds, loadRoundsByCandidate, loadTimeline, type TimelineRound } from "../rounds/timeline";
+import { sendDeclineRejection } from "../decline-rejection";
 import { hasProjectAccess, protectedProcedure, router } from "../trpc";
 import { planItemSchema } from "./roundTwo";
 
@@ -93,6 +95,164 @@ async function earlierRoundsText(db: Db, candidateId: string, beforeRound: numbe
   );
 }
 
+type Actor = { supabase: Db; user: { id: string } };
+
+async function createAiRound(
+  ctx: Actor,
+  input: { candidateId: string; aiMode: "fixed" | "dynamic"; objective: string; expiresInDays: number },
+) {
+    const chain = await loadChain(ctx.supabase, input.candidateId);
+    await requireProjectManager(ctx.supabase, chain.organizationId, chain.projectId, ctx.user.id);
+    const timeline = await loadTimeline(ctx.supabase, input.candidateId);
+    const gate = canAddNextRound(timeline);
+    if (!gate.ok) throw new TRPCError({ code: "CONFLICT", message: gate.reason });
+
+    const { data: source } = await ctx.supabase.from("interviews").select("*").eq("id", chain.interview.id).single();
+    if (!source) throw new TRPCError({ code: "NOT_FOUND", message: "Round 1 interview not found" });
+    // Copy Round 1's interview settings; never its identity, share slug or batch.
+    const { id: _id, createdAt: _c, updatedAt: _u, publicSlug: _s, batchId: _b, ...rest } = source as Record<string, unknown>;
+    void _id; void _c; void _u; void _s; void _b;
+    const earlier = await earlierRoundsText(ctx.supabase, input.candidateId, gate.roundNumber);
+    const { data: hidden, error: ivErr } = await ctx.supabase
+      .from("interviews")
+      .insert({
+        ...rest,
+        title: `Round ${gate.roundNumber} · ${chain.interview.title}`,
+        objective: composeAiObjective({ baseObjective: chain.interview.objective, roundObjective: input.objective, aiMode: input.aiMode, earlierRounds: earlier }),
+        userId: ctx.user.id,
+        isActive: true,
+        requireInvite: true,
+        invitedEmails: [],
+        publicSlug: null,
+        batchId: null,
+        roundOwnerCandidateId: input.candidateId,
+      })
+      .select("id")
+      .single();
+    if (ivErr || !hidden) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: ivErr?.message ?? "Could not create the round" });
+
+    const expiresAt = new Date(Date.now() + input.expiresInDays * 86_400_000).toISOString();
+    const { data: round, error } = await ctx.supabase
+      .from("candidate_rounds")
+      .insert({
+        organizationId: chain.organizationId,
+        projectId: chain.projectId,
+        candidateId: input.candidateId,
+        roundNumber: gate.roundNumber,
+        kind: "ai",
+        aiMode: input.aiMode,
+        objective: input.objective || null,
+        aiInterviewId: hidden.id,
+        expiresAt,
+        createdBy: ctx.user.id,
+      })
+      .select("id")
+      .single();
+    if (error || !round) {
+      await ctx.supabase.from("interviews").delete().eq("id", hidden.id as string);
+      throw new TRPCError({ code: error?.code === "23505" ? "CONFLICT" : "INTERNAL_SERVER_ERROR", message: error?.code === "23505" ? "A round was just added for this candidate. Refresh." : error?.message ?? "Could not create the round" });
+    }
+    return { id: round.id as string, roundNumber: gate.roundNumber };
+}
+
+async function saveAiRoundPlan(
+  ctx: Actor,
+  input: { roundId: string; questionPlan: z.infer<typeof planItemSchema>[]; aiMode: "fixed" | "dynamic"; objective: string; expiresInDays?: number },
+) {
+    const round = await loadRound(ctx.supabase, input.roundId);
+    await requireProjectManager(ctx.supabase, round.organizationId, round.projectId, ctx.user.id);
+    requireAiRound(round);
+    if (round.aiCandidateId) throw new TRPCError({ code: "BAD_REQUEST", message: "The invite was already sent. The questions can no longer change." });
+    if (input.aiMode === "fixed" && input.questionPlan.length === 0) throw new TRPCError({ code: "BAD_REQUEST", message: "Add at least one question." });
+
+    const chain = await loadChain(ctx.supabase, round.candidateId);
+    const earlier = await earlierRoundsText(ctx.supabase, round.candidateId, round.roundNumber);
+    const rows = planToQuestionRows(input.aiMode, input.questionPlan);
+
+    await ctx.supabase.from("questions").delete().eq("interviewId", round.aiInterviewId);
+    const { error: qErr } = await ctx.supabase.from("questions").insert(rows.map((q) => ({ ...q, interviewId: round.aiInterviewId })));
+    if (qErr) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: qErr.message });
+    await ctx.supabase
+      .from("interviews")
+      .update({
+        objective: composeAiObjective({ baseObjective: chain.interview.objective, roundObjective: input.objective, aiMode: input.aiMode, earlierRounds: earlier }),
+        updatedAt: new Date().toISOString(),
+      })
+      .eq("id", round.aiInterviewId);
+    await ctx.supabase
+      .from("candidate_rounds")
+      .update({
+        questionPlan: input.questionPlan,
+        aiMode: input.aiMode,
+        objective: input.objective || null,
+        ...(input.expiresInDays ? { expiresAt: new Date(Date.now() + input.expiresInDays * 86_400_000).toISOString() } : {}),
+        updatedAt: new Date().toISOString(),
+      })
+      .eq("id", round.id);
+    return { ok: true };
+}
+
+async function sendAiRoundInvite(ctx: Actor, input: { roundId: string; sendEmail: boolean }) {
+    const round = await loadRound(ctx.supabase, input.roundId);
+    await requireProjectManager(ctx.supabase, round.organizationId, round.projectId, ctx.user.id);
+    requireAiRound(round);
+    if (round.cancelledAt) throw new TRPCError({ code: "BAD_REQUEST", message: "This round was cancelled." });
+    if (round.aiCandidateId) throw new TRPCError({ code: "BAD_REQUEST", message: "The invite was already sent." });
+    const { count } = await ctx.supabase.from("questions").select("id", { count: "exact", head: true }).eq("interviewId", round.aiInterviewId);
+    if (!count) throw new TRPCError({ code: "BAD_REQUEST", message: "Save the question plan before sending the invite." });
+
+    const chain = await loadChain(ctx.supabase, round.candidateId);
+    if (input.sendEmail && !chain.candidate.email) throw new TRPCError({ code: "BAD_REQUEST", message: "This candidate has no email address." });
+    const expiresAt = round.expiresAt && Date.parse(round.expiresAt) > Date.now() ? round.expiresAt : new Date(Date.now() + 7 * 86_400_000).toISOString();
+
+    const { data: cand, error } = await ctx.supabase
+      .from("candidates")
+      .insert({
+        interviewId: round.aiInterviewId,
+        name: chain.candidate.name,
+        email: chain.candidate.email,
+        phone: chain.candidate.phone,
+        inviteToken: nanoid(12),
+        expiresAt,
+      })
+      .select("id, inviteToken")
+      .single();
+    if (error || !cand) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error?.message ?? "Could not create the invite" });
+    await ctx.supabase.from("candidate_rounds").update({ aiCandidateId: cand.id, expiresAt, updatedAt: new Date().toISOString() }).eq("id", round.id);
+
+    const delivery = input.sendEmail ? await sendCandidateInvite(ctx.supabase, round.organizationId, cand.id as string, { email: true, whatsapp: false }) : {};
+    return { inviteUrl: inviteLink(cand.inviteToken as string), expiresAt, delivery };
+}
+
+async function decideRound(ctx: Actor, input: { roundId: string; decision: "approved" | "rejected" | "hold" | "none"; reason?: string }) {
+  const round = await loadRound(ctx.supabase, input.roundId);
+  await requireProjectManager(ctx.supabase, round.organizationId, round.projectId, ctx.user.id);
+  const timeline = await loadTimeline(ctx.supabase, round.candidateId);
+  const me = timeline.find((r) => r.id === round.id);
+  if (!me) throw new TRPCError({ code: "NOT_FOUND", message: "Round not found" });
+  if (input.decision === "none") {
+    if (timeline.some((r) => r.roundNumber > me.roundNumber)) {
+      throw new TRPCError({ code: "CONFLICT", message: `Round ${me.roundNumber + 1} already exists. Remove it before reopening round ${me.roundNumber}.` });
+    }
+  } else if (me.status !== "completed" && me.status !== "ended") {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "Finish the round before deciding." });
+  }
+  const now = new Date().toISOString();
+  const clearing = input.decision === "none";
+  await ctx.supabase
+    .from("candidate_rounds")
+    .update({
+      decision: clearing ? null : input.decision,
+      decidedBy: clearing ? null : ctx.user.id,
+      decidedAt: clearing ? null : now,
+      decisionReason: input.decision === "rejected" ? input.reason?.trim() || null : null,
+      decisionNotifiedAt: null,
+      updatedAt: now,
+    })
+    .eq("id", round.id);
+  return { ok: true };
+}
+
 export const roundsRouter = router({
   /** Round 1 + every next round, combined score, whether another round may be added, cached cross-round summary. */
   timeline: protectedProcedure.input(z.object({ candidateId: z.string() })).query(async ({ ctx, input }) => {
@@ -134,60 +294,7 @@ export const roundsRouter = router({
         expiresInDays: z.number().int().min(1).max(60).default(7),
       }),
     )
-    .mutation(async ({ ctx, input }) => {
-      const chain = await loadChain(ctx.supabase, input.candidateId);
-      await requireProjectManager(ctx.supabase, chain.organizationId, chain.projectId, ctx.user.id);
-      const timeline = await loadTimeline(ctx.supabase, input.candidateId);
-      const gate = canAddNextRound(timeline);
-      if (!gate.ok) throw new TRPCError({ code: "CONFLICT", message: gate.reason });
-
-      const { data: source } = await ctx.supabase.from("interviews").select("*").eq("id", chain.interview.id).single();
-      if (!source) throw new TRPCError({ code: "NOT_FOUND", message: "Round 1 interview not found" });
-      // Copy Round 1's interview settings; never its identity, share slug or batch.
-      const { id: _id, createdAt: _c, updatedAt: _u, publicSlug: _s, batchId: _b, ...rest } = source as Record<string, unknown>;
-      void _id; void _c; void _u; void _s; void _b;
-      const earlier = await earlierRoundsText(ctx.supabase, input.candidateId, gate.roundNumber);
-      const { data: hidden, error: ivErr } = await ctx.supabase
-        .from("interviews")
-        .insert({
-          ...rest,
-          title: `Round ${gate.roundNumber} · ${chain.interview.title}`,
-          objective: composeAiObjective({ baseObjective: chain.interview.objective, roundObjective: input.objective, aiMode: input.aiMode, earlierRounds: earlier }),
-          userId: ctx.user.id,
-          isActive: true,
-          requireInvite: true,
-          invitedEmails: [],
-          publicSlug: null,
-          batchId: null,
-          roundOwnerCandidateId: input.candidateId,
-        })
-        .select("id")
-        .single();
-      if (ivErr || !hidden) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: ivErr?.message ?? "Could not create the round" });
-
-      const expiresAt = new Date(Date.now() + input.expiresInDays * 86_400_000).toISOString();
-      const { data: round, error } = await ctx.supabase
-        .from("candidate_rounds")
-        .insert({
-          organizationId: chain.organizationId,
-          projectId: chain.projectId,
-          candidateId: input.candidateId,
-          roundNumber: gate.roundNumber,
-          kind: "ai",
-          aiMode: input.aiMode,
-          objective: input.objective || null,
-          aiInterviewId: hidden.id,
-          expiresAt,
-          createdBy: ctx.user.id,
-        })
-        .select("id")
-        .single();
-      if (error || !round) {
-        await ctx.supabase.from("interviews").delete().eq("id", hidden.id as string);
-        throw new TRPCError({ code: error?.code === "23505" ? "CONFLICT" : "INTERNAL_SERVER_ERROR", message: error?.code === "23505" ? "A round was just added for this candidate. Refresh." : error?.message ?? "Could not create the round" });
-      }
-      return { id: round.id as string, roundNumber: gate.roundNumber };
-    }),
+    .mutation(({ ctx, input }) => createAiRound(ctx, input)),
 
   /** Save the AI round's plan (draft only): rewrites the hidden interview's questions and objective. */
   saveAiPlan: protectedProcedure
@@ -200,39 +307,7 @@ export const roundsRouter = router({
         expiresInDays: z.number().int().min(1).max(60).optional(),
       }),
     )
-    .mutation(async ({ ctx, input }) => {
-      const round = await loadRound(ctx.supabase, input.roundId);
-      await requireProjectManager(ctx.supabase, round.organizationId, round.projectId, ctx.user.id);
-      requireAiRound(round);
-      if (round.aiCandidateId) throw new TRPCError({ code: "BAD_REQUEST", message: "The invite was already sent. The questions can no longer change." });
-      if (input.aiMode === "fixed" && input.questionPlan.length === 0) throw new TRPCError({ code: "BAD_REQUEST", message: "Add at least one question." });
-
-      const chain = await loadChain(ctx.supabase, round.candidateId);
-      const earlier = await earlierRoundsText(ctx.supabase, round.candidateId, round.roundNumber);
-      const rows = planToQuestionRows(input.aiMode, input.questionPlan);
-
-      await ctx.supabase.from("questions").delete().eq("interviewId", round.aiInterviewId);
-      const { error: qErr } = await ctx.supabase.from("questions").insert(rows.map((q) => ({ ...q, interviewId: round.aiInterviewId })));
-      if (qErr) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: qErr.message });
-      await ctx.supabase
-        .from("interviews")
-        .update({
-          objective: composeAiObjective({ baseObjective: chain.interview.objective, roundObjective: input.objective, aiMode: input.aiMode, earlierRounds: earlier }),
-          updatedAt: new Date().toISOString(),
-        })
-        .eq("id", round.aiInterviewId);
-      await ctx.supabase
-        .from("candidate_rounds")
-        .update({
-          questionPlan: input.questionPlan,
-          aiMode: input.aiMode,
-          objective: input.objective || null,
-          ...(input.expiresInDays ? { expiresAt: new Date(Date.now() + input.expiresInDays * 86_400_000).toISOString() } : {}),
-          updatedAt: new Date().toISOString(),
-        })
-        .eq("id", round.id);
-      return { ok: true };
-    }),
+    .mutation(({ ctx, input }) => saveAiRoundPlan(ctx, input)),
 
   /** AI drafts a question plan from all earlier rounds. Does not save; the client edits then calls saveAiPlan. */
   draftAiPlan: protectedProcedure
@@ -275,37 +350,7 @@ export const roundsRouter = router({
   /** Create the candidate's invite for an AI round. Returns the link; optionally emails it. */
   sendAiInvite: protectedProcedure
     .input(z.object({ roundId: z.string(), sendEmail: z.boolean().default(true) }))
-    .mutation(async ({ ctx, input }) => {
-      const round = await loadRound(ctx.supabase, input.roundId);
-      await requireProjectManager(ctx.supabase, round.organizationId, round.projectId, ctx.user.id);
-      requireAiRound(round);
-      if (round.cancelledAt) throw new TRPCError({ code: "BAD_REQUEST", message: "This round was cancelled." });
-      if (round.aiCandidateId) throw new TRPCError({ code: "BAD_REQUEST", message: "The invite was already sent." });
-      const { count } = await ctx.supabase.from("questions").select("id", { count: "exact", head: true }).eq("interviewId", round.aiInterviewId);
-      if (!count) throw new TRPCError({ code: "BAD_REQUEST", message: "Save the question plan before sending the invite." });
-
-      const chain = await loadChain(ctx.supabase, round.candidateId);
-      if (input.sendEmail && !chain.candidate.email) throw new TRPCError({ code: "BAD_REQUEST", message: "This candidate has no email address." });
-      const expiresAt = round.expiresAt && Date.parse(round.expiresAt) > Date.now() ? round.expiresAt : new Date(Date.now() + 7 * 86_400_000).toISOString();
-
-      const { data: cand, error } = await ctx.supabase
-        .from("candidates")
-        .insert({
-          interviewId: round.aiInterviewId,
-          name: chain.candidate.name,
-          email: chain.candidate.email,
-          phone: chain.candidate.phone,
-          inviteToken: nanoid(12),
-          expiresAt,
-        })
-        .select("id, inviteToken")
-        .single();
-      if (error || !cand) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error?.message ?? "Could not create the invite" });
-      await ctx.supabase.from("candidate_rounds").update({ aiCandidateId: cand.id, expiresAt, updatedAt: new Date().toISOString() }).eq("id", round.id);
-
-      const delivery = input.sendEmail ? await sendCandidateInvite(ctx.supabase, round.organizationId, cand.id as string, { email: true, whatsapp: false }) : {};
-      return { inviteUrl: inviteLink(cand.inviteToken as string), expiresAt, delivery };
-    }),
+    .mutation(({ ctx, input }) => sendAiRoundInvite(ctx, input)),
 
   /** Remove an AI round that has not started (frees its number, kills the invite link). */
   cancelAi: protectedProcedure.input(z.object({ roundId: z.string() })).mutation(async ({ ctx, input }) => {
@@ -314,7 +359,7 @@ export const roundsRouter = router({
     requireAiRound(round);
     const timeline = await loadTimeline(ctx.supabase, round.candidateId);
     const me = timeline.find((r) => r.id === round.id);
-    if (!me || (me.status !== "draft" && me.status !== "invited" && me.status !== "expired")) {
+    if (!me || (me.status !== "draft" && me.status !== "invited" && me.status !== "expired" && me.status !== "cancelled")) {
       throw new TRPCError({ code: "BAD_REQUEST", message: "Only a round that has not started can be removed." });
     }
     await ctx.supabase.from("candidate_rounds").delete().eq("id", round.id);
@@ -442,21 +487,143 @@ export const roundsRouter = router({
       }));
   }),
 
-  /** Approve, reject or hold a finished next round (round 1 keeps using the candidate decision). */
+  /**
+   * Approve, reject or hold a finished next round (round 1 keeps using the candidate decision).
+   * `none` clears the decision (resume a hold, undo, reopen a rejection); it is refused once a later round exists.
+   */
   decide: protectedProcedure
-    .input(z.object({ roundId: z.string(), decision: z.enum(["approved", "rejected", "hold"]) }))
+    .input(
+      z.object({
+        roundId: z.string(),
+        decision: z.enum(["approved", "rejected", "hold", "none"]),
+        reason: z.string().trim().max(1000).optional(),
+      }),
+    )
+    .mutation(({ ctx, input }) => decideRound(ctx, input)),
+
+  /** Decide several rounds at once. Each result says whether that round was updated. */
+  bulkDecide: protectedProcedure
+    .input(
+      z.object({
+        roundIds: z.array(z.string()).min(1).max(50),
+        decision: z.enum(["approved", "rejected", "hold", "none"]),
+        reason: z.string().trim().max(1000).optional(),
+      }),
+    )
     .mutation(async ({ ctx, input }) => {
-      const round = await loadRound(ctx.supabase, input.roundId);
-      await requireProjectManager(ctx.supabase, round.organizationId, round.projectId, ctx.user.id);
-      const timeline = await loadTimeline(ctx.supabase, round.candidateId);
-      const me = timeline.find((r) => r.id === round.id);
-      if (!me || (me.status !== "completed" && me.status !== "ended")) {
-        throw new TRPCError({ code: "BAD_REQUEST", message: "Finish the round before deciding." });
+      const results: { roundId: string; ok: boolean; error?: string }[] = [];
+      for (const roundId of input.roundIds) {
+        try {
+          await decideRound(ctx, { roundId, decision: input.decision, reason: input.reason });
+          results.push({ roundId, ok: true });
+        } catch (err) {
+          results.push({ roundId, ok: false, error: err instanceof Error ? err.message : "Failed" });
+        }
       }
-      const now = new Date().toISOString();
-      await ctx.supabase.from("candidate_rounds").update({ decision: input.decision, decidedBy: ctx.user.id, decidedAt: now, updatedAt: now }).eq("id", round.id);
-      return { ok: true };
+      return { results };
     }),
+
+  /** Tell the candidate (email + WhatsApp, org templates) that they were not moving forward. Records when. */
+  notifyRejected: protectedProcedure.input(z.object({ roundId: z.string() })).mutation(async ({ ctx, input }) => {
+    const round = await loadRound(ctx.supabase, input.roundId);
+    await requireProjectManager(ctx.supabase, round.organizationId, round.projectId, ctx.user.id);
+    const { data: row } = await ctx.supabase.from("candidate_rounds").select('decision, "decisionReason", "decisionNotifiedAt"').eq("id", round.id).maybeSingle();
+    if (row?.decision !== "rejected") throw new TRPCError({ code: "BAD_REQUEST", message: "This round is not rejected." });
+    if (row.decisionNotifiedAt) return { skipped: "already_sent" as const };
+    const chain = await loadChain(ctx.supabase, round.candidateId);
+    if (!chain.candidate.sessionId) return { skipped: "no_session" as const };
+    const delivery = await sendDeclineRejection(ctx.supabase, chain.candidate.sessionId, round.organizationId, { reason: (row.decisionReason as string | null) ?? undefined });
+    const sent = delivery.email?.status === "sent" || delivery.whatsapp?.status === "sent";
+    if (sent) await ctx.supabase.from("candidate_rounds").update({ decisionNotifiedAt: new Date().toISOString() }).eq("id", round.id);
+    return { delivery };
+  }),
+
+  /** Add the same AI round to several candidates (create, save the plan, send the invite). Failures leave a draft. */
+  bulkAddAi: protectedProcedure
+    .input(
+      z.object({
+        candidateIds: z.array(z.string()).min(1).max(50),
+        aiMode: z.enum(["fixed", "dynamic"]).default("fixed"),
+        objective: z.string().trim().max(2000).default(""),
+        questionPlan: z.array(planItemSchema).max(40).default([]),
+        expiresInDays: z.number().int().min(1).max(60).default(7),
+        sendEmail: z.boolean().default(true),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      if (input.aiMode === "fixed" && input.questionPlan.length === 0) throw new TRPCError({ code: "BAD_REQUEST", message: "Add at least one question." });
+      const results: { candidateId: string; ok: boolean; roundNumber?: number; error?: string }[] = [];
+      for (const candidateId of input.candidateIds) {
+        let roundId: string | null = null;
+        try {
+          const created = await createAiRound(ctx, { candidateId, aiMode: input.aiMode, objective: input.objective, expiresInDays: input.expiresInDays });
+          roundId = created.id;
+          await saveAiRoundPlan(ctx, { roundId, questionPlan: input.questionPlan, aiMode: input.aiMode, objective: input.objective, expiresInDays: input.expiresInDays });
+          await sendAiRoundInvite(ctx, { roundId, sendEmail: input.sendEmail });
+          results.push({ candidateId, ok: true, roundNumber: created.roundNumber });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Failed";
+          results.push({ candidateId, ok: false, error: roundId ? `${msg} (saved as a draft)` : msg });
+        }
+      }
+      return { results };
+    }),
+
+  /**
+   * One row per approved candidate for the Next Rounds page: where they stand (needs action, in progress,
+   * on hold, finished), their rounds so far and the combined score.
+   */
+  pipeline: protectedProcedure.input(z.object({ projectId: z.string() })).query(async ({ ctx, input }) => {
+    if (!(await hasProjectAccess(ctx.supabase, input.projectId, ctx.user.id))) throw new TRPCError({ code: "FORBIDDEN" });
+    const { data: project } = await ctx.supabase.from("projects").select('"organizationId"').eq("id", input.projectId).maybeSingle();
+    const canManage = project ? await isProjectManager(ctx.supabase, project.organizationId as string, input.projectId, ctx.user.id) : false;
+    const { data: interviews } = await ctx.supabase.from("interviews").select("id, title").eq("projectId", input.projectId).is("roundOwnerCandidateId", null);
+    const ids = (interviews ?? []).map((i) => i.id as string);
+    if (ids.length === 0) return { canManage, interviews: [] as { id: string; title: string }[], candidates: [] };
+    const titles = new Map((interviews ?? []).map((i) => [i.id as string, i.title as string]));
+
+    const { data: rows } = await ctx.supabase
+      .from("candidates")
+      .select('id, name, "interviewId", "sessionId", "watchlistedAt", "watchlistDismissedAt", "updatedAt", session:sessions!candidates_sessionId_fkey(id, insights)')
+      .in("interviewId", ids)
+      .eq("decisionStatus", "approved")
+      .order("updatedAt", { ascending: false })
+      .limit(500);
+
+    const byCandidate = await loadRoundsByCandidate(ctx.supabase, (rows ?? []).map((r) => r.id as string));
+    const candidates = (rows ?? [])
+      .filter((r) => !r.watchlistDismissedAt || byCandidate.has(r.id as string))
+      .map((r) => {
+        const session = r.session as unknown as { id: string; insights: unknown } | null;
+        const round1Score = getSessionOverallScore(session?.insights as SessionScoreInsights);
+        const next = byCandidate.get(r.id as string) ?? [];
+        const round1 = { roundNumber: 1, kind: "ai" as const, status: "completed" as const, decision: "approved" as const, score: round1Score };
+        const all = [round1, ...next];
+        const summary = summarizePipeline(all);
+        const latest = next[next.length - 1] ?? null;
+        const approvedAt = (r.watchlistedAt as string | null) ?? (r.updatedAt as string);
+        return {
+          id: r.id as string,
+          name: r.name as string,
+          interviewId: r.interviewId as string,
+          interviewTitle: titles.get(r.interviewId as string) ?? "",
+          sessionId: session?.id ?? (r.sessionId as string | null) ?? null,
+          round1Score,
+          approvedAt,
+          combinedScore: combinedScore(all),
+          state: summary.state,
+          group: summary.group,
+          label: summary.label,
+          currentRound: summary.currentRound,
+          nextRoundNumber: summary.nextRoundNumber,
+          since: latest?.decidedAt ?? latest?.createdAt ?? approvedAt,
+          latest: latest ? { id: latest.id, kind: latest.kind, status: latest.status, decision: latest.decision, score: latest.score } : null,
+          canAdd: canAddNextRound(all).ok,
+          rounds: all.map((x) => ({ roundNumber: x.roundNumber, kind: x.kind, status: x.status, decision: x.decision, score: x.score })),
+        };
+      });
+    return { canManage, interviews: (interviews ?? []).map((i) => ({ id: i.id as string, title: i.title as string })), candidates };
+  }),
 
   /** AI summary across all finished rounds, cached on the latest next round until a round changes. */
   generateSummary: protectedProcedure.input(z.object({ candidateId: z.string() })).mutation(async ({ ctx, input }) => {

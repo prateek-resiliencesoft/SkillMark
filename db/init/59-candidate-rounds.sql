@@ -41,6 +41,10 @@ ALTER TABLE public.candidate_rounds
     OR (kind = 'ai' AND "roundTwoId" IS NULL)
   );
 
+-- Why a round was rejected (shown to the team; optionally sent to the candidate) and when they were told.
+ALTER TABLE public.candidate_rounds ADD COLUMN IF NOT EXISTS "decisionReason" text NULL;
+ALTER TABLE public.candidate_rounds ADD COLUMN IF NOT EXISTS "decisionNotifiedAt" timestamptz NULL;
+
 CREATE UNIQUE INDEX IF NOT EXISTS candidate_rounds_candidate_number_uidx
   ON public.candidate_rounds ("candidateId", "roundNumber");
 CREATE UNIQUE INDEX IF NOT EXISTS candidate_rounds_round_two_uidx

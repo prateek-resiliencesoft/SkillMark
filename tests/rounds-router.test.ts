@@ -28,10 +28,23 @@ describe("next rounds wiring (source shape)", () => {
     }
   });
 
-  it("round pages use the next-rounds components", () => {
+  it("pipeline, bulk and reject-notice procedures are exposed on the rounds router", () => {
+    const src = read("src/server/routers/rounds.ts");
+    for (const name of ["pipeline", "bulkDecide", "bulkAddAi", "notifyRejected"]) {
+      assert.match(src, new RegExp(`\\b${name}:`), name);
+    }
+  });
+
+  it("the next rounds page is the split-pane workspace", () => {
     const page = read("src/app/(dashboard)/round-two/page.tsx");
-    assert.match(page, /trpc\.rounds\.queue/);
-    assert.match(page, /AddNextRoundDialog/);
-    assert.match(page, /NextRoundsPanel/);
+    assert.match(page, /trpc\.rounds\.pipeline/);
+    assert.match(page, /CandidateList/);
+    assert.match(page, /CandidatePane/);
+    assert.match(page, /BulkPane/);
+  });
+
+  it("other screens keep the next-rounds panel and sheet API", () => {
+    assert.match(read("src/components/rounds/next-rounds-panel.tsx"), /export function NextRoundsPanel/);
+    assert.match(read("src/components/rounds/ai-round-sheet.tsx"), /export function AiRoundSheet/);
   });
 });
