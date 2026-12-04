@@ -56,12 +56,21 @@ export function canAddNextRound(
   if (latest.decision === "rejected") return { ok: false, reason: `Candidate was rejected after round ${n}.` };
   if (latest.decision === "hold") return { ok: false, reason: `Round ${n} is on hold. Approve it to continue.` };
   if (latest.decision !== "approved") return { ok: false, reason: `Approve round ${n} before adding the next round.` };
-  if (ACTIVE.has(latest.status)) return { ok: false, reason: `Round ${n} is still active.` };
+  // Round 1 may be approved without a finished session (manually added candidates), as before.
+  if (n >= 2 && ACTIVE.has(latest.status)) return { ok: false, reason: `Round ${n} is still active.` };
   return { ok: true, roundNumber: n + 1 };
 }
 
 export function roundLabel(roundNumber: number, kind: RoundKind): string {
   return `Round ${roundNumber} · ${kind === "ai" ? "AI" : "Manual"}`;
+}
+
+/** Changes whenever a round's status, decision or score changes (cache key for the cross-round summary). */
+export function roundsSignature(rounds: RoundSummary[]): string {
+  return [...rounds]
+    .sort((a, b) => a.roundNumber - b.roundNumber)
+    .map((r) => `${r.roundNumber}:${r.status}:${r.decision}:${r.score ?? ""}`)
+    .join("|");
 }
 
 /** Unweighted average of scored rounds, 1 decimal. */

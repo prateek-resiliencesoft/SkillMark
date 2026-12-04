@@ -8,14 +8,18 @@ import {
   type RoundSummary,
 } from "@/lib/rounds/model";
 import type { PriorRoundContext } from "@/lib/rounds/prior-context";
+import { normalizePlan, type QuestionPlanItem } from "@/lib/round-two/types";
 import { getSessionOverallScore, type SessionScoreInsights } from "@/lib/session-score";
 import type { Context } from "../context";
 
 type Db = Context["supabase"];
+type Row = Record<string, unknown>;
 
 export interface TimelineRound extends RoundSummary {
   /** `candidate_rounds.id`; null for round 1 (virtual). */
   id: string | null;
+  /** Round 1 candidate (chain owner). */
+  candidateId: string;
   title: string;
   roundTwoId: string | null;
   aiInterviewId: string | null;
@@ -23,8 +27,10 @@ export interface TimelineRound extends RoundSummary {
   sessionId: string | null;
   aiMode: "fixed" | "dynamic" | null;
   objective: string | null;
+  questionPlan: QuestionPlanItem[];
   expiresAt: string | null;
   decidedAt: string | null;
+  createdAt: string | null;
   summary: string;
   strengths: string[];
   concerns: string[];
@@ -48,71 +54,29 @@ function sessionStatusToRound(status: string | null): RoundStatus {
   return "invited";
 }
 
-/** Round 1 (virtual) followed by every next round, ascending by number. */
-export async function loadTimeline(db: Db, candidateId: string): Promise<TimelineRound[]> {
-  const { data: cand } = await db
-    .from("candidates")
-    .select('id, "decisionStatus", "sessionId", interview:interviews(title)')
-    .eq("id", candidateId)
-    .maybeSingle();
-  if (!cand) return [];
-
-  const { data: rows } = await db
-    .from("candidate_rounds")
-    .select("*")
-    .eq("candidateId", candidateId)
-    .order("roundNumber", { ascending: true });
-  const rounds = rows ?? [];
-
-  const roundTwoIds = rounds.map((r) => r.roundTwoId as string | null).filter((x): x is string => !!x);
-  const aiCandidateIds = rounds.map((r) => r.aiCandidateId as string | null).filter((x): x is string => !!x);
+/** Turn `candidate_rounds` rows into rounds with derived status, score and summary (batched queries). */
+async function hydrateRounds(db: Db, rows: Row[], extraSessionIds: string[] = []): Promise<{ rounds: TimelineRound[]; sessionById: Map<string, Row> }> {
+  const roundTwoIds = rows.map((r) => r.roundTwoId as string | null).filter((x): x is string => !!x);
+  const aiCandidateIds = rows.map((r) => r.aiCandidateId as string | null).filter((x): x is string => !!x);
 
   const [{ data: r2 }, { data: aiCands }] = await Promise.all([
     roundTwoIds.length
       ? db.from("round_two_interviews").select("id, title, status, report").in("id", roundTwoIds)
-      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+      : Promise.resolve({ data: [] as Row[] }),
     aiCandidateIds.length
       ? db.from("candidates").select('id, "sessionId"').in("id", aiCandidateIds)
-      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+      : Promise.resolve({ data: [] as Row[] }),
   ]);
-  const r2ById = new Map((r2 ?? []).map((r) => [r.id as string, r]));
-  const sessionIdByCand = new Map((aiCands ?? []).map((c) => [c.id as string, (c.sessionId as string | null) ?? null]));
+  const r2ById = new Map((r2 ?? []).map((r) => [r.id as string, r as Row]));
+  const sessionIdByCand = new Map((aiCands ?? []).map((c) => [c.id as string, ((c as Row).sessionId as string | null) ?? null]));
 
-  const sessionIds = [
-    ...(cand.sessionId ? [cand.sessionId as string] : []),
-    ...[...sessionIdByCand.values()].filter((x): x is string => !!x),
-  ];
+  const sessionIds = [...extraSessionIds, ...[...sessionIdByCand.values()].filter((x): x is string => !!x)];
   const { data: sessions } = sessionIds.length
     ? await db.from("sessions").select("id, status, summary, insights").in("id", sessionIds)
-    : { data: [] as Record<string, unknown>[] };
-  const sessionById = new Map((sessions ?? []).map((s) => [s.id as string, s]));
+    : { data: [] as Row[] };
+  const sessionById = new Map((sessions ?? []).map((s) => [s.id as string, s as Row]));
 
-  const out: TimelineRound[] = [];
-
-  const s1 = cand.sessionId ? sessionById.get(cand.sessionId as string) : undefined;
-  const r1Summary = ((s1?.summary as string | null) ?? "").trim();
-  out.push({
-    id: null,
-    roundNumber: 1,
-    kind: "ai",
-    status: sessionStatusToRound((s1?.status as string | null) ?? null),
-    decision: round1Decision(cand.decisionStatus as string | null),
-    score: getSessionOverallScore(s1?.insights as SessionScoreInsights),
-    title: (cand.interview as unknown as { title?: string } | null)?.title ?? "Round 1",
-    roundTwoId: null,
-    aiInterviewId: null,
-    aiCandidateId: null,
-    sessionId: (cand.sessionId as string | null) ?? null,
-    aiMode: null,
-    objective: null,
-    expiresAt: null,
-    decidedAt: null,
-    summary: r1Summary,
-    strengths: toBullets(r1Summary, 4),
-    concerns: [],
-  });
-
-  for (const r of rounds) {
+  const rounds: TimelineRound[] = rows.map((r) => {
     const kind = r.kind as RoundKind;
     let status: RoundStatus;
     let score: number | null = null;
@@ -145,8 +109,9 @@ export async function loadTimeline(db: Db, candidateId: string): Promise<Timelin
       strengths = toBullets(summary, 4);
     }
 
-    out.push({
+    return {
       id: r.id as string,
+      candidateId: r.candidateId as string,
       roundNumber: r.roundNumber as number,
       kind,
       status,
@@ -159,14 +124,91 @@ export async function loadTimeline(db: Db, candidateId: string): Promise<Timelin
       sessionId,
       aiMode: (r.aiMode as TimelineRound["aiMode"]) ?? null,
       objective: (r.objective as string | null) ?? null,
+      questionPlan: normalizePlan(r.questionPlan),
       expiresAt: (r.expiresAt as string | null) ?? null,
       decidedAt: (r.decidedAt as string | null) ?? null,
+      createdAt: (r.createdAt as string | null) ?? null,
       summary,
       strengths,
       concerns,
-    });
+    };
+  });
+  return { rounds, sessionById };
+}
+
+/** Round 1 (virtual) followed by every next round, ascending by number. */
+export async function loadTimeline(db: Db, candidateId: string): Promise<TimelineRound[]> {
+  const { data: cand } = await db
+    .from("candidates")
+    .select('id, "decisionStatus", "sessionId", interview:interviews(title)')
+    .eq("id", candidateId)
+    .maybeSingle();
+  if (!cand) return [];
+
+  const { data: rows } = await db
+    .from("candidate_rounds")
+    .select("*")
+    .eq("candidateId", candidateId)
+    .order("roundNumber", { ascending: true });
+
+  const { rounds, sessionById } = await hydrateRounds(db, (rows ?? []) as Row[], cand.sessionId ? [cand.sessionId as string] : []);
+
+  const s1 = cand.sessionId ? sessionById.get(cand.sessionId as string) : undefined;
+  const r1Summary = ((s1?.summary as string | null) ?? "").trim();
+  const round1: TimelineRound = {
+    id: null,
+    candidateId,
+    roundNumber: 1,
+    kind: "ai",
+    status: sessionStatusToRound((s1?.status as string | null) ?? null),
+    decision: round1Decision(cand.decisionStatus as string | null),
+    score: getSessionOverallScore(s1?.insights as SessionScoreInsights),
+    title: (cand.interview as unknown as { title?: string } | null)?.title ?? "Round 1",
+    roundTwoId: null,
+    aiInterviewId: null,
+    aiCandidateId: null,
+    sessionId: (cand.sessionId as string | null) ?? null,
+    aiMode: null,
+    objective: null,
+    questionPlan: [],
+    expiresAt: null,
+    decidedAt: null,
+    createdAt: null,
+    summary: r1Summary,
+    strengths: toBullets(r1Summary, 4),
+    concerns: [],
+  };
+  return [round1, ...rounds];
+}
+
+/** Every next round in a project, newest first (for the Next Rounds page). */
+export async function loadProjectRounds(db: Db, projectId: string, limit = 200): Promise<TimelineRound[]> {
+  const { data: rows } = await db
+    .from("candidate_rounds")
+    .select("*")
+    .eq("projectId", projectId)
+    .order("createdAt", { ascending: false })
+    .limit(limit);
+  return (await hydrateRounds(db, (rows ?? []) as Row[])).rounds;
+}
+
+/** Latest next round per candidate (for the queue). */
+export async function loadLatestRounds(db: Db, candidateIds: string[]): Promise<Map<string, TimelineRound>> {
+  if (candidateIds.length === 0) return new Map();
+  const { data: rows } = await db
+    .from("candidate_rounds")
+    .select("*")
+    .in("candidateId", candidateIds)
+    .order("roundNumber", { ascending: false });
+  const latestRows: Row[] = [];
+  const seen = new Set<string>();
+  for (const r of (rows ?? []) as Row[]) {
+    if (seen.has(r.candidateId as string)) continue;
+    seen.add(r.candidateId as string);
+    latestRows.push(r);
   }
-  return out;
+  const { rounds } = await hydrateRounds(db, latestRows);
+  return new Map(rounds.map((r) => [r.candidateId, r]));
 }
 
 /** Finished rounds 2..beforeRound-1, for the AI of round `beforeRound` (Round 1 is covered by buildRound1Context). */

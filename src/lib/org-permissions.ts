@@ -41,7 +41,7 @@ export const PERMISSION_GROUPS = [
       { key: "sessions.view", label: "Monitor sessions", description: "See all interview sessions, statuses, scores and reports." },
       { key: "sessions.delete", label: "Delete / archive sessions", description: "Archive or delete interview sessions." },
       { key: "decisions.manage", label: "Pass / fail decisions", description: "Approve, reject or put aside candidates after Round 1, and flag doubtful sessions." },
-      { key: "round2.manage", label: "Manage Round 2", description: "Create, schedule, reschedule and run Round 2 panel interviews." },
+      { key: "round2.manage", label: "Manage next rounds", description: "Add, schedule, reschedule and run next rounds (live panel or AI) after Round 1." },
       { key: "reports.customize", label: "Customise report template", description: "Change the organization's PDF report template." },
     ],
   },

@@ -81,6 +81,7 @@ export function CreateRoundTwoSheet({
   const { toast } = useToast();
   const utils = trpc.useUtils();
   const [roundId, setRoundId] = useState<string | null>(null);
+  const [roundNumber, setRoundNumber] = useState(2);
   const [plan, setPlan] = useState<QuestionPlanItem[]>([]);
   const [title, setTitle] = useState("");
   const [when, setWhen] = useState(() => {
@@ -127,7 +128,10 @@ export function CreateRoundTwoSheet({
   });
 
   const draft = trpc.roundTwo.createDraft.useMutation({
-    onSuccess: (d) => setRoundId(d.id),
+    onSuccess: (d) => {
+      setRoundId(d.id);
+      setRoundNumber(d.roundNumber ?? 2);
+    },
     onError: (err) => {
       toast({ title: "Couldn't start round 2", description: err.message, variant: "destructive" });
       // Fail closed: no approve, no template.
@@ -139,6 +143,9 @@ export function CreateRoundTwoSheet({
   const schedule = trpc.roundTwo.schedule.useMutation({
     onSuccess: (r) => {
       setResult(r);
+      void utils.rounds.timeline.invalidate();
+      void utils.rounds.queue.invalidate();
+      void utils.rounds.list.invalidate();
       void utils.roundTwo.watchlist.invalidate();
       void utils.roundTwo.list.invalidate();
       void utils.roundTwo.forCandidate.invalidate();
@@ -212,7 +219,7 @@ export function CreateRoundTwoSheet({
       await updatePlan.mutateAsync({ id: roundId, plan: clean });
       schedule.mutate({
         id: roundId,
-        title: title.trim() || "Round 2 interview",
+        title: title.trim() || `Round ${roundNumber} interview`,
         scheduledAt: when ? new Date(when).toISOString() : null,
         durationMin,
         interviewers: people,
@@ -230,7 +237,7 @@ export function CreateRoundTwoSheet({
     <Sheet open={open} onOpenChange={handleOpenChange}>
       <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-5xl">
         <SheetHeader className="border-b px-6 py-4 pr-12">
-          <SheetTitle className="pr-2">Schedule round 2{candidateName ? ` · ${candidateName}` : ""}</SheetTitle>
+          <SheetTitle className="pr-2">Schedule round {roundNumber}{candidateName ? ` · ${candidateName}` : ""}</SheetTitle>
           <SheetDescription>
             A live video interview with your panel. The AI builds questions from round 1, the CV and your instructions.
           </SheetDescription>
@@ -243,7 +250,7 @@ export function CreateRoundTwoSheet({
         ) : result ? (
           <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
             <div className="rounded-lg border border-green-600/40 bg-green-600/5 p-4 text-sm">
-              Round 2 scheduled.{" "}
+              Round {roundNumber} scheduled.{" "}
               {result.candidateDelivery.status === "sent"
                 ? "The candidate was emailed their link."
                 : "Share the candidate link below (email was not sent" +

@@ -6,6 +6,7 @@ import {
   deriveAiStatus,
   round1Decision,
   roundLabel,
+  roundsSignature,
   type RoundSummary,
 } from "@/lib/rounds/model";
 
@@ -63,6 +64,10 @@ describe("canAddNextRound", () => {
     }
   });
 
+  it("does not block on round 1's session state", () => {
+    assert.deepEqual(canAddNextRound([r(1, { status: "invited" })]), { ok: true, roundNumber: 2 });
+  });
+
   it("works from unsorted input", () => {
     assert.deepEqual(canAddNextRound([r(3), r(1), r(2)]), { ok: true, roundNumber: 4 });
   });
@@ -94,6 +99,16 @@ describe("deriveAiStatus", () => {
     assert.equal(deriveAiStatus({ ...s, sessionStatus: "IN_PROGRESS" }), "in_progress");
     assert.equal(deriveAiStatus({ ...s, sessionStatus: "COMPLETED" }), "completed");
     assert.equal(deriveAiStatus({ ...s, sessionStatus: "ABANDONED" }), "cancelled");
+  });
+});
+
+describe("roundsSignature", () => {
+  it("is stable, order-independent and changes with status, decision or score", () => {
+    const a = roundsSignature([r(2, { score: 7 }), r(1)]);
+    assert.equal(a, roundsSignature([r(1), r(2, { score: 7 })]));
+    assert.notEqual(a, roundsSignature([r(1), r(2, { score: 8 })]));
+    assert.notEqual(a, roundsSignature([r(1), r(2, { score: 7, decision: "hold" })]));
+    assert.notEqual(a, roundsSignature([r(1), r(2, { score: 7, status: "ended" })]));
   });
 });
 

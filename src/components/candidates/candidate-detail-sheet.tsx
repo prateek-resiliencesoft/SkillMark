@@ -31,6 +31,7 @@ import { LeftFollowupAction } from "@/components/candidates/left-followup-action
 import { CreateRoundTwoSheet } from "@/components/round-two/create-round-two-sheet";
 import { RoundTwoStatusBadge } from "@/components/round-two/status-badge";
 import { RoundSwitcher, RoundTwoPanel, useCandidateRounds } from "@/components/candidates/round-details";
+import { NextRoundsPanel } from "@/components/rounds/next-rounds-panel";
 import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
 import {
@@ -341,7 +342,7 @@ export function CandidateDetailSheet({
     [c?.session, c?.decisionStatus, score, sessionStatus],
   );
   const { can: canPerm } = useOrgPermissions();
-  // Round 2 UI is hidden when the owner switched "Manage Round 2" off for this user.
+  // Round 2 UI is hidden when the owner switched "Manage next rounds" off for this user.
   const canRoundTwo = canPerm("round2.manage", false);
   const roundsState = useCandidateRounds(c ? candidateId : null, r1Facts);
   const rounds = canRoundTwo ? roundsState : { ...roundsState, hasRound2: false, active: 1 as const };
@@ -520,6 +521,12 @@ export function CandidateDetailSheet({
               </div>
             )}
             {c && showRound2 && <RoundTwoPanel state={rounds} onSchedule={() => setRoundTwoOpen(true)} />}
+            {c && showRound2 && c.decisionStatus === "approved" && (
+              <section className="mt-6 space-y-2">
+                <h4 className="text-sm font-semibold">All rounds</h4>
+                <NextRoundsPanel candidateId={c.id} candidateName={c.name} />
+              </section>
+            )}
             {c && !editing && !showRound2 && (
               <div className="space-y-4">
                 {/* Invite link */}

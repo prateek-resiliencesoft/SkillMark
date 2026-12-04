@@ -20,10 +20,15 @@ export const roundTwoArticles: DocArticle[] = [
         <h2>Where to Start</h2>
         <ul>
           <li>On a Round 1 result, click <strong>Approve</strong> and choose <strong>Create Round 2 now</strong>, or use <strong>Create Round 2</strong> on the report.</li>
-          <li>Open <strong>Round 2 Panel Interviews</strong> with <code>Ctrl/Cmd + K</code>. The <strong>Watchlist</strong> tab lists approved candidates, and the <strong>Interviews</strong> tab lists scheduled, live and ended rounds.</li>
+          <li>Open <strong>Next Rounds</strong> with <code>Ctrl/Cmd + K</code>. The <strong>Awaiting next round</strong> tab lists approved candidates, and the <strong>Interviews</strong> tab lists scheduled, live and ended rounds.</li>
         </ul>
 
         <DocImage src="/images/docs/round-two-list.webp" alt="Round 2 page with Watchlist of approved candidates and the Interviews tab" />
+
+        <h2>More Rounds After Round 2</h2>
+        <p>
+          The <strong>Next rounds</strong> page lets you chain rounds per candidate. Round 1 is the AI interview. After you approve a round, use <strong>Add round N</strong> to add another: a <strong>Manual</strong> live panel (this guide), or an <strong>AI</strong> round where you choose the questions (write them, draft with AI, reuse an interview, or let the AI decide live). AI rounds send the candidate a new link with an expiry, and the AI sees all earlier rounds. Each round gets its own score, plus a combined average and a cross-round summary. Decide each round: approve, hold or reject (reject ends the chain).
+        </p>
 
         <h2>Plan the Round</h2>
         <DocSteps>

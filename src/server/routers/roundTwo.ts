@@ -54,11 +54,13 @@ import { compareBySpeechTime } from "@/lib/round-two/transcript-sources";
 import { CRITERION_NOTE_MAX, sanitizeCriterionNotes, sanitizeRubricScores } from "@/lib/round-two/scorecard";
 import { roundTwoMediaForView, type RoundTwoMediaView } from "../round-two/media";
 import { runRoundTwoReport } from "../round-two/report";
+import { canAddNextRound } from "@/lib/rounds/model";
+import { loadPriorRounds, loadTimeline } from "../rounds/timeline";
 import { hasProjectAccess, protectedProcedure, publicProcedure, router } from "../trpc";
 
 const log = createLogger("router/roundTwo");
 
-const planItemSchema = z.object({
+export const planItemSchema = z.object({
   id: z.string().min(1).max(40),
   text: z.string().trim().min(1).max(1000),
   category: z.enum(QUESTION_CATEGORIES),
@@ -531,10 +533,35 @@ export const roundTwoRouter = router({
         .eq("status", "draft")
         .eq("hostUserId", ctx.user.id)
         .maybeSingle();
-      if (existing) return { id: existing.id as string };
+      if (existing) {
+        const { data: link } = await ctx.supabase.from("candidate_rounds").select("roundNumber").eq("roundTwoId", existing.id as string).maybeSingle();
+        return { id: existing.id as string, roundNumber: (link?.roundNumber as number | undefined) ?? 2 };
+      }
+
+      // Next rounds: which round number is this? The first next round stays permissive (the
+      // "Create Round 2 now" flow approves only after scheduling). A round after a finished
+      // one needs that round approved. A cancelled / no-show manual round is replaced in place.
+      const timeline = await loadTimeline(ctx.supabase, candidateId);
+      const latestNext = [...timeline].reverse().find((r) => r.id) ?? null;
+      let roundNumber = 2;
+      let replaceRoundId: string | null = null;
+      if (latestNext) {
+        if (latestNext.kind === "manual" && (latestNext.status === "cancelled" || latestNext.status === "no_show")) {
+          roundNumber = latestNext.roundNumber;
+          replaceRoundId = latestNext.id;
+        } else {
+          const gate = canAddNextRound(timeline);
+          if (!gate.ok) throw new TRPCError({ code: "CONFLICT", message: gate.reason });
+          roundNumber = gate.roundNumber;
+        }
+      }
 
       const sessionId = input.sessionId ?? (c.sessionId as string | null) ?? null;
       const round1Context = await buildRound1Context(ctx.supabase, iv.project.organizationId, candidateId, sessionId);
+      if (roundNumber > 2) {
+        const priorRounds = await loadPriorRounds(ctx.supabase, candidateId, roundNumber);
+        if (priorRounds.length) round1Context.priorRounds = priorRounds;
+      }
       const id = crypto.randomUUID();
       const candToken = newRoundToken();
       const partnerToken = newRoundToken();
@@ -545,7 +572,7 @@ export const roundTwoRouter = router({
         candidateId,
         sourceSessionId: sessionId,
         hostUserId: ctx.user.id,
-        title: `Round 2 · ${iv.title}`,
+        title: `Round ${roundNumber} · ${iv.title}`,
         status: "draft",
         livekitRoom: `r2-${id}`,
         candidateTokenHash: hashRoundToken(candToken),
@@ -571,6 +598,28 @@ export const roundTwoRouter = router({
         }));
       }
       if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+      // Link it into the candidate's round chain (replace a cancelled round, or add the next number).
+      const linked = replaceRoundId
+        ? await ctx.supabase
+            .from("candidate_rounds")
+            .update({ roundTwoId: id, cancelledAt: null, decision: null, decidedAt: null, decidedBy: null, updatedAt: new Date().toISOString() })
+            .eq("id", replaceRoundId)
+        : await ctx.supabase.from("candidate_rounds").insert({
+            organizationId: iv.project.organizationId,
+            projectId: iv.projectId,
+            candidateId,
+            roundNumber,
+            kind: "manual",
+            roundTwoId: id,
+            createdBy: ctx.user.id,
+          });
+      if (linked.error) {
+        await ctx.supabase.from("round_two_interviews").delete().eq("id", id);
+        throw new TRPCError({
+          code: linked.error.code === "23505" ? "CONFLICT" : "INTERNAL_SERVER_ERROR",
+          message: linked.error.code === "23505" ? "A round was just added for this candidate. Refresh." : linked.error.message,
+        });
+      }
       const hostEmail = ctx.user.email.toLowerCase();
       await ctx.supabase.from("round_two_participants").insert({
         roundTwoId: id,
@@ -580,7 +629,7 @@ export const roundTwoRouter = router({
         role: "host",
         status: "accepted",
       });
-      return { id };
+      return { id, roundNumber };
     }),
 
   /** Panel view of one round (no secrets). */
@@ -1422,6 +1471,8 @@ export const roundTwoRouter = router({
         ({ error } = await ctx.supabase.from("round_two_interviews").insert(row));
       }
       if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+      // The next-round entry follows the newest attempt.
+      await ctx.supabase.from("candidate_rounds").update({ roundTwoId: id, updatedAt: new Date().toISOString() }).eq("roundTwoId", old.id);
       const hostEmail = ctx.user.email.toLowerCase();
       await ctx.supabase.from("round_two_participants").insert({
         roundTwoId: id,

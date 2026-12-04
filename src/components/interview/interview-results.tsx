@@ -184,7 +184,7 @@ function useRoundTwoCta(candidateId: string | null | undefined, sessionApproved:
   const latest = trpc.roundTwo.forCandidate.useQuery({ candidateId: candidateId ?? "" }, { enabled });
   const eligibility = trpc.roundTwo.createEligibility.useQuery({ candidateId: candidateId ?? "" }, { enabled, retry: false });
   const approved = sessionApproved || eligibility.data?.decisionStatus === "approved";
-  // Round 2 is hidden entirely when the owner switched "Manage Round 2" off for this user.
+  // Round 2 is hidden entirely when the owner switched "Manage next rounds" off for this user.
   const { can: canPerm } = useOrgPermissions();
   const canRoundTwo = canPerm("round2.manage", false);
   const cta =
@@ -1063,7 +1063,7 @@ function SessionDetail({
     [summary.data],
   );
   const roundsState = useCandidateRounds(candidateId, r1Facts);
-  // Without "Manage Round 2" the Round 2 switcher/report stay hidden (Round 1 only).
+  // Without "Manage next rounds" the Round 2 switcher/report stay hidden (Round 1 only).
   const rounds = canPerm("round2.manage", false) ? roundsState : { ...roundsState, hasRound2: false };
 
   if (rounds.hasRound2 && rounds.active === 2) {

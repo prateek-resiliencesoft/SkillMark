@@ -338,6 +338,8 @@ export const interviewRouter = router({
           .from("interviews")
           .select(LIST_SELECT)
           .in("projectId", scopeProjectIds)
+          // Per-round interviews of AI next rounds are reached from the candidate's rounds, not listed.
+          .is("roundOwnerCandidateId", null)
           .order("updatedAt", { ascending: false })
           .order("id", { ascending: false });
 
@@ -454,7 +456,8 @@ export const interviewRouter = router({
         let q = ctx.supabase
           .from("interviews")
           .select("id, title")
-          .eq("projectId", input.projectId);
+          .eq("projectId", input.projectId)
+          .is("roundOwnerCandidateId", null);
         if (pattern) q = q.ilike("title", pattern);
         return q.order("updatedAt", { ascending: false }).order("id", { ascending: false });
       });
