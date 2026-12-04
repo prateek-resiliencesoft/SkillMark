@@ -13,25 +13,27 @@ import { useEffect, useRef, useState } from "react";
 
 type Msg = { role: "user" | "assistant"; content: string; steps?: ReasoningStep[]; gaps?: string[] };
 
-const QUICK_PROMPTS = [
-  "Draft the round 2 plan",
-  "Focus on round 1 weak areas",
+const quickPrompts = (round: number) => [
+  `Draft the round ${round} plan`,
+  round > 2 ? "Focus on weak areas from earlier rounds" : "Focus on round 1 weak areas",
   "Cross-check the CV claims",
   "Add a system design question",
   "Make it fit 30 minutes",
 ];
 
-/** Chat with the AI to build / revise the round 2 question plan. */
+/** Chat with the AI to build / revise a next-round question plan. */
 export function PlanChat({
   roundTwoId,
   durationMin,
   onPlan,
   autoStart,
+  roundNumber = 2,
 }: {
   roundTwoId: string;
   durationMin: number;
   onPlan: (plan: QuestionPlanItem[]) => void;
   autoStart?: boolean;
+  roundNumber?: number;
 }) {
   const { toast } = useToast();
   const [messages, setMessages] = useState<Msg[]>([]);
@@ -79,7 +81,7 @@ export function PlanChat({
   useEffect(() => {
     if (autoStart && !started.current) {
       started.current = true;
-      send("Draft the round 2 plan");
+      send(`Draft the round ${roundNumber} plan`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoStart]);
@@ -94,7 +96,7 @@ export function PlanChat({
         {messages.length === 0 && !chat.isLoading && (
           <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
             <Sparkles className="mb-1.5 h-4 w-4 text-primary" />
-            The AI knows the round 1 transcript, score, weak areas, claims and CV. Ask it to draft questions, then refine.
+            The AI knows the earlier rounds, score, weak areas, claims and CV. Ask it to draft questions, then refine.
           </div>
         )}
         {messages.map((m, i) => (
@@ -119,7 +121,7 @@ export function PlanChat({
         ))}
         {chat.isLoading &&
           (liveSteps.length ? (
-            <ReasoningTimeline steps={liveSteps} title="What the AI is doing" className="max-w-[90%]" />
+            <ReasoningTimeline steps={liveSteps} title="What the AI is doing" traceUrl={live?.traceUrl} className="max-w-[90%]" />
           ) : (
             <div className="flex w-fit items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" /> Thinking…
@@ -128,7 +130,7 @@ export function PlanChat({
         <div ref={bottom} />
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5">
-        {QUICK_PROMPTS.map((p) => (
+        {quickPrompts(roundNumber).map((p) => (
           <button
             key={p}
             type="button"

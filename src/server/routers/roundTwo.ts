@@ -557,7 +557,7 @@ export const roundTwoRouter = router({
       }
 
       const sessionId = input.sessionId ?? (c.sessionId as string | null) ?? null;
-      const round1Context = await buildRound1Context(ctx.supabase, iv.project.organizationId, candidateId, sessionId);
+      const round1Context = await buildRound1Context(ctx.supabase, iv.project.organizationId, candidateId, sessionId, { userId: ctx.user.id });
       if (roundNumber > 2) {
         const priorRounds = await loadPriorRounds(ctx.supabase, candidateId, roundNumber);
         if (priorRounds.length) round1Context.priorRounds = priorRounds;

@@ -1,5 +1,6 @@
 "use client";
 
+import { ReasoningTimeline } from "@/components/ai/reasoning-timeline";
 import { DateTimePicker } from "@/components/ui/date-time-picker";
 import { zoneLabel } from "@/lib/date-time-picker";
 import { PlanChat } from "@/components/round-two/plan-chat";
@@ -53,6 +54,26 @@ export function CopyField({ value, label }: { value: string; label?: string }) {
   );
 }
 
+/** Loader while the draft is created: shows the live AI steps (Langfuse-backed run) once they start. */
+function DraftProgress({ sessionId, since }: { sessionId?: string; since: number }) {
+  const live = trpc.aiRuns.forSubject.useQuery(
+    { subjectType: "session", subjectId: sessionId ?? "", flows: ["round2-context"], limit: 1 },
+    { enabled: !!sessionId, refetchInterval: 1500 },
+  );
+  const run = live.data?.runs[0];
+  const steps = run && new Date(run.startedAt).getTime() >= since - 5_000 ? run.steps : [];
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6">
+      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" /> Reading earlier rounds and preparing context…
+      </div>
+      {steps.length > 0 && (
+        <ReasoningTimeline steps={steps} title="What the AI is doing" traceUrl={run?.traceUrl} className="w-full max-w-md text-left" />
+      )}
+    </div>
+  );
+}
+
 function toLocalInput(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -81,7 +102,9 @@ export function CreateRoundTwoSheet({
   const { toast } = useToast();
   const utils = trpc.useUtils();
   const [roundId, setRoundId] = useState<string | null>(null);
-  const [roundNumber, setRoundNumber] = useState(2);
+  const [roundNumber, setRoundNumber] = useState<number | null>(null);
+  const draftStartedAt = useRef(0);
+  const roundLabel = roundNumber ? `Round ${roundNumber}` : "Round";
   const [plan, setPlan] = useState<QuestionPlanItem[]>([]);
   const [title, setTitle] = useState("");
   const [when, setWhen] = useState(() => {
@@ -115,13 +138,13 @@ export function CreateRoundTwoSheet({
         "whatsapp" in data ? (data.whatsapp as DeclineChannelOutcome | undefined) : undefined,
       );
       toast({
-        title: "Approved — Round 2 scheduled",
+        title: `Approved — ${roundLabel} scheduled`,
         description: summary || undefined,
       });
     },
     onError: (err) =>
       toast({
-        title: "Round 2 scheduled, but approve/shortlist failed",
+        title: "Round scheduled, but approve/shortlist failed",
         description: err.message,
         variant: "destructive",
       }),
@@ -133,7 +156,7 @@ export function CreateRoundTwoSheet({
       setRoundNumber(d.roundNumber ?? 2);
     },
     onError: (err) => {
-      toast({ title: "Couldn't start round 2", description: err.message, variant: "destructive" });
+      toast({ title: "Couldn't start the next round", description: err.message, variant: "destructive" });
       // Fail closed: no approve, no template.
       onOpenChange(false);
     },
@@ -170,6 +193,7 @@ export function CreateRoundTwoSheet({
 
   useEffect(() => {
     if (open && !roundId && !draft.isLoading && (candidateId || sessionId)) {
+      draftStartedAt.current = Date.now();
       draft.mutate({ candidateId, sessionId });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -178,6 +202,7 @@ export function CreateRoundTwoSheet({
   useEffect(() => {
     if (!open) {
       setRoundId(null);
+      setRoundNumber(null);
       setPlan([]);
       setResult(null);
       setPeople([]);
@@ -219,7 +244,7 @@ export function CreateRoundTwoSheet({
       await updatePlan.mutateAsync({ id: roundId, plan: clean });
       schedule.mutate({
         id: roundId,
-        title: title.trim() || `Round ${roundNumber} interview`,
+        title: title.trim() || `${roundLabel} interview`,
         scheduledAt: when ? new Date(when).toISOString() : null,
         durationMin,
         interviewers: people,
@@ -237,20 +262,22 @@ export function CreateRoundTwoSheet({
     <Sheet open={open} onOpenChange={handleOpenChange}>
       <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-5xl">
         <SheetHeader className="border-b px-6 py-4 pr-12">
-          <SheetTitle className="pr-2">Schedule round {roundNumber}{candidateName ? ` · ${candidateName}` : ""}</SheetTitle>
+          <SheetTitle className="pr-2">{roundNumber ? `Schedule round ${roundNumber}` : "Schedule next round"}{candidateName ? ` · ${candidateName}` : ""}</SheetTitle>
           <SheetDescription>
-            A live video interview with your panel. The AI builds questions from round 1, the CV and your instructions.
+            A live video interview with your panel. The AI builds questions from earlier rounds, the CV and your instructions.
           </SheetDescription>
         </SheetHeader>
 
-        {!roundId || round.isLoading ? (
+        {!roundId ? (
+          <DraftProgress sessionId={sessionId} since={draftStartedAt.current} />
+        ) : round.isLoading ? (
           <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" /> Reading round 1 and preparing context…
+            <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" /> Loading the round…
           </div>
         ) : result ? (
           <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
             <div className="rounded-lg border border-green-600/40 bg-green-600/5 p-4 text-sm">
-              Round {roundNumber} scheduled.{" "}
+              {roundLabel} scheduled.{" "}
               {result.candidateDelivery.status === "sent"
                 ? "The candidate was emailed their link."
                 : "Share the candidate link below (email was not sent" +
@@ -363,7 +390,13 @@ export function CreateRoundTwoSheet({
             <div className="flex min-h-0 flex-col border-t p-4 lg:border-l lg:border-t-0">
               <div className="mb-2 text-sm font-semibold">AI question builder</div>
               <div className="min-h-[300px] flex-1">
-                <PlanChat roundTwoId={roundId} durationMin={durationMin} onPlan={setPlan} autoStart={(loaded?.questionPlan.length ?? 0) === 0} />
+                <PlanChat
+                  roundTwoId={roundId}
+                  durationMin={durationMin}
+                  onPlan={setPlan}
+                  autoStart={(loaded?.questionPlan.length ?? 0) === 0}
+                  roundNumber={roundNumber ?? 2}
+                />
               </div>
             </div>
           </div>
