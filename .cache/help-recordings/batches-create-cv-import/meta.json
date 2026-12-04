@@ -1,0 +1,27 @@
+{
+  "slug": "batches-create-cv-import",
+  "durationSec": 28,
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "hasCaptions": true,
+  "hasPoster": true,
+  "recordedAt": "2026-12-03T12:53:30.992Z",
+  "chapters": [
+    {
+      "id": "batches-overview",
+      "startSec": 0,
+      "endSec": 8
+    },
+    {
+      "id": "batch-detail",
+      "startSec": 8,
+      "endSec": 18
+    },
+    {
+      "id": "new-bulk",
+      "startSec": 18,
+      "endSec": 26
+    }
+  ]
+}

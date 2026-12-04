@@ -17,10 +17,10 @@ export function startReportSweeper(): void {
     try {
       const { sweepPendingReports } = await import("@/lib/session-report-server");
       const r = await sweepPendingReports();
-      const total = r.reports + r.completed + r.abandoned + r.neverStarted + r.expired;
+      const total = r.reports + r.completed + r.abandoned + r.neverStarted + r.expired + (r.followups ?? 0);
       if (total > 0 || first) {
         log.info(
-          `Sweep: ${r.neverStarted} never started → abandoned, ${r.abandoned} idle → abandoned, ${r.completed} idle → completed, ${r.expired} heartbeat expired, ${r.reports} report(s) started`,
+          `Sweep: ${r.neverStarted} never started → abandoned, ${r.abandoned} idle → abandoned, ${r.completed} idle → completed, ${r.expired} heartbeat expired, ${r.reports} report(s) started, ${r.followups ?? 0} follow-up(s) sent`,
         );
       }
       first = false;

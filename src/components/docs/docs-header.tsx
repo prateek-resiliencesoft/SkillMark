@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { ProductLogo } from "@/components/ui/product-logo";
 import { DocsSearch } from "./docs-search";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, Lightbulb } from "lucide-react";
 
 export function DocsHeader() {
   return (
@@ -27,6 +27,13 @@ export function DocsHeader() {
         </div>
 
         <nav className="hidden md:flex items-center gap-5 shrink-0">
+          <Link
+            href="/help"
+            className="flex items-center gap-1.5 text-xs font-medium text-mk-text-secondary hover:text-mk-text transition-colors"
+          >
+            <Lightbulb className="h-3.5 w-3.5 text-amber-500" />
+            Help Videos
+          </Link>
           <Link
             href="/"
             target="_blank"

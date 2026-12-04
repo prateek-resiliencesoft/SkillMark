@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import * as React from "react";
 import { listOperations } from "@/lib/api-docs";
+import { HELP_VIDEOS, parseWebVtt } from "@/content/help-videos";
+import { readHelpVideoCaptionsText } from "@/lib/help-videos-storage";
 import { buildOpenApiSpec } from "@/server/public-api/openapi";
 import type { KbDocInput } from "./store";
 
@@ -198,12 +200,49 @@ const CURATED_PLAYBOOKS: Omit<KbDocInput, "contentHash">[] = [
   },
 ];
 
+async function loadHelpVideoDocs(): Promise<KbDocInput[]> {
+  const out: KbDocInput[] = [];
+  for (const video of HELP_VIDEOS) {
+    const rawVtt = await readHelpVideoCaptionsText(video.slug);
+    const transcript = rawVtt
+      ? parseWebVtt(rawVtt)
+          .map((c) => c.text)
+          .join(" ")
+      : "";
+    const chapterText = video.chapters.map((c) => `${c.title}: ${c.summary}`).join(" | ");
+    const content = [
+      `Help Walkthrough Video: ${video.title}`,
+      `Video Slug: ${video.slug}`,
+      `Screen: ${video.screen.title} (${video.primaryRoute})`,
+      `Summary: ${video.subtitle}. ${video.description}`,
+      `Keywords: ${video.keywords.join(", ")}`,
+      chapterText ? `Steps: ${chapterText}` : "",
+      transcript ? `Transcript: ${transcript}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    out.push({
+      id: `video:${video.slug}`,
+      scope: "global",
+      audience: "both",
+      source: "help_video",
+      title: `Video: ${video.title}`,
+      url: `/help?video=${encodeURIComponent(video.slug)}`,
+      content,
+      contentHash: sha256(content),
+    });
+  }
+  return out;
+}
+
 export async function buildKnowledgeCorpus(): Promise<KbDocInput[]> {
   const docs = loadInAppDocs();
   const api = loadApiDocs();
+  const videos = await loadHelpVideoDocs();
   const playbooks: KbDocInput[] = CURATED_PLAYBOOKS.map((p) => ({
     ...p,
     contentHash: sha256(p.content),
   }));
-  return [...docs, ...api, ...playbooks];
+  return [...docs, ...api, ...videos, ...playbooks];
 }

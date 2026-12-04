@@ -9,6 +9,7 @@ import { Separator } from "@/components/ui/separator";
 import { BlurFadeText } from "@/components/ui/blur-fade-text";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { parseMarkdownBlocks, type MdBlock } from "@/lib/assistant/markdown-blocks";
+import { HelpVideoEmbedCard } from "@/components/help/help-video-embed-card";
 import { cn } from "@/lib/utils";
 
 type Role = "user" | "assistant";
@@ -286,7 +287,7 @@ function MdTable({
 // ── Block rendering ────────────────────────────────────────────────────────
 
 export function hasRichBlocks(text: string): boolean {
-  return parseMarkdownBlocks(text).some((b) => b.type === "table");
+  return parseMarkdownBlocks(text).some((b) => b.type === "table" || b.type === "help_video");
 }
 
 export function AssistantMarkdown({
@@ -318,6 +319,15 @@ export function AssistantMarkdown({
             );
           case "table":
             return <MdTable key={i} block={b} onNavigate={onNavigate} />;
+          case "help_video":
+            return (
+              <HelpVideoEmbedCard
+                key={i}
+                slug={b.slug}
+                startSec={b.startSec}
+                onNavigate={onNavigate}
+              />
+            );
           case "list":
             return (
               <ul key={i} className="space-y-1">

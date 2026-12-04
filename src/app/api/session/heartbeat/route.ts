@@ -25,7 +25,7 @@ export async function POST(req: Request) {
 
     // Beats arrived too late (laptop slept / network gap): the link is gone.
     if (isHeartbeatStale(session)) {
-      const ended = await abandonSession(sessionId, "DISCONNECTED");
+      const ended = await abandonSession(sessionId, "DISCONNECTED", "api/session/heartbeat (stale beat)");
       const status = ended || "ABANDONED";
       return NextResponse.json({ ok: true, expired: status !== "COMPLETED", status });
     }

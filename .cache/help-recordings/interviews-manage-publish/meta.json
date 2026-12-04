@@ -1,0 +1,27 @@
+{
+  "slug": "interviews-manage-publish",
+  "durationSec": 23,
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "hasCaptions": true,
+  "hasPoster": true,
+  "recordedAt": "2026-12-03T12:51:39.810Z",
+  "chapters": [
+    {
+      "id": "browse-list",
+      "startSec": 1,
+      "endSec": 8
+    },
+    {
+      "id": "inspect-actions",
+      "startSec": 8,
+      "endSec": 15
+    },
+    {
+      "id": "share-link",
+      "startSec": 15,
+      "endSec": 23
+    }
+  ]
+}

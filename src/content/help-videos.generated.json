@@ -1,0 +1,184 @@
+{
+  "dashboard-overview": {
+    "durationSec": 27,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "hasCaptions": true,
+    "hasPoster": true,
+    "recordedAt": "2026-12-03T12:48:14.141Z",
+    "chapters": [
+      {
+        "id": "overview",
+        "startSec": 0,
+        "endSec": 9
+      },
+      {
+        "id": "switchers",
+        "startSec": 9,
+        "endSec": 19
+      },
+      {
+        "id": "recent-activity",
+        "startSec": 19,
+        "endSec": 27
+      }
+    ]
+  },
+  "interviews-create-ai": {
+    "durationSec": 25,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "hasCaptions": true,
+    "hasPoster": true,
+    "recordedAt": "2026-12-03T12:50:05.436Z",
+    "chapters": [
+      {
+        "id": "open-new",
+        "startSec": 0,
+        "endSec": 7
+      },
+      {
+        "id": "configure-role",
+        "startSec": 7,
+        "endSec": 16
+      },
+      {
+        "id": "review-create",
+        "startSec": 16,
+        "endSec": 24
+      }
+    ]
+  },
+  "interviews-manage-publish": {
+    "durationSec": 23,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "hasCaptions": true,
+    "hasPoster": true,
+    "recordedAt": "2026-12-03T12:51:39.810Z",
+    "chapters": [
+      {
+        "id": "browse-list",
+        "startSec": 1,
+        "endSec": 8
+      },
+      {
+        "id": "inspect-actions",
+        "startSec": 8,
+        "endSec": 15
+      },
+      {
+        "id": "share-link",
+        "startSec": 15,
+        "endSec": 23
+      }
+    ]
+  },
+  "batches-create-cv-import": {
+    "durationSec": 28,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "hasCaptions": true,
+    "hasPoster": true,
+    "recordedAt": "2026-12-03T12:53:30.992Z",
+    "chapters": [
+      {
+        "id": "batches-overview",
+        "startSec": 0,
+        "endSec": 8
+      },
+      {
+        "id": "batch-detail",
+        "startSec": 8,
+        "endSec": 18
+      },
+      {
+        "id": "new-bulk",
+        "startSec": 18,
+        "endSec": 26
+      }
+    ]
+  },
+  "batches-send-invites": {
+    "durationSec": 25,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "hasCaptions": true,
+    "hasPoster": true,
+    "recordedAt": "2026-12-03T12:55:15.810Z",
+    "chapters": [
+      {
+        "id": "open-batch",
+        "startSec": 0,
+        "endSec": 7
+      },
+      {
+        "id": "invite-channels",
+        "startSec": 7,
+        "endSec": 14
+      },
+      {
+        "id": "track-status",
+        "startSec": 14,
+        "endSec": 23
+      }
+    ]
+  },
+  "sessions-review-reports": {
+    "durationSec": 27,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "hasCaptions": true,
+    "hasPoster": true,
+    "recordedAt": "2026-12-03T12:57:48.515Z",
+    "chapters": [
+      {
+        "id": "sessions-table",
+        "startSec": 0,
+        "endSec": 8
+      },
+      {
+        "id": "open-report",
+        "startSec": 8,
+        "endSec": 17
+      },
+      {
+        "id": "transcript-decision",
+        "startSec": 17,
+        "endSec": 26
+      }
+    ]
+  },
+  "settings-ai-byok-studio": {
+    "durationSec": 28,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "hasCaptions": true,
+    "hasPoster": true,
+    "recordedAt": "2026-12-03T13:06:11.843Z",
+    "chapters": [
+      {
+        "id": "provider-keys",
+        "startSec": 0,
+        "endSec": 10
+      },
+      {
+        "id": "open-studio",
+        "startSec": 10,
+        "endSec": 19
+      },
+      {
+        "id": "usage-check",
+        "startSec": 19,
+        "endSec": 28
+      }
+    ]
+  }
+}

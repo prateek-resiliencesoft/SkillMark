@@ -54,6 +54,29 @@ describe("answers and closing", () => {
     );
     assert.equal(reachedClosing([{ role: "ASSISTANT", content: "Thank you for your time. Any questions?" }]), false);
   });
+  it("recognises Hindi / Hinglish farewells (the Shikha goodbye)", () => {
+    const u = { role: "USER", content: "Haan mujhe ye puchhna hai ki aapki company kaise work karti hai." };
+    const ai = (content: string) => ({ role: "ASSISTANT", content });
+    const shikha =
+      "Sure Shikha, definitely. Details hum aapko email par share kar denge. Thank you for joining us today! Hum log aapko next week tak update denge. Goodbye and take care.";
+    assert.equal(reachedClosing([u, ai(shikha)]), true);
+    assert.equal(reachedClosing([u, ai("Thank you for joining us today! Hum log aapko next week tak update denge.")]), true);
+    assert.equal(reachedClosing([u, ai("Aapka time dene ke liye dhanyavaad. Take care!")]), true);
+    assert.equal(reachedClosing([u, ai("Alvida, Shikha.")]), true);
+    // The candidate's own goodbye after the interviewer's does not hide it.
+    assert.equal(reachedClosing([ai(shikha), { role: "USER", content: "Goodbye madam!" }]), true);
+    // The goodbye can be followed by a short closer from the interviewer, but not by a new question.
+    assert.equal(reachedClosing([ai(shikha), { role: "USER", content: "Goodbye" }, ai("Thanks, bye.")]), true);
+    assert.equal(reachedClosing([ai(shikha), { role: "USER", content: "Wait" }, ai("Kya aap kuch aur puchna chahengi?")]), false);
+  });
+  it("does not treat mid-interview lines or an opening 'thank you for joining' as a goodbye", () => {
+    const ai = (content: string) => ({ role: "ASSISTANT", content });
+    assert.equal(reachedClosing([ai("Hello! Thank you for joining. Let's get started. Please introduce yourself.")]), false);
+    assert.equal(reachedClosing([ai("Dhanyavaad Shikha. Ab yeh bataiye ki aapka expected CTC kya hai?")]), false);
+    assert.equal(reachedClosing([ai("Dhanyavaad. Ab agla sawal batayiye apni strengths ke baare mein.")]), false);
+    assert.equal(reachedClosing([ai("Accha, Bird Tree company ke liye. Badhiya.")]), false);
+    assert.equal(reachedClosing([]), false);
+  });
   it("gives a status note for non-completed sessions only", () => {
     assert.match(sessionStatusNote("ABANDONED") ?? "", /Ended early/);
     assert.match(sessionStatusNote("IN_PROGRESS") ?? "", /in progress/);

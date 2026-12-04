@@ -11,6 +11,8 @@ import { TourCelebration } from "@/components/tour/tour-celebration";
 import { TourOverlay } from "@/components/tour/tour-overlay";
 import { TourProvider } from "@/components/tour/tour-provider";
 import { TourWelcome } from "@/components/tour/tour-welcome";
+import { HelpVideosProvider } from "@/components/help/help-videos-provider";
+import { HelpVideosDrawer } from "@/components/help/help-videos-drawer";
 import { ProductLogo } from "@/components/ui/product-logo";
 import { BrandWordmark } from "@/components/ui/brand-wordmark";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -672,9 +674,10 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   }, [shellPathname]);
 
   return (
-    <AssistantProvider audience="org">
-      <TourProvider>
-        <DashboardShellFrame>
+    <HelpVideosProvider>
+      <AssistantProvider audience="org">
+        <TourProvider>
+          <DashboardShellFrame>
           {/* Desktop (lg+): permanent sidebar, unchanged */}
           <div className="hidden lg:flex">
             <Sidebar
@@ -735,8 +738,10 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         <TourWelcome />
         <TourCelebration />
         <AssistantCommandPalette />
+        <HelpVideosDrawer />
         <SupportDrawer open={handoffOpen} onOpenChange={setHandoffOpen} initialPrefill={handoffPrefill} />
       </TourProvider>
     </AssistantProvider>
+    </HelpVideosProvider>
   );
 }

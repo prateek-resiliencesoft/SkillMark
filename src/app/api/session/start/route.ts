@@ -47,7 +47,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, expired: true, status: decision.status }, { status: 409 });
     }
     if (decision.action === "abandon_stale") {
-      const ended = await abandonSession(sessionId, "DISCONNECTED");
+      const ended = await abandonSession(sessionId, "DISCONNECTED", "api/session/start (stale beat)");
       return NextResponse.json({ ok: false, expired: true, status: ended || "ABANDONED" }, { status: 409 });
     }
 

@@ -31,6 +31,10 @@ const voiceSaveOps: VoiceSaveOps = {
   interviewFinished: interviewReachedClosing,
   onCompleted(sessionId) {
     void notifySessionCompleted(supabaseAdmin, sessionId);
+    // A completed candidate must not get (or keep) the "incomplete interview" follow-up.
+    void import("@/server/left-interview-followup")
+      .then(({ cancelLeftFollowupForCompletedSession }) => cancelLeftFollowupForCompletedSession(sessionId))
+      .catch(() => undefined);
     // Fallback: if the browser never linked a recording (closed tab, slow final
     // upload), build it from the parts uploaded during the interview. Delayed so
     // the browser's own finalize/upload normally wins.

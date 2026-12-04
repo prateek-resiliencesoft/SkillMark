@@ -28,7 +28,8 @@ import {
   PaperclipIcon,
 } from "@/components/ui/hugeicon";
 import { useAssistantSafe } from "@/components/assistant/assistant-provider";
-import { Sparkles } from "lucide-react";
+import { useHelpVideosSafe } from "@/components/help/help-videos-provider";
+import { Lightbulb, Play, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 
 const MESSAGE_TYPES = ["Question", "Feedback", "Bug"] as const;
@@ -63,6 +64,7 @@ export function SupportDrawer({
 }) {
   const { user } = useAuth();
   const assistant = useAssistantSafe();
+  const helpVideos = useHelpVideosSafe();
   const [view, setView] = useState<View>("home");
   const [messageType, setMessageType] = useState<MessageType>("Question");
   const [severity, setSeverity] = useState(SEVERITY_OPTIONS[0]);
@@ -172,6 +174,41 @@ export function SupportDrawer({
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   Ask ResilienceSoft Interview AI Assistant first
+                </button>
+              ) : null}
+            </div>
+
+            <hr className="my-6" />
+
+            {/* Help Videos section */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <Lightbulb className="h-4 w-4 text-amber-500" />
+                <h3 className="text-sm font-semibold">Help Videos</h3>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                1080p guided screen walkthroughs organized by screen with chapters and transcripts.
+              </p>
+              <a
+                href="/help"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex w-full items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors hover:bg-muted"
+              >
+                Open Help Center
+                <Hugeicon icon={ExternalLinkIcon} className="h-3.5 w-3.5 text-muted-foreground" />
+              </a>
+              {helpVideos ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenChange(false);
+                    helpVideos.openDrawer();
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm font-medium text-amber-700 dark:text-amber-300 transition-colors hover:bg-amber-500/15"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  Watch videos for this screen
                 </button>
               ) : null}
             </div>

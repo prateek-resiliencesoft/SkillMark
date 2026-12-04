@@ -13,6 +13,7 @@ import {
   History,
   LifeBuoy,
   Minimize2,
+  Play,
   Plus,
   RotateCcw,
   ShieldAlert,
@@ -25,6 +26,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { ReasoningTimeline } from "@/components/ai/reasoning-timeline";
+import { HelpVideoEmbedCard } from "@/components/help/help-video-embed-card";
+import { useHelpVideosSafe } from "@/components/help/help-videos-provider";
 import { AssistantMarkdown, FormattedText, hasRichBlocks } from "./assistant-markdown";
 import { DottedThinkingOrb, OrbStatusLabel } from "@/components/ui/ai-thinking-orb";
 import { Badge, badgeVariants } from "@/components/ui/badge";
@@ -227,6 +230,7 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
     deleteMemory,
     buildSupportTranscript,
   } = useAssistant();
+  const helpVideos = useHelpVideosSafe();
 
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [resizing, setResizing] = useState(false);
@@ -611,19 +615,47 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
               })()}
 
               {m.citations && m.citations.length > 0 ? (
-                <div className="mt-1.5 flex max-w-[92%] flex-wrap gap-1">
-                  {m.citations.slice(0, 4).map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => navigate(c.url)}
-                      className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-card px-2 py-0.5 text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
-                    >
-                      <BookOpen className="h-2.5 w-2.5 text-primary" />
-                      <span className="max-w-[160px] truncate">{c.title}</span>
-                    </button>
-                  ))}
-                </div>
+                <>
+                  {(() => {
+                    const videoCitation = m.citations.find((c) => c.source === "help_video");
+                    const slug = videoCitation?.id.startsWith("video:")
+                      ? videoCitation.id.slice("video:".length)
+                      : null;
+                    const alreadyEmbedded = slug ? m.content.includes("```help-video") && m.content.includes(slug) : false;
+                    return slug && !alreadyEmbedded ? (
+                      <div className="mt-1.5 w-full max-w-[95%]">
+                        <HelpVideoEmbedCard slug={slug} onNavigate={navigate} />
+                      </div>
+                    ) : null;
+                  })()}
+                  <div className="mt-1.5 flex max-w-[92%] flex-wrap gap-1">
+                    {m.citations.slice(0, 4).map((c) => {
+                      const isVideo = c.source === "help_video";
+                      const videoSlug = isVideo && c.id.startsWith("video:") ? c.id.slice("video:".length) : null;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            if (videoSlug && helpVideos) {
+                              helpVideos.openDrawer({ slug: videoSlug });
+                            } else {
+                              navigate(c.url);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-card px-2 py-0.5 text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                        >
+                          {isVideo ? (
+                            <Play className="h-2.5 w-2.5 fill-current text-amber-500" />
+                          ) : (
+                            <BookOpen className="h-2.5 w-2.5 text-primary" />
+                          )}
+                          <span className="max-w-[160px] truncate">{c.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
               ) : null}
 
               {m.pendingAction ? (
@@ -773,13 +805,21 @@ export function AssistantDrawer({ onSupportHandoff }: { onSupportHandoff?: (tran
     </div>
   );
 
+  // Dragging selected text also fires drag events; only react to real file drags.
+  const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
   const dropHandlers = {
     onDragOver: (e: React.DragEvent) => {
+      if (!hasFiles(e)) return;
       e.preventDefault();
       setDraggingFiles(true);
     },
-    onDragLeave: () => setDraggingFiles(false),
+    onDragLeave: (e: React.DragEvent) => {
+      if (!hasFiles(e)) return;
+      if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+      setDraggingFiles(false);
+    },
     onDrop: (e: React.DragEvent) => {
+      if (!hasFiles(e)) return;
       e.preventDefault();
       setDraggingFiles(false);
       const dropped = Array.from(e.dataTransfer.files ?? []);

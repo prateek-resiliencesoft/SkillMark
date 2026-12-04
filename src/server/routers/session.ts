@@ -1058,6 +1058,9 @@ export const sessionRouter = router({
       void import("../completion-notify").then(({ notifySessionCompleted }) =>
         notifySessionCompleted(ctx.supabase, input.id),
       );
+      void import("../left-interview-followup")
+        .then(({ cancelLeftFollowupForCompletedSession }) => cancelLeftFollowupForCompletedSession(input.id))
+        .catch(() => undefined);
 
       return { success: true };
     }),

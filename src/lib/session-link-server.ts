@@ -3,6 +3,33 @@ import type { ActivitySegment } from "@/app/api/voice/save/logic";
 import { canAbandon, isHeartbeatStale, type EndReason } from "@/lib/session-link";
 import { REPORT_DELAY_AFTER_ABANDON_MS, REPORT_DELAY_AFTER_COMPLETE_MS } from "@/lib/session-report-policy";
 import { reachedClosing } from "@/lib/session-activity";
+import { createLogger } from "@/lib/logger";
+
+const log = createLogger("session-lifecycle");
+
+/**
+ * Trace how a session ended (endReason + which code path ended it) in the app log and the
+ * session's error log, so "why was this candidate marked abandoned?" is answerable later.
+ * Best-effort: never throws.
+ */
+async function recordSessionEnd(
+  sessionId: string,
+  info: { status: "ABANDONED" | "COMPLETED"; endReason: string; source: string; heartbeatAgeMs: number | null; finished: boolean },
+): Promise<void> {
+  const msg = `Session ${info.status} (endReason ${info.endReason}, via ${info.source}${
+    info.heartbeatAgeMs != null ? `, last heartbeat ${Math.round(info.heartbeatAgeMs / 1000)}s ago` : ""
+  }, closing line ${info.finished ? "seen" : "not seen"})`;
+  log.info(`${msg} [${sessionId}]`);
+  try {
+    const { recordSessionError } = await import("@/lib/session-error-log-server");
+    await recordSessionError(
+      { sessionId, category: "other", severity: "info", source: "session-lifecycle", message: msg, context: { ...info } },
+      { reopenGroups: false },
+    );
+  } catch {
+    /* trace only */
+  }
+}
 
 /** The interviewer already said goodbye (last few saved lines). False on any read error. */
 export async function interviewReachedClosing(sessionId: string): Promise<boolean> {
@@ -28,6 +55,8 @@ export async function interviewReachedClosing(sessionId: string): Promise<boolea
 export async function abandonSession(
   sessionId: string,
   reason: EndReason,
+  /** Which code path ended it (route / sweep / admin); logged for traceability. */
+  source: string = "unspecified",
 ): Promise<false | "ABANDONED" | "COMPLETED"> {
   const { data: session } = await supabaseAdmin
     .from("sessions")
@@ -62,7 +91,20 @@ export async function abandonSession(
   // Older DB without migration 18's endReason column: write the core fields.
   if (error && /endReason|42703|PGRST204/.test(`${error.code} ${error.message}`)) ({ data: updated, error } = await write(false));
   const ended = !error && Array.isArray(updated) && updated.length > 0;
+  if (ended) {
+    const lastBeat = session.lastHeartbeatAt ? Date.parse(String(session.lastHeartbeatAt)) : NaN;
+    void recordSessionEnd(sessionId, {
+      status: finished ? "COMPLETED" : "ABANDONED",
+      endReason: finished ? "COMPLETED" : reason,
+      source,
+      heartbeatAgeMs: Number.isFinite(lastBeat) ? Date.now() - lastBeat : null,
+      finished,
+    });
+  }
   if (ended && finished) {
+    void import("@/server/left-interview-followup")
+      .then(({ cancelLeftFollowupForCompletedSession }) => cancelLeftFollowupForCompletedSession(sessionId))
+      .catch(() => undefined);
     void import("@/lib/session-report-server")
       .then(({ scheduleSessionReport }) =>
         scheduleSessionReport(sessionId, "completed:closing-reached", REPORT_DELAY_AFTER_COMPLETE_MS),
@@ -99,10 +141,10 @@ export async function expireIfStale<
     startedAt?: string | null;
     createdAt?: string | null;
   },
->(session: T): Promise<T> {
+>(session: T, source: string = "read:expireIfStale"): Promise<T> {
   // Pre-flight sessions are never stale-abandoned (isHeartbeatStale needs interviewBeganAt).
   if (isHeartbeatStale(session)) {
-    const ended = await abandonSession(session.id, "DISCONNECTED");
+    const ended = await abandonSession(session.id, "DISCONNECTED", source);
     return { ...session, status: ended || "ABANDONED" };
   }
   return session;

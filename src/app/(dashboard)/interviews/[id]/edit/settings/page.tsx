@@ -521,8 +521,9 @@ export default function SettingsTab() {
             <div>
               <Label>Auto follow-up on abandon</Label>
               <p className="text-xs text-muted-foreground">
-                On by default: abandon / leave early auto-sends interview_incomplete_reminder (WhatsApp +
-                email if configured) with the resume link. If send fails, the candidate screen shows the
+                On by default: a candidate who leaves early and has not come back after about 30 minutes gets
+                interview_incomplete_reminder (WhatsApp + email if configured) with the resume link. It is
+                cancelled if they return or finish. If send fails, the candidate screen shows the
                 error so you can send manually.
               </p>
             </div>

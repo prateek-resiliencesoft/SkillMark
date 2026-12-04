@@ -283,7 +283,7 @@ async function markPending(sessionId: string): Promise<void> {
  * no report and are not locked / given up. Also expires stale live sessions so
  * a closed tab still gets its report without anyone opening the dashboard.
  */
-export type SweepSummary = { reports: number; completed: number; abandoned: number; neverStarted: number; expired: number };
+export type SweepSummary = { reports: number; completed: number; abandoned: number; neverStarted: number; expired: number; followups?: number };
 
 export async function sweepPendingReports(limit = 10): Promise<SweepSummary> {
   const summary: SweepSummary = { reports: 0, completed: 0, abandoned: 0, neverStarted: 0, expired: 0 };
@@ -301,7 +301,7 @@ export async function sweepPendingReports(limit = 10): Promise<SweepSummary> {
       .gte("startedAt", since)
       .limit(50);
     for (const s of live ?? []) {
-      const after = await expireIfStale(s as Parameters<typeof expireIfStale>[0]);
+      const after = await expireIfStale(s as Parameters<typeof expireIfStale>[0], "sweep:heartbeat-stale");
       if (after.status !== "IN_PROGRESS") summary.expired++;
     }
   } catch (err) {
@@ -319,6 +319,17 @@ export async function sweepPendingReports(limit = 10): Promise<SweepSummary> {
     summary.neverStarted = closed.neverStarted;
   } catch (err) {
     log.error("Idle-session sweep failed:", err);
+  }
+
+  // 1c) Delayed "you left your interview" WhatsApp follow-ups that are now due. Each one is
+  // re-validated (still gone, link live, auto follow-up still on) before anything is sent.
+  try {
+    const { sendDueLeftFollowups } = await import("@/server/left-interview-followup");
+    const f = await sendDueLeftFollowups();
+    summary.followups = f.sent;
+    if (f.due > 0) log.info(`Left follow-ups due: ${f.due} (sent ${f.sent}, skipped ${f.skipped}, failed ${f.failed})`);
+  } catch (err) {
+    log.error("Left follow-up sweep failed:", err);
   }
 
   // 2) Ended sessions with no report. Terminal rows (SKIPPED / READY / exhausted FAILED)
@@ -509,6 +520,14 @@ export async function closeIdleSessions(
     if (!ok) continue;
     if (finished) counts.completed++;
     else counts.abandoned++;
+    log.info(
+      `Idle sweep ended session ${s.id} as ${finished ? "COMPLETED (closing line seen)" : "ABANDONED"} (endReason ${finished ? "COMPLETED" : "DISCONNECTED"}, via sweep:idle, quiet since ${d.endIso})`,
+    );
+    if (finished) {
+      void import("@/server/left-interview-followup")
+        .then(({ cancelLeftFollowupForCompletedSession }) => cancelLeftFollowupForCompletedSession(s.id))
+        .catch(() => undefined);
+    }
     // Old sessions (outside the report look-back) are closed without a new report run.
     if (nowMs - d.lastSeenMs < REPORT_SWEEP_LOOKBACK_MS) {
       scheduleSessionReport(s.id, `idle:${d.status.toLowerCase()}`, 0);

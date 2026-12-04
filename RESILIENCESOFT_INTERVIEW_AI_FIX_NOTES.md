@@ -470,3 +470,52 @@ _(Note: the fix-notes file in this repo is `RESILIENCESOFT_INTERVIEW_AI_FIX_NOTE
 4. **Underrun telemetry**: Throttle network briefly during an AI reply, then check Admin → Session Error Log for `category: "client"`, `severity: "warning"`, `context.stage === "audio_underrun"` entries with `count`, `totalGapMs`, `maxGapMs`, `jitterTargetMs`, and `replies`.
 
 
+
+
+# Pass 8 — "Incomplete interview" WhatsApp sent to a candidate who finished (delayed follow-up)
+
+Branch: `dev` (nothing committed or pushed). Migration `db/init/58-left-followup-pending.sql` (new).
+
+## Incident (PROD, 3 Dec 2026, all times IST)
+Candidate Shikha Tripathi, invite `1pb3khzfzaku`, "HR & Social Media Executive Interview". She finished the interview and saw the thank-you screen, but received `interview_incomplete_reminder` ("…is currently incomplete. Resume…"). PROD database + code showed:
+
+| Time | Event |
+|---|---|
+| 1 Dec 11:44 | Invite sent, default 7-day expiry (matches "before 2026-12-08 at 11:44") |
+| 3 Dec 13:45 | Attempt 1 `5d43f652…` began (mobile browser, proctor "looked away" notice) |
+| 13:48–13:50 | AI audio/connectivity drop mid-question ("Kya aap mujhe sun pa rahe hain?"); last heartbeat 13:50:05; last saved line 13:50:22 |
+| **13:50:32** | Attempt 1 flipped to ABANDONED (`DISCONNECTED`, closing line correctly not seen) → **follow-up WhatsApp sent at once** (`followupSentAt`, `decisionStatus = followup_sent`) |
+| 13:51:17 | She reopened the same link: attempt 1 superseded, attempt 2 `6893af4a…` created |
+| 13:53–13:54 | Attempt 2 began, greeting only, abandoned (`DISCONNECTED`), superseded (follow-up already claimed for the token, so nothing new sent) |
+| 13:54 | Attempt 3 `94ac366b…` created, began 13:55:35 |
+| **14:02:35** | Attempt 3 `COMPLETED` (goodbye line saved, report READY) |
+
+Root cause: the follow-up fired **immediately and unconditionally** when any session went IN_PROGRESS → ABANDONED, and nothing re-checked or cancelled it when the same candidate reopened the (reusable) link and completed. It was not an end-of-interview race. 3 candidates on PROD had the same pattern (follow-up sent, then completed later).
+
+## Changes
+- **Delayed follow-up** (`src/server/left-followup-queue.ts`, `src/lib/left-followup-policy.ts`): abandoning a session (`abandonSession`, `closeIdleSessions`, platform-ops close) now only *records a pending follow-up* on the candidate (`followupDueAt`, `followupDueSessionId`, `followupDueToken`). `notifyCandidateLeftInterview` no longer sends. Delay is `LEFT_FOLLOWUP_DELAY_MINUTES` (default 30, clamped 0–10080).
+- **Sweeper sends due follow-ups** (`sweepPendingReports` step 1c, existing 2-minute sweeper; no new infrastructure). Each due row is *taken* first (atomic clear of `followupDueAt` where it still holds the value read), so concurrent sweeps/processes send at most once; `claimFollowup` still enforces one send per invite token.
+- **Re-validation before sending** (`decideDueFollowup`): skip, clear the pending state and log the reason when the latest session is COMPLETED / IN_PROGRESS / newer than the abandoned one, the abandoned session was superseded (candidate reopened the link) or has a heartbeat/activity after scheduling, the link expired, the token changed or was revoked ("Send new link"), `autoLeftFollowup` is now off, or a follow-up was already sent for this link. Reasons are logged and written to the session error log (source `left-followup`, severity info).
+- **Cancel on completion** (all paths: voice save complete, `/api/session/complete`, manual end, `abandonSession` closing detection, idle sweep, late ABANDONED→COMPLETED, and a completion in a later session of the same candidate): clears the pending follow-up; and if `decisionStatus = followup_sent` **and** a follow-up WhatsApp was actually sent for the current link, it is reset to `none` (conditional update; never touches approved / rejected, or a manual `followup_sent` with no WhatsApp sent). Audit line on the session error log.
+- **Manual "Follow up left early"** stays immediate but now refuses (clear message, no WhatsApp) when the candidate's latest session is COMPLETED or IN_PROGRESS, or a newer attempt exists. A re-check after the send claim releases the claim if a completion lands mid-send.
+- **Closing detection** (`reachedClosing`): looks at the last 3 interviewer lines; adds Hindi/Hinglish farewells (`alvida`, `next week tak update`, `take care`, `dhanyavaad`, `thank you for joining …` with a next-steps/bye cue). Soft closers (`dhanyavaad`, `take care`) count only when the line has no question or next-question cue; "thank you for joining" alone (opening line) does not count; nothing after the goodbye may be a question.
+- **Trace logging**: `abandonSession(sessionId, reason, source)` logs endReason + source (`api/session/abandon`, `api/session/heartbeat`, `api/session/start`, `platform-ops.closeSession`, `sweep:heartbeat-stale`, `sweep:idle`, `read:expireIfStale`) with heartbeat age and whether the closing line was seen, in the app log and as an info row in `session_error_logs` (source `session-lifecycle`).
+- UI copy (batch page, interview settings, new interview, candidate action) now mentions the ~30 minute delay and cancel-on-finish.
+
+## Migration (needed) and config
+- `db/init/58-left-followup-pending.sql`: three nullable columns + a partial index on `candidates`. Idempotent; the production Deploy workflow runs `scripts/db-migrate.sh` automatically after `compose up`.
+- Until it is applied, **no automatic follow-up is sent** (the code logs `apply db/init/58-…`); it never falls back to an immediate send. Completion/decision reset still works without it.
+- `LEFT_FOLLOWUP_DELAY_MINUTES` (optional env, default 30). No `.env` was changed.
+
+## Tests and checks
+- New: `tests/left-followup-policy.test.ts` (delay parsing, manual guard, every skip reason), `tests/left-followup-queue.test.ts` (nothing sent on abandon; sent once when due; two racing sweeps send once; skip on later completion / newer session / revoked / expired / activity / auto off; missing migration sends nothing; cancel on late completion and on a later session's completion; `followup_sent` → `none` only when appropriate), `tests/session-activity.test.ts` (Hindi farewells, no false positives), helper `tests/helpers/fake-postgrest.ts`. Registered in `test:web`.
+- `tsc --noEmit`: 0 errors. `npm run lint`: 0 errors (only pre-existing warnings). `npm run test:web`: 1202 passed, 0 failed.
+
+## How to verify on dev
+1. Deploy dev (applies migration 58). Start a batch interview, begin it, then close the tab. Within ~20 s the session is ABANDONED; check `session_error_logs` (`session-lifecycle`: endReason + source) and `select "followupDueAt","followupDueSessionId" from candidates where "inviteToken" = '<token>'` — a due time ~30 min ahead, and **no WhatsApp yet**.
+2. Reopen the link and finish the interview: the pending columns clear (audit line "cancelled: the candidate completed"), and no WhatsApp arrives. Repeat leaving it alone with `LEFT_FOLLOWUP_DELAY_MINUTES=1` on dev: the WhatsApp arrives after the next sweep (≤ 2 min after due).
+3. Manual: on a COMPLETED candidate the "Send follow-up" action returns "This candidate has already completed the interview…".
+
+## Deploy notes
+- Migration 58 runs with the normal deploy. Existing rows have no pending state, so nothing changes for them. Abandons that happen before the deploy have already (or never) sent.
+- The 3 already-affected PROD candidates keep their sent follow-up; their `decisionStatus` is still `followup_sent`. The reset only runs on a future completion event, so reset those manually if wanted (candidates with `followupSentAt` set and a COMPLETED current session).
