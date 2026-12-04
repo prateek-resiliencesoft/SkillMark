@@ -1,5 +1,6 @@
 "use client";
 
+import { StatTile } from "@/components/report/report-visuals";
 import { RoundTwoReportView } from "@/components/round-two/report-view";
 import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dialog";
 import { RoundTwoMedia } from "@/components/round-two/round-media";
@@ -27,7 +28,7 @@ import {
 import type { RoundTwoReport } from "@/lib/round-two/types";
 import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, Circle, Code2, ExternalLink, Loader2, Star, Users, Video, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, CalendarDays, Check, Circle, Clock, Code2, ExternalLink, HelpCircle, Loader2, Star, Users, Video, X } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
@@ -341,14 +342,40 @@ export function RoundTwoPanel({
         icon={Video}
         aside={<RoundTwoStatusBadge status={status} />}
       >
-        <div className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-          <Fact label="Scheduled" value={fmtDate(scheduledAt)} />
-          <Fact label="Started" value={fmtDate(round?.startedAt ?? attempt.startedAt)} />
-          <Fact label="Ended" value={fmtDate(round?.endedAt ?? attempt.endedAt)} />
-          <Fact label="Duration" value={duration} />
-          <Fact label="Panel" value={participants.length ? `${participants.length} ${participants.length === 1 ? "person" : "people"}` : null} />
-          <Fact label="Planned questions" value={planCount ? String(planCount) : null} />
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <StatTile
+            icon={<Clock className="h-4 w-4" />}
+            label="Duration"
+            value={duration ?? "—"}
+          />
+          <StatTile
+            icon={<Users className="h-4 w-4" />}
+            label="Panel"
+            value={participants.length ? `${participants.length} ${participants.length === 1 ? "person" : "people"}` : "—"}
+          />
+          <StatTile
+            icon={<HelpCircle className="h-4 w-4" />}
+            label="Planned questions"
+            value={planCount || "—"}
+          />
+          <StatTile
+            icon={<CalendarDays className="h-4 w-4" />}
+            label={round?.endedAt ?? attempt.endedAt ? "Ended" : "Scheduled"}
+            value={
+              <span className="text-sm font-semibold">
+                {fmtDate(round?.endedAt ?? attempt.endedAt ?? scheduledAt) ?? "—"}
+              </span>
+            }
+          />
         </div>
+        {(scheduledAt || round?.startedAt || attempt.startedAt) && (
+          <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
+            {scheduledAt && <span>Scheduled: <strong className="font-medium text-foreground">{fmtDate(scheduledAt)}</strong></span>}
+            {(round?.startedAt ?? attempt.startedAt) && (
+              <span>Started: <strong className="font-medium text-foreground">{fmtDate(round?.startedAt ?? attempt.startedAt)}</strong></span>
+            )}
+          </div>
+        )}
         <div className="mt-3 flex flex-wrap gap-2">
           {joinable && (
             <Button size="sm" asChild>
@@ -442,19 +469,57 @@ export function RoundTwoPanel({
               <p className="text-xs text-muted-foreground">No panel feedback has been submitted yet.</p>
             ) : (
               <ul className="space-y-3">
-                {scorecards.map((c) => (
-                  <li key={c.id as string} className="rounded-lg border bg-background/60 p-3 text-sm">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium">{(c.userName as string | null) || "Interviewer"}</span>
-                      <RecommendationBadge value={c.recommendation as string | null} />
-                      {fmtScore(avgScore(c.scores)) && <span className="text-xs text-muted-foreground">Avg {fmtScore(avgScore(c.scores))}/5</span>}
-                    </div>
-                    {c.overallRating ? <span className="text-xs tabular-nums text-muted-foreground">{c.overallRating as number}/5 overall</span> : null}
-                    {c.strengths ? <p className="mt-1.5 text-xs"><span className="font-semibold">Strengths:</span> {c.strengths as string}</p> : null}
-                    {c.concerns ? <p className="mt-1 text-xs"><span className="font-semibold">Concerns:</span> {c.concerns as string}</p> : null}
-                    {c.comments ? <p className="mt-1.5 whitespace-pre-line text-xs text-muted-foreground">{c.comments as string}</p> : null}
-                  </li>
-                ))}
+                {scorecards.map((c) => {
+                  const name = (c.userName as string | null) || "Interviewer";
+                  const rating = typeof c.overallRating === "number" ? c.overallRating : null;
+                  const avgVal = fmtScore(avgScore(c.scores));
+                  return (
+                    <li key={c.id as string} className="space-y-2 rounded-lg border bg-muted/15 p-3.5 text-sm">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
+                          {name.charAt(0).toUpperCase()}
+                        </div>
+                        <span className="font-medium">{name}</span>
+                        <RecommendationBadge value={c.recommendation as string | null} />
+                        {avgVal && (
+                          <span className="rounded-full border bg-background px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+                            Avg {avgVal}/5
+                          </span>
+                        )}
+                        {rating != null && (
+                          <span className="ml-auto inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
+                            <span className="flex items-center gap-0.5" aria-hidden>
+                              {[1, 2, 3, 4, 5].map((n) => (
+                                <Star
+                                  key={n}
+                                  className={cn("h-3.5 w-3.5", n <= rating ? "fill-amber-400 text-amber-400" : "text-muted-foreground/30")}
+                                />
+                              ))}
+                            </span>
+                            <span>{rating}/5</span>
+                          </span>
+                        )}
+                      </div>
+                      {(c.strengths || c.concerns) ? (
+                        <div className="grid gap-2 text-xs sm:grid-cols-2">
+                          {c.strengths ? (
+                            <div className="rounded-md bg-green-50/70 p-2 dark:bg-green-950/20">
+                              <span className="font-semibold text-green-800 dark:text-green-300">Strengths:</span>{" "}
+                              {c.strengths as string}
+                            </div>
+                          ) : null}
+                          {c.concerns ? (
+                            <div className="rounded-md bg-amber-50/70 p-2 dark:bg-amber-950/20">
+                              <span className="font-semibold text-amber-800 dark:text-amber-300">Concerns:</span>{" "}
+                              {c.concerns as string}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {c.comments ? <p className="whitespace-pre-line text-xs leading-relaxed text-muted-foreground">{c.comments as string}</p> : null}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </Section>
@@ -500,15 +565,6 @@ export function RoundTwoPanel({
           </Section>
         </>
       )}
-    </div>
-  );
-}
-
-function Fact({ label, value }: { label: string; value?: string | null }) {
-  return (
-    <div className="flex gap-2 py-0.5 text-xs">
-      <span className="w-24 shrink-0 text-muted-foreground">{label}</span>
-      <span className={cn("min-w-0 flex-1", !value && "text-muted-foreground/60")}>{value || "—"}</span>
     </div>
   );
 }
