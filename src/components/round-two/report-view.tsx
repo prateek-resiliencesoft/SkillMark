@@ -1,5 +1,6 @@
 "use client";
 
+import { PanelVsAi } from "@/components/round-two/scorecard-panel";
 import { RecommendationBadge } from "@/components/round-two/status-badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { RoundTwoReport, StyleMetrics } from "@/lib/round-two/types";
@@ -81,10 +82,29 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
         )}
       </Card>
 
+      {(report.panel.some((p) => p.scores && Object.keys(p.scores).length > 0) || !!report.liveRubric) && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">Panel rubric · 1–5</CardTitle>
+            <p className="text-xs text-muted-foreground">
+              Each panelist&apos;s marks beside the last live AI suggestion
+              {report.liveRubric?.at ? ` (${new Date(report.liveRubric.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })})` : ""}. The AI only suggests; the panel decides.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <PanelVsAi
+              cards={report.panel.map((p) => ({ name: p.name, scores: p.scores, criterionNotes: p.criterionNotes }))}
+              ai={report.liveRubric ?? null}
+            />
+          </CardContent>
+        </Card>
+      )}
+
       {!!report.criteriaEvaluations?.length && (
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Skills</CardTitle>
+            <CardTitle className="text-sm">Job Skills · 1–10</CardTitle>
+            <p className="text-xs text-muted-foreground">Scored by the final AI report against this role&apos;s assessment criteria.</p>
           </CardHeader>
           <CardContent className="space-y-3">
             {report.criteriaEvaluations.map((c) => (

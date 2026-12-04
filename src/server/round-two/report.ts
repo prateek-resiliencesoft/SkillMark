@@ -8,6 +8,7 @@ import {
   RECOMMENDATIONS,
   compareStyle,
   computeStyleMetrics,
+  normalizeLiveScoring,
   normalizePlan,
   type CopilotFlag,
   type Recommendation,
@@ -17,6 +18,7 @@ import {
 } from "@/lib/round-two/types";
 import { closeRoom } from "@/lib/livekit";
 import { normalizeCodeEvaluations, withCodeEvaluations, type RoundTwoCodeSnippet } from "@/lib/round-two/boards";
+import { sanitizeCriterionNotes, sanitizeRubricScores } from "@/lib/round-two/scorecard";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { appBaseUrl } from "../batch-access";
 import { callJson, clip } from "./ai";
@@ -82,7 +84,10 @@ type Panel = {
   name: string;
   recommendation: Recommendation | null;
   comments: string;
-  scores: unknown;
+  /** Rubric marks 1-5 per criterion (sanitised). */
+  scores: Record<string, number>;
+  /** Interviewer note per rubric criterion (sanitised). */
+  criterionNotes: Record<string, string>;
   overallRating: number | null;
   strengths: string;
   concerns: string;
@@ -110,6 +115,8 @@ const State = Annotation.Root({
   criteria: Annotation<Criterion[]>(),
   language: Annotation<string | null>(),
   feedbackText: Annotation<string>(),
+  /** Last live AI rubric suggestion (round_two_ai_events kind=scores), shown beside the panel's marks. */
+  liveRubric: Annotation<RoundTwoReport["liveRubric"]>(),
 });
 type S = typeof State.State;
 
@@ -147,7 +154,7 @@ function buildGraph() {
 
   const gather = step<S, Partial<S>>("gather", "Collecting transcript, notes and scorecards", async (s, ctx) => {
     const round = s.round;
-    const [{ data: segs }, { data: notes }, { data: cards }, { data: events }, { data: candidate }] = await Promise.all([
+    const [{ data: segs }, { data: notes }, { data: cards }, { data: events }, { data: candidate }, { data: lastScores }] = await Promise.all([
       supabaseAdmin
         .from("round_two_transcript")
         .select('"speakerRole", "speakerName", "participantId", text, "startMs", "endMs"')
@@ -163,6 +170,13 @@ function buildGraph() {
       supabaseAdmin.from("round_two_scorecards").select("*").eq("roundTwoId", s.roundTwoId).not("submittedAt", "is", null),
       supabaseAdmin.from("round_two_ai_events").select("payload").eq("roundTwoId", s.roundTwoId).eq("kind", "suggestions"),
       supabaseAdmin.from("candidates").select('name, "interviewId"').eq("id", round.candidateId as string).maybeSingle(),
+      supabaseAdmin
+        .from("round_two_ai_events")
+        .select('payload, "createdAt"')
+        .eq("roundTwoId", s.roundTwoId)
+        .eq("kind", "scores")
+        .order("createdAt", { ascending: false })
+        .limit(1),
     ]);
     const [snippets, tasks, mediaStats, interviewInfo] = await Promise.all([
       loadCodeSnippets(s.roundTwoId),
@@ -181,7 +195,8 @@ function buildGraph() {
       name: (c.userName as string | null) || "Interviewer",
       recommendation: (RECOMMENDATIONS as readonly string[]).includes(c.recommendation as string) ? (c.recommendation as Recommendation) : null,
       comments: (c.comments as string) || "",
-      scores: c.scores,
+      scores: sanitizeRubricScores(c.scores),
+      criterionNotes: sanitizeCriterionNotes(c.criterionNotes),
       overallRating: typeof c.overallRating === "number" ? c.overallRating : null,
       strengths: (c.strengths as string) || "",
       concerns: (c.concerns as string) || "",
@@ -225,6 +240,9 @@ function buildGraph() {
       panel,
       flags,
       style: { round1: styleR1, round2: styleR2, notes: compareStyle(styleR1, styleR2) },
+      liveRubric: lastScores?.[0]
+        ? { ...normalizeLiveScoring(lastScores[0].payload), at: lastScores[0].createdAt as string }
+        : null,
     };
   });
 
@@ -272,7 +290,9 @@ function buildGraph() {
       s.feedbackText ? `Candidate's own feedback on the interview process (NOT a performance signal; do not score it): ${s.feedbackText}` : "",
       `Round 2 transcript:\n${clip(s.transcript, 60_000) || "(no transcript captured; rely on tasks, notes and scorecards)"}`,
       s.notesText ? `Panel notes:\n${s.notesText}` : "",
-      s.panel.length ? `Panel scorecards:\n${JSON.stringify(s.panel)}` : "No scorecards submitted.",
+      s.panel.length
+        ? `Panel scorecards (rubric "scores" are 1-5 per criterion; "criterionNotes" are the interviewer's own notes for that criterion):\n${JSON.stringify(s.panel)}`
+        : "No scorecards submitted.",
       s.flags.length ? `Copilot flags:\n${s.flags.map((f) => `${f.kind}${f.verified === false ? " (unverified)" : ""}: ${f.detail}`).join("\n")}` : "",
       s.style.notes.length ? `Style signals:\n${s.style.notes.join("\n")}` : "",
     ]
@@ -323,14 +343,17 @@ function buildGraph() {
           : [],
       },
       style: s.style,
-      panel: s.panel.map(({ name, recommendation, comments, overallRating, strengths, concerns }) => ({
+      panel: s.panel.map(({ name, recommendation, comments, overallRating, strengths, concerns, scores, criterionNotes }) => ({
         name,
         recommendation,
         comments,
         overallRating,
         strengths,
         concerns,
+        scores,
+        criterionNotes,
       })),
+      liveRubric: s.liveRubric ?? null,
       generatedAt: new Date().toISOString(),
     };
     // No spoken evidence: never let the model claim confident, per-question findings.
@@ -440,11 +463,14 @@ function buildGraph() {
   const insufficient = step<S, Partial<S>>("insufficient", "Nothing to evaluate", (s, ctx) => {
     ctx.note("No transcript, tasks, notes or scorecards; saving a report that says so");
     return {
-      report: insufficientEvidenceReport(s.basis as RoundTwoReportBasis, {
-        style: s.style,
-        panel: [],
-        integrity: s.integrity ?? undefined,
-      }),
+      report: {
+        ...insufficientEvidenceReport(s.basis as RoundTwoReportBasis, {
+          style: s.style,
+          panel: [],
+          integrity: s.integrity ?? undefined,
+        }),
+        liveRubric: s.liveRubric ?? null,
+      },
     };
   });
 
@@ -550,6 +576,7 @@ export async function generateRoundTwoReport(roundTwoId: string): Promise<void> 
       criteria: [],
       language: null,
       feedbackText: "",
+      liveRubric: null,
     },
   });
 }

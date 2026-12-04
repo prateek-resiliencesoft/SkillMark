@@ -77,6 +77,8 @@ export default function PanelRoomPage() {
   const join = trpc.roundTwo.joinToken.useMutation({
     onError: (err) => toast({ title: "Couldn't join", description: err.message, variant: "destructive" }),
   });
+  // After leaving: the last live AI rubric suggestions, shown beside the scorecard.
+  const endLive = trpc.roundTwo.live.useQuery({ id }, { enabled: !!left, refetchOnWindowFocus: false, staleTime: 60_000 });
 
   if (info.isLoading) {
     return (
@@ -92,7 +94,7 @@ export default function PanelRoomPage() {
 
   if (left) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 overflow-auto p-6 text-center">
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 overflow-auto p-4 text-center sm:p-6">
         <p className="text-lg font-semibold">{left === "ended" ? "The interview has ended" : "You left the interview"}</p>
         <p className="max-w-md text-sm text-muted-foreground">
           {left === "ended"
@@ -127,10 +129,17 @@ export default function PanelRoomPage() {
           )}
         </div>
         {myRole !== "observer" && (
-          <div className="mt-4 w-full max-w-md rounded-xl border p-4 text-left">
-            <div className="mb-1 font-semibold">{myScorecard?.submittedAt ? "Your feedback on the candidate" : "Give your feedback on the candidate"}</div>
-            <p className="mb-3 text-xs text-muted-foreground">Rating, recommendation, strengths and concerns. It goes into the report.</p>
-            <ScorecardTab roundTwoId={id} initial={myScorecard as Record<string, unknown> | null} />
+          <div className="mt-4 w-full max-w-5xl rounded-xl border bg-card p-4 text-left shadow-sm sm:p-6">
+            <div className="mb-1 text-base font-semibold">{myScorecard?.submittedAt ? "Your scorecard" : "Give your feedback on the candidate"}</div>
+            <p className="mb-4 text-xs text-muted-foreground">
+              Mark each criterion beside the AI&apos;s analysis, then pick a recommendation and submit. Drafts save automatically; it goes into the report.
+            </p>
+            <ScorecardTab
+              roundTwoId={id}
+              initial={myScorecard as Record<string, unknown> | null}
+              aiScores={endLive.data?.liveScores ?? null}
+              layout="wide"
+            />
           </div>
         )}
       </div>

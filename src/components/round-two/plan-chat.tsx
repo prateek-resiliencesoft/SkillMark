@@ -46,7 +46,14 @@ export function PlanChat({
     },
     onError: (err) => {
       setMessages((m) => m.slice(0, -1));
-      toast({ title: "AI request failed", description: err.message, variant: "destructive" });
+      const code = (err.data as { code?: string } | null | undefined)?.code;
+      const title =
+        code === "TOO_MANY_REQUESTS"
+          ? "AI quota used up"
+          : code === "PRECONDITION_FAILED"
+            ? "AI key needs attention"
+            : "AI request failed";
+      toast({ title, description: err.message, variant: "destructive" });
     },
   });
 

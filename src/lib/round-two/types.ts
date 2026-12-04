@@ -161,7 +161,13 @@ export interface RoundTwoReport {
     overallRating?: number | null;
     strengths?: string;
     concerns?: string;
+    /** Rubric marks 1-5 (ROUND2_RUBRIC). */
+    scores?: Record<string, number>;
+    /** Interviewer note per rubric criterion. */
+    criterionNotes?: Record<string, string>;
   }[];
+  /** Last live AI rubric suggestion (1-5) at report time, shown beside the panel's marks. */
+  liveRubric?: (LiveScoring & { at?: string }) | null;
   /** Quotes in the report checked against the transcript. */
   evidenceCheck?: { verified: number; unverified: number };
   /** Code written in the shared editor, reviewed like round 1's coding answers. */

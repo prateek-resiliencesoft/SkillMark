@@ -62,5 +62,8 @@ export function keyChainExhaustedError(
   ) as Error & { status?: number; code?: string };
   out.status = sawQuota ? 429 : last?.status;
   if (onlyQuotaOrAuth) out.code = sawQuota ? AI_QUOTA_EXHAUSTED : AI_AUTH_FAILED;
+  // Metadata only: keep the last provider's retry hint so UIs can say "try again in ~32 min".
+  const hint = (lastErr as { retryAfterMs?: unknown } | null)?.retryAfterMs;
+  if (sawQuota && typeof hint === "number" && hint > 0) (out as Error & { retryAfterMs?: number }).retryAfterMs = hint;
   return out;
 }

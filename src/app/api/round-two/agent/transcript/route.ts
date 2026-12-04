@@ -8,6 +8,7 @@ import {
   isPartParticipant,
   type ExistingTranscriptSegment,
 } from "@/lib/round-two/recording";
+import { crossRolePartCopies, type RoledSegment } from "@/lib/round-two/transcript-sources";
 import { DATA_TOPICS, USER_IDENTITY_PREFIX, speakerRoleForIdentity } from "@/lib/round-two/types";
 import { compareUserLines } from "@/lib/transcript/dedupe";
 import { supabaseAdmin } from "@/lib/supabase/admin";
@@ -100,17 +101,30 @@ export async function POST(req: Request) {
 
   const { data: nearby } = await supabaseAdmin
     .from("round_two_transcript")
-    .select('id, "participantId", text, "startMs", "endMs"')
+    .select('id, "participantId", "speakerRole", text, "startMs", "endMs"')
     .eq("roundTwoId", s.roundTwoId)
-    .eq("speakerRole", speakerRole)
     .gte("endMs", Math.max(0, startMs - 6_500))
     .lte("startMs", endMs + 6_500)
-    .limit(50);
+    .limit(100);
 
+  const nearbyAll = (nearby ?? []) as RoledSegment[];
   const overlap = findOverlappingTranscriptSegment(
     { text: s.text, startMs, endMs },
-    (nearby ?? []) as ExistingTranscriptSegment[],
+    nearbyAll.filter((r) => r.speakerRole === speakerRole) as ExistingTranscriptSegment[],
   );
+  // Speaker comes from the LiveKit identity: the same words saved from the other
+  // browser track (panel mic caught the candidate, or vice versa) are mic bleed.
+  const bleedIds = crossRolePartCopies({ text: s.text, startMs, endMs, speakerRole }, nearbyAll);
+  if (bleedIds.length) {
+    const { error: delErr } = await supabaseAdmin
+      .from("round_two_transcript")
+      .delete()
+      .eq("roundTwoId", s.roundTwoId)
+      .like("participantId", "part:%")
+      .in("id", bleedIds);
+    if (delErr) log.warn("cross-role part cleanup failed", s.roundTwoId, delErr.message);
+    else log.info("removed cross-role part copies", s.roundTwoId, speakerRole, `n=${bleedIds.length}`);
+  }
 
   if (overlap) {
     const canUpgradePartRow =

@@ -49,6 +49,9 @@ import { runCopilot } from "../round-two/copilot";
 import { liveScoringEnabled, runLiveScoring } from "../round-two/live-score";
 import { scheduleLine, sendRoundTwoEmail, type MailOutcome } from "../round-two/email";
 import { generateQuestionPlan } from "../round-two/plan";
+import { planChatErrorToTrpc } from "../round-two/plan-chat-errors";
+import { compareBySpeechTime } from "@/lib/round-two/transcript-sources";
+import { CRITERION_NOTE_MAX, sanitizeCriterionNotes, sanitizeRubricScores } from "@/lib/round-two/scorecard";
 import { roundTwoMediaForView, type RoundTwoMediaView } from "../round-two/media";
 import { runRoundTwoReport } from "../round-two/report";
 import { hasProjectAccess, protectedProcedure, publicProcedure, router } from "../trpc";
@@ -655,7 +658,8 @@ export const roundTwoRouter = router({
         .order("createdAt", { ascending: false })
         .limit(10),
     ]);
-    const transcript = (segs ?? []).reverse();
+    // Speech-time order (rows arrive out of order from the agent and the per-track part STT).
+    const transcript = [...(segs ?? [])].sort(compareBySpeechTime);
     const notesAsc = [...(notes ?? [])].reverse();
     const latestScores = (aiMeta ?? []).find((e) => e.kind === "scores");
     const latestSuggestionAt = (events ?? [])[0]?.createdAt as string | undefined;
@@ -740,7 +744,14 @@ export const roundTwoRouter = router({
           .eq("id", r.id);
         return { reply: out.reply, plan: out.plan, gaps: out.gaps, steps: out.steps, runId: out.runId };
       } catch (err) {
-        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: err instanceof Error ? err.message : "AI request failed" });
+        const mapped = planChatErrorToTrpc(err);
+        log.warn(
+          "planChat failed",
+          r.id,
+          `code=${mapped.code}`,
+          (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").slice(0, 300),
+        );
+        throw mapped;
       }
     }),
 
@@ -1088,6 +1099,8 @@ export const roundTwoRouter = router({
         overallRating: z.number().int().min(1).max(5).nullable().default(null),
         strengths: z.string().max(3000).default(""),
         concerns: z.string().max(3000).default(""),
+        /** Per-criterion interviewer notes; omitted by older clients (keeps what is saved). */
+        criterionNotes: z.record(z.string().max(80), z.string().max(CRITERION_NOTE_MAX)).optional(),
         submit: z.boolean().default(false),
       }),
     )
@@ -1103,16 +1116,18 @@ export const roundTwoRouter = router({
         .eq("roundTwoId", input.id)
         .eq("userId", ctx.user.id)
         .maybeSingle();
+      const savedAt = new Date().toISOString();
       const row = {
-        scores: input.scores,
+        scores: sanitizeRubricScores(input.scores),
+        ...(input.criterionNotes !== undefined ? { criterionNotes: sanitizeCriterionNotes(input.criterionNotes) } : {}),
         recommendation: input.recommendation,
         comments: input.comments,
         overallRating: input.overallRating,
         strengths: input.strengths,
         concerns: input.concerns,
         userName: await profileName(ctx.supabase, ctx.user.id, ctx.user.email),
-        submittedAt: input.submit ? new Date().toISOString() : (existing?.submittedAt ?? null),
-        updatedAt: new Date().toISOString(),
+        submittedAt: input.submit ? savedAt : (existing?.submittedAt ?? null),
+        updatedAt: savedAt,
       };
       const { error } = existing
         ? await ctx.supabase.from("round_two_scorecards").update(row).eq("id", existing.id)
@@ -1123,7 +1138,7 @@ export const roundTwoRouter = router({
         await ctx.supabase.from("round_two_interviews").update({ reportStatus: "pending", reportAttempts: 0 }).eq("id", input.id);
         void runRoundTwoReport(input.id);
       }
-      return { ok: true };
+      return { ok: true, savedAt, submittedAt: row.submittedAt };
     }),
 
   /** Open boards + latest snapshots (late join, and the panel's backup poll while a board is open). */

@@ -20,6 +20,7 @@ import {
   type AiTaskKind,
   type AiTaskModelsStored,
   decryptAiProviders,
+  duplicateProviderKeyError,
 } from "@/lib/ai/credentials";
 import { assertCan } from "../permissions";
 import { checkVoiceModel, voiceBlockedReason } from "@/lib/ai/capabilities";
@@ -148,6 +149,8 @@ export const aiSettingsRouter = router({
       let next = input.slots
         ? applyKeyOrderPatch(current, input.providerId, input.slots, baseUrl)
         : applyKeySlotsPatch(current, input.providerId, input.keySlots ?? [], baseUrl);
+      const dup = duplicateProviderKeyError(next, input.providerId);
+      if (dup) throw new TRPCError({ code: "BAD_REQUEST", message: dup });
       if (input.textModel !== undefined || (input.providerId === "custom" && input.voiceModel !== undefined)) {
         const models = applyProviderModelsPatch(next, input.providerId, {
           textModel: input.textModel,
