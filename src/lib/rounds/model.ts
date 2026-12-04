@@ -46,19 +46,52 @@ export function deriveAiStatus(i: {
   return "invited";
 }
 
-/** Round N+1 only after round N is approved and nothing is active. */
+/**
+ * Round N+1 only after round N is approved and nothing is active.
+ * The round's own state is checked before its decision, so a draft or a live round says so
+ * (not "approve it"). A cancelled / no-show manual round is replaced in place (`replaces`).
+ */
 export function canAddNextRound(
   rounds: RoundSummary[],
-): { ok: true; roundNumber: number } | { ok: false; reason: string } {
+): { ok: true; roundNumber: number; replaces?: true } | { ok: false; reason: string } {
   if (rounds.length === 0) return { ok: false, reason: "Candidate has no earlier round." };
-  const latest = [...rounds].sort((a, b) => a.roundNumber - b.roundNumber)[rounds.length - 1];
+  const sorted = [...rounds].sort((a, b) => a.roundNumber - b.roundNumber);
+  const latest = sorted[sorted.length - 1];
   const n = latest.roundNumber;
+  if (n >= 2) {
+    if (latest.kind === "manual" && (latest.status === "cancelled" || latest.status === "no_show")) {
+      // Replacing round n still needs round n-1 approved (it may have been reopened since).
+      const prev = sorted[sorted.length - 2];
+      if (prev && prev.decision !== "approved") {
+        return { ok: false, reason: prev.decision === "rejected" ? `Candidate was rejected after round ${prev.roundNumber}.` : `Approve round ${prev.roundNumber} before adding round ${n}.` };
+      }
+      return { ok: true, roundNumber: n, replaces: true };
+    }
+    if (latest.status === "draft") return { ok: false, reason: `Round ${n} is still a draft. Finish or remove it first.` };
+    // Round 1 may be approved without a finished session (manually added candidates), as before.
+    if (ACTIVE.has(latest.status)) return { ok: false, reason: `Round ${n} is still active. Wait for it to finish.` };
+    if (latest.status === "expired") return { ok: false, reason: `Round ${n}'s link expired. Extend or remove it first.` };
+    if (latest.status === "cancelled" || latest.status === "no_show") {
+      return { ok: false, reason: `Round ${n} did not finish. Remove it to try again.` };
+    }
+  }
   if (latest.decision === "rejected") return { ok: false, reason: `Candidate was rejected after round ${n}.` };
   if (latest.decision === "hold") return { ok: false, reason: `Round ${n} is on hold. Approve it to continue.` };
   if (latest.decision !== "approved") return { ok: false, reason: `Approve round ${n} before adding the next round.` };
-  // Round 1 may be approved without a finished session (manually added candidates), as before.
-  if (n >= 2 && ACTIVE.has(latest.status)) return { ok: false, reason: `Round ${n} is still active.` };
   return { ok: true, roundNumber: n + 1 };
+}
+
+/** A later round exists, so this round's decision is locked (it is what the later round builds on). */
+export function hasLaterRound(rounds: Pick<RoundSummary, "roundNumber" | "status">[], roundNumber: number): boolean {
+  // A removed / cancelled round never happened, so it does not lock the round before it.
+  return rounds.some((r) => r.roundNumber > roundNumber && r.status !== "cancelled");
+}
+
+/** Why a round's decision can't change right now, or null when it can. */
+export function decisionLockReason(rounds: Pick<RoundSummary, "roundNumber" | "status">[], roundNumber: number): string | null {
+  return hasLaterRound(rounds, roundNumber)
+    ? `Round ${roundNumber + 1} already exists, so round ${roundNumber}'s decision is locked. Remove round ${roundNumber + 1} first to change it.`
+    : null;
 }
 
 export function roundLabel(roundNumber: number, kind: RoundKind): string {

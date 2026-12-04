@@ -94,6 +94,17 @@ export async function requireProjectManager(db: Db, organizationId: string, proj
   await assertCan(db, organizationId, userId, "round2.manage", role);
 }
 
+/** Round 1 approve / reject (the "Manage decisions" permission, same as session.setMediaReview). */
+export async function requireDecisionManager(db: Db, organizationId: string, projectId: string, userId: string): Promise<void> {
+  const membership = await getOrgMembership(db, organizationId, userId, { write: true });
+  if (!membership) throw new TRPCError({ code: "FORBIDDEN", message: "You are not a member of this organization" });
+  if (!(await hasProjectAccess(db, projectId, userId))) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "You do not have access to this project" });
+  }
+  const role = await getEffectiveProjectRole(db, projectId, userId, membership.role);
+  await assertCan(db, organizationId, userId, "decisions.manage", role);
+}
+
 /**
  * Resolve the caller's access to a round 2. Invited panelists (incl. people outside
  * the org) get access to this round only; org managers get it via membership.

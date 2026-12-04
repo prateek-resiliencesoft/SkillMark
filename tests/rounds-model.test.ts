@@ -3,7 +3,9 @@ import { describe, it } from "node:test";
 import {
   canAddNextRound,
   combinedScore,
+  decisionLockReason,
   deriveAiStatus,
+  hasLaterRound,
   round1Decision,
   roundLabel,
   roundsSignature,
@@ -57,11 +59,41 @@ describe("canAddNextRound", () => {
   });
 
   it("blocks while the latest round is still active", () => {
-    for (const status of ["draft", "invited", "scheduled", "in_progress"] as const) {
+    for (const status of ["invited", "scheduled", "in_progress"] as const) {
       const out = canAddNextRound([r(1), r(2, { status, decision: "approved" })]);
       assert.equal(out.ok, false, status);
       assert.match((out as { reason: string }).reason, /still active/, status);
     }
+  });
+
+  it("checks the round's state before its decision (a draft says draft, not approve)", () => {
+    const draft = canAddNextRound([r(1), r(2, { kind: "manual", status: "draft", decision: "none" })]);
+    assert.equal(draft.ok, false);
+    assert.match((draft as { reason: string }).reason, /still a draft/);
+    const live = canAddNextRound([r(1), r(2, { kind: "manual", status: "in_progress", decision: "none" })]);
+    assert.match((live as { reason: string }).reason, /still active/);
+    const expired = canAddNextRound([r(1), r(2, { status: "expired", decision: "none" })]);
+    assert.match((expired as { reason: string }).reason, /expired/);
+  });
+
+  it("replaces a cancelled or no-show manual round in place", () => {
+    for (const status of ["cancelled", "no_show"] as const) {
+      assert.deepEqual(canAddNextRound([r(1), r(2), r(3, { kind: "manual", status, decision: "none" })]), { ok: true, roundNumber: 3, replaces: true });
+    }
+    const reopened = canAddNextRound([r(1, { decision: "none" }), r(2, { kind: "manual", status: "cancelled", decision: "none" })]);
+    assert.equal(reopened.ok, false, "replacing still needs the previous round approved");
+    const ai = canAddNextRound([r(1), r(2, { kind: "ai", status: "cancelled", decision: "none" })]);
+    assert.equal(ai.ok, false);
+    assert.match((ai as { reason: string }).reason, /Remove it/);
+  });
+
+  it("locks a round's decision once a later round exists", () => {
+    const chain = [r(1), r(2), r(3, { decision: "none" })];
+    assert.equal(hasLaterRound(chain, 2), true);
+    assert.equal(hasLaterRound(chain, 3), false);
+    assert.match(decisionLockReason(chain, 1) ?? "", /Round 2 already exists/);
+    assert.equal(decisionLockReason(chain, 3), null);
+    assert.equal(hasLaterRound([r(1), r(2, { status: "cancelled" })], 1), false, "a removed round does not lock");
   });
 
   it("does not block on round 1's session state", () => {

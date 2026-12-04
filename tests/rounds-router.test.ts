@@ -47,4 +47,32 @@ describe("next rounds wiring (source shape)", () => {
     assert.match(read("src/components/rounds/next-rounds-panel.tsx"), /export function NextRoundsPanel/);
     assert.match(read("src/components/rounds/ai-round-sheet.tsx"), /export function AiRoundSheet/);
   });
+
+  it("approve + create is one server call and sends nothing", () => {
+    const src = read("src/server/routers/roundTwo.ts");
+    assert.match(src, /approveRound1: z\.boolean\(\)\.optional\(\)/);
+    assert.match(src, /approveRound1Silently/);
+    assert.match(src, /requireDecisionManager/);
+    const helper = read("src/server/rounds/round1-approval.ts");
+    assert.doesNotMatch(helper, /sendApprovalShortlist|sendWhatsapp|sendEmail|import .*messaging/);
+  });
+
+  it("decisions are locked once a later round exists (server)", () => {
+    const rounds = read("src/server/routers/rounds.ts");
+    assert.match(rounds, /decisionLockReason/);
+    const session = read("src/server/routers/session.ts");
+    assert.match(session, /round1LockReason/);
+    assert.match(session, /\breopenReview:/);
+  });
+
+  it("manual drafts are removed with cancel semantics, never deleted", () => {
+    const src = read("src/server/routers/rounds.ts");
+    const start = src.indexOf("removeManualDraft:");
+    assert.ok(start > 0);
+    const body = src.slice(start, src.indexOf("extendAiInvite:", start));
+    assert.match(body, /status: "cancelled"/);
+    assert.match(body, /cancelledAt/);
+    assert.doesNotMatch(body, /\.delete\(/);
+  });
+
 });

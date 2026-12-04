@@ -4,7 +4,7 @@ import { createLogger } from "@/lib/logger";
 import { nanoid } from "@/lib/id";
 import { RECOMMENDATIONS, normalizePlan, type Recommendation, type Round1Context } from "@/lib/round-two/types";
 import { composeAiObjective, planToQuestionRows } from "@/lib/rounds/ai-objective";
-import { canAddNextRound, combinedScore, roundsSignature } from "@/lib/rounds/model";
+import { canAddNextRound, combinedScore, decisionLockReason, roundsSignature } from "@/lib/rounds/model";
 import { summarizePipeline } from "@/lib/rounds/pipeline";
 import { priorRoundsPrompt, type PriorRoundContext } from "@/lib/rounds/prior-context";
 import { inviteLink } from "../batch-access";
@@ -132,22 +132,43 @@ async function createAiRound(
     if (ivErr || !hidden) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: ivErr?.message ?? "Could not create the round" });
 
     const expiresAt = new Date(Date.now() + input.expiresInDays * 86_400_000).toISOString();
-    const { data: round, error } = await ctx.supabase
-      .from("candidate_rounds")
-      .insert({
-        organizationId: chain.organizationId,
-        projectId: chain.projectId,
-        candidateId: input.candidateId,
-        roundNumber: gate.roundNumber,
-        kind: "ai",
-        aiMode: input.aiMode,
-        objective: input.objective || null,
-        aiInterviewId: hidden.id,
-        expiresAt,
-        createdBy: ctx.user.id,
-      })
-      .select("id")
-      .single();
+    const fields = {
+      kind: "ai" as const,
+      aiMode: input.aiMode,
+      objective: input.objective || null,
+      aiInterviewId: hidden.id,
+      aiCandidateId: null,
+      roundTwoId: null,
+      expiresAt,
+      cancelledAt: null,
+      decision: null,
+      decidedAt: null,
+      decidedBy: null,
+      decisionReason: null,
+      decisionNotifiedAt: null,
+      questionPlan: [],
+    };
+    // A cancelled / no-show manual round is replaced in place (its interview row stays as history).
+    const replaceId = gate.replaces ? timeline.find((r) => r.roundNumber === gate.roundNumber)?.id ?? null : null;
+    const { data: round, error } = replaceId
+      ? await ctx.supabase
+          .from("candidate_rounds")
+          .update({ ...fields, createdBy: ctx.user.id, updatedAt: new Date().toISOString() })
+          .eq("id", replaceId)
+          .select("id")
+          .single()
+      : await ctx.supabase
+          .from("candidate_rounds")
+          .insert({
+            organizationId: chain.organizationId,
+            projectId: chain.projectId,
+            candidateId: input.candidateId,
+            roundNumber: gate.roundNumber,
+            ...fields,
+            createdBy: ctx.user.id,
+          })
+          .select("id")
+          .single();
     if (error || !round) {
       await ctx.supabase.from("interviews").delete().eq("id", hidden.id as string);
       throw new TRPCError({ code: error?.code === "23505" ? "CONFLICT" : "INTERNAL_SERVER_ERROR", message: error?.code === "23505" ? "A round was just added for this candidate. Refresh." : error?.message ?? "Could not create the round" });
@@ -230,11 +251,10 @@ async function decideRound(ctx: Actor, input: { roundId: string; decision: "appr
   const timeline = await loadTimeline(ctx.supabase, round.candidateId);
   const me = timeline.find((r) => r.id === round.id);
   if (!me) throw new TRPCError({ code: "NOT_FOUND", message: "Round not found" });
-  if (input.decision === "none") {
-    if (timeline.some((r) => r.roundNumber > me.roundNumber)) {
-      throw new TRPCError({ code: "CONFLICT", message: `Round ${me.roundNumber + 1} already exists. Remove it before reopening round ${me.roundNumber}.` });
-    }
-  } else if (me.status !== "completed" && me.status !== "ended") {
+  // A later round builds on this decision: approve / reject / hold / reopen are all locked.
+  const locked = decisionLockReason(timeline, me.roundNumber);
+  if (locked) throw new TRPCError({ code: "CONFLICT", message: locked });
+  if (input.decision !== "none" && me.status !== "completed" && me.status !== "ended") {
     throw new TRPCError({ code: "BAD_REQUEST", message: "Finish the round before deciding." });
   }
   const now = new Date().toISOString();
@@ -365,6 +385,29 @@ export const roundsRouter = router({
     await ctx.supabase.from("candidate_rounds").delete().eq("id", round.id);
     if (round.aiCandidateId) await ctx.supabase.from("candidates").delete().eq("id", round.aiCandidateId);
     await ctx.supabase.from("interviews").delete().eq("id", round.aiInterviewId);
+    return { ok: true };
+  }),
+
+  /**
+   * Remove a manual round that was never scheduled (a draft). Cancel semantics, no delete: the
+   * interview row becomes `cancelled` and the chain row gets `cancelledAt`, so the same round
+   * number is reused in place by the next Add.
+   */
+  removeManualDraft: protectedProcedure.input(z.object({ roundId: z.string() })).mutation(async ({ ctx, input }) => {
+    const round = await loadRound(ctx.supabase, input.roundId);
+    await requireProjectManager(ctx.supabase, round.organizationId, round.projectId, ctx.user.id);
+    if (round.kind !== "manual") throw new TRPCError({ code: "BAD_REQUEST", message: "This is not a manual round" });
+    const timeline = await loadTimeline(ctx.supabase, round.candidateId);
+    const me = timeline.find((r) => r.id === round.id);
+    if (!me || me.status !== "draft") throw new TRPCError({ code: "BAD_REQUEST", message: "Only a draft that was never scheduled can be removed." });
+    if (timeline.some((r) => r.roundNumber > me.roundNumber)) {
+      throw new TRPCError({ code: "CONFLICT", message: `Round ${me.roundNumber + 1} exists. Remove it first.` });
+    }
+    const now = new Date().toISOString();
+    if (me.roundTwoId) {
+      await ctx.supabase.from("round_two_interviews").update({ status: "cancelled", updatedAt: now }).eq("id", me.roundTwoId).eq("status", "draft");
+    }
+    await ctx.supabase.from("candidate_rounds").update({ cancelledAt: now, updatedAt: now }).eq("id", round.id);
     return { ok: true };
   }),
 
