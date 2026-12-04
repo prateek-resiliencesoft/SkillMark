@@ -49,8 +49,12 @@ CREATE INDEX IF NOT EXISTS candidate_rounds_project_idx
   ON public.candidate_rounds ("projectId", "createdAt" DESC);
 
 -- Hidden per-round interview (AI rounds): excluded from interview lists.
+-- Plain column, no FK: a second candidates<->interviews FK makes PostgREST embeds
+-- (candidates -> interviews) ambiguous and breaks session lists.
 ALTER TABLE public.interviews
-  ADD COLUMN IF NOT EXISTS "roundOwnerCandidateId" uuid NULL REFERENCES public.candidates(id) ON DELETE SET NULL;
+  ADD COLUMN IF NOT EXISTS "roundOwnerCandidateId" uuid NULL;
+ALTER TABLE public.interviews
+  DROP CONSTRAINT IF EXISTS "interviews_roundOwnerCandidateId_fkey";
 CREATE INDEX IF NOT EXISTS interviews_round_owner_idx
   ON public.interviews ("roundOwnerCandidateId") WHERE "roundOwnerCandidateId" IS NOT NULL;
 
