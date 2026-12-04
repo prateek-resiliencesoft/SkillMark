@@ -628,3 +628,25 @@ Round 2 only. Round 1, the shared AI registry, STT and the live-scoring engine a
 **Tests**: `tests/round-two-scorecard.test.ts` (added to `test:web`). tsc clean; `test:web` 1239/1239; eslint clean on changed files.
 
 **Deploy**: run migration 59 BEFORE the new app build is live (the new client sends `criterionNotes`; without the column, scorecard saves fail). Then deploy/restart the dev app. Reports generated before this have no panel rubric/liveRubric block until regenerated.
+
+## Pass 11 — Session details: Round N model, Round 1 approve state, decision locks (2026-12-04)
+
+Not committed or deployed. These are edits in place on `dev` (base `955c624`).
+
+**Glitches fixed**
+- After "Approve & create Round 2", Round 1 still showed Approve. Approve and create now happen in one server call: `roundTwo.createDraft({ approveRound1: true })` approves Round 1 silently (`approveRound1Silently`: session review plus candidate decision, no WhatsApp or email) before inserting the draft. The Round 1 rail now reads the candidate's decision from `rounds.timeline` as well as `mediaReviewStatus`. The shortlist notice is an explicit button on the scheduled screen.
+- Round 2 showed "approve and create Round 3" at the bottom. The session screen is now built from `rounds.timeline` (Round 1…N tabs, `src/lib/rounds/session-rounds.ts`). Each round's decision sits in the sticky rail (DecisionActions/useRoundDecision, with Undo/Reopen and a confirm on Reject). "Add round N+1" only shows on the newest round, and only when `canAddNextRound` allows it.
+- Rounds 2 and up need the previous round approved. The order of checks is state first (draft, active, expired, did not finish), then decision. A removed manual round is replaced in place (`replaces: true`, manual or AI). There is no round limit.
+- An earlier round's decision is locked once a later, non-cancelled round exists (`decisionLockReason`). The server enforces this in `rounds.decide`, `session.setMediaReview` (anything other than approve) and `session.reopenReview`, and the UI shows the lock reason.
+- Manual drafts get Continue and Remove. `rounds.removeManualDraft` cancels (status update), never deletes.
+- The screen has one stable root (`SessionRoundsProvider`). The planner sheets (AddNextRoundDialog / CreateRoundTwoSheet / AiRoundSheet) render outside the swapped round content, so a refetch can't unmount them. NextRoundsPanel keeps its dialog mounted after a draft flips `canAdd`.
+- `?round=` is no longer dropped on first load, in both the session screen and the candidate sheet (`prevCandidate` ref).
+- One `useRefreshRounds()` invalidates every rounds/roundTwo/session query. Polling covers scheduled/invited/live rounds and pending reports.
+- Error UI: rounds failing to load (tabs + Retry), the report failing to load (Retry), manual round loading/error, and NextRoundsPanel no longer returns null.
+- Layout: the rail stays sticky with the CV open (`lg:` 13rem column), and the round tabs scroll sideways.
+- The disabled Add button now shows its reason first and reads "Add next round" (no wrong number).
+- Legacy round_two lookups (`forCandidate`, `roundsForCandidate`) ignore round 3+ attempts, so the candidate sheet and sessions table still show Round 2.
+
+**Dev data cleanup (skillmark_dev, one transaction, 2026-12-04 18:29 IST)**: drafts cancelled, nothing deleted, decisionStatus untouched.
+- round_two_interviews `960e695f…`, `b9189228…`: draft → cancelled
+- candidate_rounds `31f22e62…` (R3, candidate 4713ea9e) and `4e7d277e…` (R2, candidate 25201252): cancelledAt set
