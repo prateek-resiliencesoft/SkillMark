@@ -7,6 +7,7 @@ import {
   WHATSAPP_FOLLOWUP_META_TEMPLATE,
   followupBodyVariables,
   followupEmailHtml,
+  formatDateTime,
   normalizeWhatsappPhone,
   renderFollowupEmailText,
   type FollowupTemplateVars,
@@ -16,7 +17,7 @@ import { inviteLink } from "./batch-access";
 import { setCandidateDecisionStatus } from "./candidate-decision";
 import { claimFollowup, releaseFollowup } from "./followup-claim";
 import { loadDeliveryConfig } from "./invite-delivery";
-import { followupSessionRefusal, leftFollowupDelayMs } from "@/lib/left-followup-policy";
+import { followupExpiryDecision, followupSessionRefusal, leftFollowupDelayMs } from "@/lib/left-followup-policy";
 import type { QueueDeps } from "./left-followup-queue";
 
 const log = createLogger("left-interview-followup");
@@ -165,13 +166,20 @@ export async function sendLeftInterviewFollowup(
       return skip("The candidate has no valid WhatsApp number. Add one with a country code, e.g. +91…");
     }
 
-    // Always use a live future deadline in {{4}}. Missing/past → extend 7 days and persist.
-    let expiresAt = candidate.expiresAt ? String(candidate.expiresAt) : "";
-    let expiryMs = Date.parse(expiresAt);
-    if (!expiresAt || Number.isNaN(expiryMs) || expiryMs <= Date.now()) {
-      const next = new Date(Date.now() + FOLLOWUP_EXTEND_MS);
-      expiresAt = next.toISOString();
-      expiryMs = next.getTime();
+    // The message promises the live deadline. Missing → set one (never widens access);
+    // past → refuse and flag the recruiter instead of silently reviving an expired link.
+    const decision = followupExpiryDecision(
+      candidate.expiresAt ? String(candidate.expiresAt) : null,
+      Date.now(),
+      FOLLOWUP_EXTEND_MS,
+      (iso) => formatDateTime(iso),
+    );
+    if (decision.action === "refuse") {
+      log.warn("refused follow-up on an expired link", candidateId, String(candidate.expiresAt));
+      return skip(decision.message);
+    }
+    const expiresAt = decision.expiresAt;
+    if (decision.action === "set") {
       const { error: expErr } = await supabaseAdmin
         .from("candidates")
         .update({ expiresAt, updatedAt: new Date().toISOString() })
@@ -179,7 +187,7 @@ export async function sendLeftInterviewFollowup(
       if (expErr) {
         return skip("Could not set a link expiry date for the follow-up message. Extend expiry and try again.");
       }
-      log.info("extended candidate expiresAt for follow-up", candidateId, expiresAt);
+      log.info("set missing candidate expiresAt for follow-up", candidateId, expiresAt);
     }
 
     const cfg = await loadDeliveryConfig(supabaseAdmin, String(project.organizationId));

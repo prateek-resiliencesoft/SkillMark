@@ -118,3 +118,32 @@ export function decideDueFollowup(i: DueFollowupInput): DueDecision {
   if (Number.isFinite(exp) && exp <= i.nowMs) return skip("link_expired", "The invite link has expired.");
   return { action: "send" };
 }
+
+export type FollowupExpiryDecision =
+  | { action: "use"; expiresAt: string }
+  | { action: "set"; expiresAt: string }
+  | { action: "refuse"; message: string };
+
+/**
+ * Which deadline the "interview incomplete — resume" follow-up may promise.
+ *  - future expiresAt → use it as is
+ *  - no / unreadable expiresAt → set one (now + extendMs): adding a deadline never widens access
+ *  - past expiresAt → refuse. The follow-up must not silently revive an expired link; the
+ *    recruiter sees why (followupError) and can extend the expiry or "Send new link" on purpose.
+ */
+export function followupExpiryDecision(
+  expiresAt: string | null | undefined,
+  nowMs: number,
+  extendMs: number,
+  formatExpiry: (iso: string) => string = (iso) => iso,
+): FollowupExpiryDecision {
+  const ms = expiresAt ? Date.parse(expiresAt) : NaN;
+  if (!expiresAt || !Number.isFinite(ms)) {
+    return { action: "set", expiresAt: new Date(nowMs + extendMs).toISOString() };
+  }
+  if (ms > nowMs) return { action: "use", expiresAt };
+  return {
+    action: "refuse",
+    message: `The interview link expired on ${formatExpiry(expiresAt)}. Follow-up not sent: extend the link expiry or use "Send new link" first.`,
+  };
+}
