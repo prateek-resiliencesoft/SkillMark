@@ -1,6 +1,6 @@
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { readCapabilityFromCookieHeader, sessionCapabilityOk } from "@/lib/session-capability";
-import { inviteExpiredForSession } from "@/lib/session-link";
+import { EXPIRED_INVITE_MESSAGE, inviteExpiredForSession } from "@/lib/session-link";
 import {
   isPreflightEventStatus,
   isPreflightEventType,
@@ -122,14 +122,25 @@ type PreflightSession = {
   capabilityRequired?: boolean | null;
 };
 
+/** interviews.timeLimitMinutes from a candidates row joined with `interview:interviews(timeLimitMinutes)`. */
+function timeLimitOf(row: unknown): number | null {
+  const v = (row as { interview?: { timeLimitMinutes?: unknown } | null } | null)?.interview?.timeLimitMinutes;
+  return typeof v === "number" ? v : null;
+}
+
 const PREFLIGHT_SESSION_COLUMNS = "id, candidateId, status, supersededAt, interviewBeganAt, capabilityRequired";
 
 /** Session-level writes (lastActivityAt, preflightStep, device) need an open session and its capability. */
-function canTouchSession(session: PreflightSession, capabilityToken: string | null, inviteExpiresAt: string | null): boolean {
+function canTouchSession(
+  session: PreflightSession,
+  capabilityToken: string | null,
+  inviteExpiresAt: string | null,
+  timeLimitMinutes: number | null = null,
+): boolean {
   return (
     session.status === "IN_PROGRESS" &&
     !session.supersededAt &&
-    !inviteExpiredForSession(session, inviteExpiresAt) &&
+    !inviteExpiredForSession(session, inviteExpiresAt, Date.now(), timeLimitMinutes) &&
     sessionCapabilityOk(session, capabilityToken)
   );
 }
@@ -144,7 +155,7 @@ export async function authorizePreflightSource(opts: {
   cookieHeader?: string | null;
 }): Promise<
   | { ok: true; candidateId: string | null; sessionId: string | null; inviteToken: string | null }
-  | { ok: false; status: number; error: string }
+  | { ok: false; status: number; error: string; expired?: boolean }
 > {
   const token = opts.token?.trim() || null;
   const sessionId = opts.sessionId?.trim() || null;
@@ -154,18 +165,17 @@ export async function authorizePreflightSource(opts: {
   if (token) {
     const { data: candidate } = await supabaseAdmin
       .from("candidates")
-      .select("id, sessionId, inviteToken, expiresAt")
+      .select("id, sessionId, inviteToken, expiresAt, interview:interviews(timeLimitMinutes)")
       .eq("inviteToken", token)
       .maybeSingle();
     if (!candidate) return { ok: false, status: 404, error: "Invalid link" };
     const expiresAt = (candidate.expiresAt as string | null) ?? null;
-    if (expiresAt && Date.parse(expiresAt) < Date.now() && !candidate.sessionId) {
-      return { ok: false, status: 410, error: "Link expired" };
-    }
+    const timeLimitMinutes = timeLimitOf(candidate);
 
     // Any session id (the caller's or the linked one) must belong to this invite;
     // session writes additionally need an open session and its capability.
     let resolvedSession: string | null = null;
+    let target: PreflightSession | null = null;
     const targetId = sessionId || (candidate.sessionId as string | null);
     if (targetId) {
       const { data: session } = await supabaseAdmin
@@ -176,9 +186,15 @@ export async function authorizePreflightSource(opts: {
       const belongs =
         !!session && (session.candidateId === candidate.id || session.id === candidate.sessionId);
       if (sessionId && !belongs) return { ok: false, status: 403, error: "Invalid session" };
-      if (belongs && canTouchSession(session as PreflightSession, capability(targetId), expiresAt)) {
-        resolvedSession = session!.id as string;
-      }
+      if (belongs) target = session as PreflightSession;
+    }
+    // Past the deadline: 410 in every case, unless this is an interview that began before
+    // the deadline and is still inside its hard cap (mid-interview screen-share events).
+    if (inviteExpiredForSession(target ?? {}, expiresAt, Date.now(), timeLimitMinutes)) {
+      return { ok: false, status: 410, error: EXPIRED_INVITE_MESSAGE, expired: true };
+    }
+    if (target && canTouchSession(target, capability(target.id), expiresAt, timeLimitMinutes)) {
+      resolvedSession = target.id;
     }
     return {
       ok: true,
@@ -199,15 +215,20 @@ export async function authorizePreflightSource(opts: {
   }
   type InviteRow = { id: string; inviteToken: string | null; expiresAt: string | null };
   let candidate: InviteRow | null = null;
+  let timeLimitMinutes: number | null = null;
   if (session.candidateId) {
     const { data } = await supabaseAdmin
       .from("candidates")
-      .select("id, inviteToken, expiresAt")
+      .select("id, inviteToken, expiresAt, interview:interviews(timeLimitMinutes)")
       .eq("id", session.candidateId)
       .maybeSingle();
     candidate = (data as InviteRow | null) ?? null;
+    timeLimitMinutes = timeLimitOf(data);
   }
-  if (!canTouchSession(session as PreflightSession, capability(sessionId!), candidate?.expiresAt ?? null)) {
+  if (inviteExpiredForSession(session as PreflightSession, candidate?.expiresAt ?? null, Date.now(), timeLimitMinutes)) {
+    return { ok: false, status: 410, error: EXPIRED_INVITE_MESSAGE, expired: true };
+  }
+  if (!canTouchSession(session as PreflightSession, capability(sessionId!), candidate?.expiresAt ?? null, timeLimitMinutes)) {
     return { ok: false, status: 409, error: "Session is no longer active" };
   }
   if (session.candidateId) {
