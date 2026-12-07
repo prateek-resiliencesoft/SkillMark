@@ -6,7 +6,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { CandidateFeedback } from "@/components/session/candidate-feedback";
 import { EXPIRED_INVITE_MESSAGE } from "@/lib/session-link";
 import { cn } from "@/lib/utils";
-import { CheckCircle2, Clock, ShieldAlert, WifiOff } from "lucide-react";
+import { formatDateTime } from "@/lib/messaging/templates";
+import { CheckCircle2, Clock, Loader2, ShieldAlert, WifiOff } from "lucide-react";
 
 export const PRODUCT_SITE_URL = "https://resiliencesoftinterview.com";
 
@@ -244,6 +245,43 @@ export function LinkExpiredScreen({
       )}
       {reason === "interrupted" && sessionId ? (
         <CandidateFeedback sessionId={sessionId} inviteToken={inviteToken} />
+      ) : null}
+    </EndScreenShell>
+  );
+}
+
+/** Invite link past its deadline (server verdict `expired: true`). Never a server error. */
+export function InviteExpiredScreen({ expiresAt }: { expiresAt?: string | null }) {
+  return (
+    <EndScreenShell
+      tone="warning"
+      statusLabel="Link Expired"
+      icon={<Clock className="h-8 w-8" />}
+      title="This link has expired"
+      description={EXPIRED_INVITE_MESSAGE}
+    >
+      {expiresAt ? (
+        <p className="mt-4 text-xs text-muted-foreground" data-testid="invite-expired-at">
+          This invitation expired on{" "}
+          <span className="font-medium text-foreground">{formatDateTime(expiresAt)}</span>.
+        </p>
+      ) : null}
+    </EndScreenShell>
+  );
+}
+
+/** Shown while the server is briefly unavailable (deploy / 5xx / network); the page retries on its own. */
+export function UpdatingRetryScreen({ attempt }: { attempt?: number }) {
+  return (
+    <EndScreenShell
+      tone="warning"
+      statusLabel="Please wait"
+      icon={<Loader2 className="h-8 w-8 animate-spin" />}
+      title="We're updating — retrying…"
+      description="The interview service is briefly unavailable. Keep this page open; it will continue automatically. Your progress is saved."
+    >
+      {attempt && attempt > 1 ? (
+        <p className="mt-4 text-xs text-muted-foreground">Retry attempt {attempt}</p>
       ) : null}
     </EndScreenShell>
   );

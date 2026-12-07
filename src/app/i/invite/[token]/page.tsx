@@ -4,13 +4,17 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { trpc } from "@/lib/trpc/client";
 import { Card, CardContent } from "@/components/ui/card";
-import { Link2Off, Clock } from "lucide-react";
+import { Link2Off } from "lucide-react";
 import { PreparingScreen } from "@/components/session/preparing-screen";
-import { CandidateThankYou, LinkExpiredScreen } from "@/components/session/candidate-end-screens";
-import { canRestartFromLink, isLinkConsumed } from "@/lib/session-link";
-import { formatDateTime } from "@/lib/messaging/templates";
-import { EXPIRED_INVITE_MESSAGE } from "@/lib/session-link";
+import {
+  CandidateThankYou,
+  InviteExpiredScreen,
+  LinkExpiredScreen,
+  UpdatingRetryScreen,
+} from "@/components/session/candidate-end-screens";
+import { canRestartFromLink } from "@/lib/session-link";
 import { collectDeviceInfo } from "@/lib/preflight";
+import { isTransientError, TRANSIENT_POLL_MS, transientRetryDelayMs } from "@/lib/transient-error";
 
 export default function InvitePage() {
   const params = useParams();
@@ -23,15 +27,23 @@ export default function InvitePage() {
 
   const candidate = trpc.candidate.getByToken.useQuery(
     { token },
-    { retry: false },
+    {
+      // Deploy restarts / 5xx / network: retry behind the "We're updating" screen.
+      // A 4xx (invalid / revoked link) is a real answer and is shown at once.
+      retry: (failureCount, err) => isTransientError(err) && failureCount < 4,
+      retryDelay: transientRetryDelayMs,
+      refetchInterval: (data, query) => (!data && isTransientError(query.state.error) ? TRANSIENT_POLL_MS : false),
+    },
   );
+  // The server decides expiry (expiresAt, session state, post-expiry hard cap).
+  const linkExpired = !!(candidate.data as { expired?: boolean } | undefined)?.expired;
 
   const sessionPath = `/i/invite/${token}/session`;
 
   const linkOpened = useRef(false);
   useEffect(() => {
     if (!token || !candidate.data || linkOpened.current) return;
-    if (candidate.data.expiresAt && new Date(candidate.data.expiresAt).getTime() < Date.now()) return;
+    if (linkExpired) return;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const session = (candidate.data as any).session;
     if (session && (session.status === "COMPLETED" || session.status === "ABANDONED" || session.status === "DISQUALIFIED")) {
@@ -50,7 +62,7 @@ export default function InvitePage() {
       }),
       keepalive: true,
     }).catch(() => {});
-  }, [token, candidate.data]);
+  }, [token, candidate.data, linkExpired]);
 
   const goToSession = useCallback(() => {
     router.push(sessionPath);
@@ -89,12 +101,8 @@ export default function InvitePage() {
       return;
     }
 
-    // Check expiration before creating a new session
-    const isExpired = !!(
-      candidate.data.expiresAt &&
-      new Date(candidate.data.expiresAt).getTime() < Date.now()
-    );
-    if (isExpired) {
+    // Expired link: never create a session (the expired page is shown below).
+    if (linkExpired) {
       return;
     }
 
@@ -105,6 +113,7 @@ export default function InvitePage() {
   }, [
     candidate.data,
     completed,
+    linkExpired,
     createSession,
     createSession.isPending,
     createSession.isError,
@@ -112,13 +121,21 @@ export default function InvitePage() {
     goToSession,
   ]);
 
-  // Loading
+  // Loading (or retrying a transient failure)
   if (candidate.isLoading) {
-    return <PreparingScreen />;
+    return candidate.failureCount > 0 ? <UpdatingRetryScreen attempt={candidate.failureCount} /> : <PreparingScreen />;
   }
 
-  // Error / invalid token
+  // Server briefly unavailable (deploy / 5xx / network): keep retrying, never a raw error.
+  if (candidate.isError && !candidate.data && isTransientError(candidate.error)) {
+    return <UpdatingRetryScreen attempt={candidate.failureCount} />;
+  }
+
+  // Error / invalid or revoked token
   if (candidate.isError || !candidate.data) {
+    if (/expired/i.test(candidate.error?.message ?? "")) {
+      return <InviteExpiredScreen />;
+    }
     return (
       <div className="flex min-h-[100dvh] items-center justify-center bg-muted/30 p-4">
         <Card className="w-full max-w-md">
@@ -126,13 +143,9 @@ export default function InvitePage() {
             <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-muted">
               <Link2Off className="h-6 w-6 text-muted-foreground" />
             </div>
-            <h2 className="text-xl font-semibold">
-              {/expired/i.test(candidate.error?.message ?? "") ? "This link has expired" : "Invalid Invite Link"}
-            </h2>
+            <h2 className="text-xl font-semibold">Invalid Invite Link</h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              {/expired/i.test(candidate.error?.message ?? "")
-                ? EXPIRED_INVITE_MESSAGE
-                : "This invite link is invalid or the interview is no longer available."}
+              This invite link is invalid or the interview is no longer available.
             </p>
           </CardContent>
         </Card>
@@ -140,37 +153,11 @@ export default function InvitePage() {
     );
   }
 
-  // Check expired
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const session = (candidate.data as any).session;
-  const isExpired = !!(
-    candidate.data.expiresAt &&
-    new Date(candidate.data.expiresAt).getTime() < Date.now()
-  );
 
-  if (isExpired && (!isLinkConsumed(session?.status) || canRestartFromLink(session?.status))) {
-    return (
-      <div className="flex min-h-[100dvh] items-center justify-center bg-muted/30 p-4">
-        <Card className="w-full max-w-md border-amber-200/50 shadow-sm">
-          <CardContent className="py-12 text-center">
-            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400">
-              <Clock className="h-7 w-7" />
-            </div>
-            <h2 className="text-xl font-semibold">This link has expired</h2>
-            <p className="mt-2 text-sm text-muted-foreground">
-              {EXPIRED_INVITE_MESSAGE}
-            </p>
-            <p className="mt-3 text-xs text-muted-foreground">
-              This invitation expired on{" "}
-              <span className="font-medium text-foreground">
-                {formatDateTime(candidate.data.expiresAt)}
-              </span>
-              .
-            </p>
-          </CardContent>
-        </Card>
-      </div>
-    );
+  if (linkExpired) {
+    return <InviteExpiredScreen expiresAt={candidate.data.expiresAt} />;
   }
 
   if (session?.status === "COMPLETED") {
@@ -184,6 +171,10 @@ export default function InvitePage() {
     (session?.status === "IN_PROGRESS" && session?.interviewBeganAt)
   ) {
     return <LinkExpiredScreen reason="used" />;
+  }
+
+  if (createSession.isError && /expired/i.test(createSession.error?.message ?? "")) {
+    return <InviteExpiredScreen expiresAt={candidate.data.expiresAt} />;
   }
 
   if (createSession.isError) {
