@@ -3,6 +3,8 @@
  * per-session window alone can be reset by rotating them; the org, user and global
  * buckets (and the concurrency cap) bound total upstream spend regardless.
  */
+import { inviteExpiredForSession } from "@/lib/session-link";
+
 export type CodeRunLimits = Record<
   "perSessionPerMinute" | "perSessionTotal" | "perUserPerMinute" | "perOrgPerMinute" | "globalPerMinute" | "maxConcurrent",
   number
@@ -79,9 +81,19 @@ export type CodeRunSessionRow = {
   status?: string | null;
   interviewBeganAt?: string | null;
   capabilityRequired?: boolean | null;
+  candidateId?: string | null;
 };
 
-/** Candidates may run code only in a live session whose interview has actually begun. */
-export function codeRunSessionAllowed(s: CodeRunSessionRow | null | undefined): boolean {
-  return !!s && s.status === "IN_PROGRESS" && !!s.interviewBeganAt;
+/**
+ * Candidates may run code only in a live session whose interview has actually begun and whose
+ * invite has not expired (an interview that began before the deadline may finish within its
+ * hard cap: began + time limit + grace; see inviteExpiredForSession).
+ */
+export function codeRunSessionAllowed(
+  s: CodeRunSessionRow | null | undefined,
+  invite: { expiresAt?: string | null; timeLimitMinutes?: number | null } | null = null,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!s || s.status !== "IN_PROGRESS" || !s.interviewBeganAt) return false;
+  return !inviteExpiredForSession(s, invite?.expiresAt ?? null, nowMs, invite?.timeLimitMinutes ?? null);
 }
