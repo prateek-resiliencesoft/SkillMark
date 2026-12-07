@@ -33,33 +33,72 @@ export const TEMPLATE_PLACEHOLDERS: (keyof TemplateVars)[] = [
   "scheduleNotice",
 ];
 
-export function formatDateTime(d: string | Date): string {
+/**
+ * Zone every candidate-facing date/time is shown in. There is no per-org/project timezone
+ * setting yet and the audience is India, so all messages and candidate pages use IST.
+ * Server containers run in UTC, so never rely on the process zone.
+ */
+export const DISPLAY_TIME_ZONE = "Asia/Kolkata";
+
+/** Short zone label for the formatted text ("IST" for India; Intl's short name otherwise). */
+function zoneLabel(date: Date, timeZone: string): string {
+  if (timeZone === "Asia/Kolkata" || timeZone === "Asia/Calcutta") return "IST";
+  try {
+    const part = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "short" })
+      .formatToParts(date)
+      .find((p) => p.type === "timeZoneName");
+    return part?.value ?? timeZone;
+  } catch {
+    return timeZone;
+  }
+}
+
+/**
+ * Readable date + time in an explicit zone, e.g. `Fri, 4 Dec 2026, 6:18 PM IST`.
+ * Defaults to IST so server-rendered messages (UTC containers) and browser pages agree
+ * with the stored instant. An invalid zone falls back to IST.
+ */
+export function formatDateTime(d: string | Date, timeZone: string = DISPLAY_TIME_ZONE): string {
   const date = typeof d === "string" ? new Date(d) : d;
   if (isNaN(date.getTime())) return String(d);
-  return new Intl.DateTimeFormat("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(date);
+  const build = (tz: string) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    }).formatToParts(date);
+    const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
+    const period = get("dayPeriod").toUpperCase();
+    return `${get("weekday")}, ${get("day")} ${get("month")} ${get("year")}, ${get("hour")}:${get("minute")} ${period} ${zoneLabel(date, tz)}`;
+  };
+  try {
+    return build(timeZone);
+  } catch {
+    return build(DISPLAY_TIME_ZONE);
+  }
 }
 
 export function formatScheduleNotice(
   scheduledAt?: string | Date | null,
   expiresAt?: string | Date | null,
+  timeZone: string = DISPLAY_TIME_ZONE,
 ): string {
   const hasSched = !!scheduledAt;
   const hasExp = !!expiresAt;
 
   if (hasSched && hasExp) {
-    return `Scheduled for: ${formatDateTime(scheduledAt)} · Link active until: ${formatDateTime(expiresAt)}`;
+    return `Scheduled for: ${formatDateTime(scheduledAt!, timeZone)} · Link active until: ${formatDateTime(expiresAt!, timeZone)}`;
   }
   if (hasSched) {
-    return `Scheduled for: ${formatDateTime(scheduledAt)}`;
+    return `Scheduled for: ${formatDateTime(scheduledAt!, timeZone)}`;
   }
   if (hasExp) {
-    return `Link active until: ${formatDateTime(expiresAt)}`;
+    return `Link active until: ${formatDateTime(expiresAt!, timeZone)}`;
   }
   return "You may start at your convenience.";
 }
@@ -104,7 +143,7 @@ This link is personal to you. Please open it on a laptop using Chrome or Edge, w
     "Priya Sharma",
     "Senior React Developer",
     "Acme Corp",
-    "Scheduled for: Sat, Nov 2, 10:00 AM · Link active until: Sun, Nov 3, 11:59 PM",
+    "Scheduled for: Sat, 2 Nov 2024, 10:00 AM IST · Link active until: Sun, 3 Nov 2024, 11:59 PM IST",
     "https://app.example.com/i/invite/abc123xyz789",
   ],
 };
@@ -221,7 +260,7 @@ export interface FollowupTemplateVars {
 }
 
 /** Default zone for the expiry text: no per-org/project timezone setting exists, and the audience is India. */
-export const FOLLOWUP_DEFAULT_TIME_ZONE = "Asia/Kolkata";
+export const FOLLOWUP_DEFAULT_TIME_ZONE = DISPLAY_TIME_ZONE;
 
 /** How far to push link expiry when sending a follow-up and the current deadline is missing/past. */
 export const FOLLOWUP_EXTEND_MS = 7 * 24 * 60 * 60 * 1000;
@@ -265,14 +304,17 @@ export function followupExpiryParts(
   }
 }
 
-/** Single Meta {{5}} value: `2026-11-30 at 13:05` from the candidate's expiresAt. */
+/**
+ * Single Meta {{5}} value from the candidate's live expiresAt, in the same readable form
+ * as the invite (`Fri, 4 Dec 2026, 6:18 PM IST`). Throws on an invalid date (callers rely on it).
+ */
 export function formatFollowupExpiryLabel(
   expiresAt: string | Date,
-  timeZone?: string,
+  timeZone: string = FOLLOWUP_DEFAULT_TIME_ZONE,
 ): string {
-  const { date, time } = followupExpiryParts(expiresAt, timeZone);
-  // Meta example uses colon in time (23:59), not a dot.
-  return `${date} at ${time.replace(".", ":")}`;
+  const d = typeof expiresAt === "string" ? new Date(expiresAt) : expiresAt;
+  if (Number.isNaN(d.getTime())) throw new Error(`Invalid expiresAt: ${String(expiresAt)}`);
+  return formatDateTime(d, timeZone);
 }
 
 /**
