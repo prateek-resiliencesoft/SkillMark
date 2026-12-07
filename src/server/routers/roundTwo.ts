@@ -27,6 +27,7 @@ import {
   hashRoundToken,
   isOpenRound,
   isProjectManager,
+  requireDecisionManager,
   loadRoundAccess,
   newRoundToken,
   requireProjectManager,
@@ -49,13 +50,19 @@ import { runCopilot } from "../round-two/copilot";
 import { liveScoringEnabled, runLiveScoring } from "../round-two/live-score";
 import { scheduleLine, sendRoundTwoEmail, type MailOutcome } from "../round-two/email";
 import { generateQuestionPlan } from "../round-two/plan";
+import { planChatErrorToTrpc } from "../round-two/plan-chat-errors";
+import { compareBySpeechTime } from "@/lib/round-two/transcript-sources";
+import { CRITERION_NOTE_MAX, sanitizeCriterionNotes, sanitizeRubricScores } from "@/lib/round-two/scorecard";
 import { roundTwoMediaForView, type RoundTwoMediaView } from "../round-two/media";
 import { runRoundTwoReport } from "../round-two/report";
+import { canAddNextRound } from "@/lib/rounds/model";
+import { loadPriorRounds, loadTimeline } from "../rounds/timeline";
+import { approveRound1Silently } from "../rounds/round1-approval";
 import { hasProjectAccess, protectedProcedure, publicProcedure, router } from "../trpc";
 
 const log = createLogger("router/roundTwo");
 
-const planItemSchema = z.object({
+export const planItemSchema = z.object({
   id: z.string().min(1).max(40),
   text: z.string().trim().min(1).max(1000),
   category: z.enum(QUESTION_CATEGORIES),
@@ -264,6 +271,36 @@ async function scheduleRound(ctx: RoundCtx, r: RoundRow, input: ScheduleInput) {
     return { candidateLink: link, candidateDelivery, invites };
 }
 
+type Db = import("../context").Context["supabase"];
+type AttemptRow = { id: string; rescheduledFromId?: string | null } & Record<string, unknown>;
+
+/**
+ * Keep the attempts of round 2 only. A round 3+ manual round is also a `round_two_interviews`
+ * row: its latest attempt is linked from `candidate_rounds` and earlier attempts chain back via
+ * `rescheduledFromId`, so both are dropped. Rows without a link (legacy) count as round 2.
+ */
+async function onlyRoundTwoAttempts<T extends AttemptRow>(db: Db, candidateId: string, rows: T[]): Promise<T[]> {
+  if (rows.length === 0) return rows;
+  const { data: links } = await db
+    .from("candidate_rounds")
+    .select('"roundTwoId"')
+    .eq("candidateId", candidateId)
+    .gte("roundNumber", 3)
+    .not("roundTwoId", "is", null);
+  const later = new Set((links ?? []).map((l) => l.roundTwoId as string));
+  if (later.size === 0) return rows;
+  const parent = new Map(rows.map((r) => [r.id, r.rescheduledFromId ?? null]));
+  // Walk each later round back through its reschedules.
+  for (const start of [...later]) {
+    let cur = parent.get(start) ?? null;
+    for (let guard = 0; cur && guard < 50; guard++) {
+      later.add(cur);
+      cur = parent.get(cur) ?? null;
+    }
+  }
+  return rows.filter((r) => !later.has(r.id));
+}
+
 export const roundTwoRouter = router({
   /** Approved candidates in a project, with their latest round 2 (if any). */
   watchlist: protectedProcedure.input(z.object({ projectId: z.string() })).query(async ({ ctx, input }) => {
@@ -355,13 +392,14 @@ export const roundTwoRouter = router({
     if (!(await hasProjectAccess(ctx.supabase, projectId, ctx.user.id))) {
       throw new TRPCError({ code: "FORBIDDEN" });
     }
-    const { data: rt } = await ctx.supabase
+    const { data: rows } = await ctx.supabase
       .from("round_two_interviews")
-      .select('id, status, "scheduledAt", "reportStatus", title')
+      .select('id, status, "scheduledAt", "reportStatus", title, "rescheduledFromId"')
       .eq("candidateId", input.candidateId)
       .order("createdAt", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(20);
+    // Round 2 only: rounds 3+ are also manual interviews but must not read as "Round 2".
+    const rt = (await onlyRoundTwoAttempts(ctx.supabase, input.candidateId, (rows ?? []) as AttemptRow[]))[0];
     if (!rt) return null;
     return {
       id: rt.id as string,
@@ -406,13 +444,14 @@ export const roundTwoRouter = router({
     if (!(await hasProjectAccess(ctx.supabase, projectId, ctx.user.id))) {
       throw new TRPCError({ code: "FORBIDDEN" });
     }
-    const { data } = await ctx.supabase
+    const { data: rows } = await ctx.supabase
       .from("round_two_interviews")
-      .select('id, title, status, "reportStatus", "scheduledAt", "startedAt", "endedAt", "createdAt", "durationMin", report')
+      .select('id, title, status, "reportStatus", "scheduledAt", "startedAt", "endedAt", "createdAt", "durationMin", report, "rescheduledFromId"')
       .eq("candidateId", input.candidateId)
       .order("createdAt", { ascending: false })
-      .limit(20);
-    return (data ?? []).map((r) => {
+      .limit(40);
+    const data = (await onlyRoundTwoAttempts(ctx.supabase, input.candidateId, (rows ?? []) as AttemptRow[])).slice(0, 20);
+    return data.map((r) => {
       const rep = (r.report ?? null) as { overallScore?: number; recommendation?: string } | null;
       return {
         id: r.id as string,
@@ -496,7 +535,15 @@ export const roundTwoRouter = router({
   createDraft: protectedProcedure
     .input(
       z
-        .object({ candidateId: z.string().optional(), sessionId: z.string().optional() })
+        .object({
+          candidateId: z.string().optional(),
+          sessionId: z.string().optional(),
+          /**
+           * "Approve & create Round 2": approve Round 1 in the same call (needs "Manage decisions").
+           * Shortlist WhatsApp / email are NOT sent (deferShortlist semantics).
+           */
+          approveRound1: z.boolean().optional(),
+        })
         .refine((v) => v.candidateId || v.sessionId, "candidateId or sessionId is required"),
     )
     .mutation(async ({ ctx, input }) => {
@@ -528,10 +575,47 @@ export const roundTwoRouter = router({
         .eq("status", "draft")
         .eq("hostUserId", ctx.user.id)
         .maybeSingle();
-      if (existing) return { id: existing.id as string };
+      if (existing) {
+        const { data: link } = await ctx.supabase.from("candidate_rounds").select("roundNumber").eq("roundTwoId", existing.id as string).maybeSingle();
+        const existingNumber = (link?.roundNumber as number | undefined) ?? 2;
+        // Resuming a Round 2 draft from "Approve & create Round 2": still approve Round 1.
+        let approvedRound1 = false;
+        if (input.approveRound1 && existingNumber === 2) {
+          const r1 = (await loadTimeline(ctx.supabase, candidateId)).find((r) => r.roundNumber === 1);
+          if (r1?.decision === "none") {
+            await requireDecisionManager(ctx.supabase, iv.project.organizationId, iv.projectId, ctx.user.id);
+            await approveRound1Silently(ctx.supabase, candidateId, input.sessionId ?? (c.sessionId as string | null) ?? null);
+            approvedRound1 = true;
+          }
+        }
+        return { id: existing.id as string, roundNumber: existingNumber, approvedRound1 };
+      }
+
+      // Next rounds: which round number is this? Every next round needs the previous round
+      // approved (Round 1 included). "Approve & create Round 2" approves Round 1 in this call.
+      // A cancelled / no-show manual round is replaced in place.
+      const timeline = await loadTimeline(ctx.supabase, candidateId);
+      const round1 = timeline.find((r) => r.roundNumber === 1);
+      const onlyRound1 = !timeline.some((r) => r.roundNumber >= 2);
+      const approveNow = !!input.approveRound1 && onlyRound1 && round1?.decision === "none";
+      if (input.approveRound1 && onlyRound1 && round1?.decision === "rejected") {
+        throw new TRPCError({ code: "CONFLICT", message: "Round 1 was rejected. Reopen it before adding Round 2." });
+      }
+      if (approveNow) await requireDecisionManager(ctx.supabase, iv.project.organizationId, iv.projectId, ctx.user.id);
+      const gate = canAddNextRound(approveNow ? timeline.map((r) => (r.roundNumber === 1 ? { ...r, decision: "approved" as const } : r)) : timeline);
+      if (!gate.ok) throw new TRPCError({ code: "CONFLICT", message: gate.reason });
+      const roundNumber = gate.roundNumber;
+      const replaceRoundId = gate.replaces ? timeline.find((r) => r.roundNumber === roundNumber)?.id ?? null : null;
+      // Approve first: a Round 2 never exists without the Round 1 approval it depends on. If the
+      // draft insert below fails, the candidate is simply approved with no Round 2 yet (a valid state).
+      if (approveNow) await approveRound1Silently(ctx.supabase, candidateId, input.sessionId ?? (c.sessionId as string | null) ?? null);
 
       const sessionId = input.sessionId ?? (c.sessionId as string | null) ?? null;
-      const round1Context = await buildRound1Context(ctx.supabase, iv.project.organizationId, candidateId, sessionId);
+      const round1Context = await buildRound1Context(ctx.supabase, iv.project.organizationId, candidateId, sessionId, { userId: ctx.user.id });
+      if (roundNumber > 2) {
+        const priorRounds = await loadPriorRounds(ctx.supabase, candidateId, roundNumber);
+        if (priorRounds.length) round1Context.priorRounds = priorRounds;
+      }
       const id = crypto.randomUUID();
       const candToken = newRoundToken();
       const partnerToken = newRoundToken();
@@ -542,7 +626,7 @@ export const roundTwoRouter = router({
         candidateId,
         sourceSessionId: sessionId,
         hostUserId: ctx.user.id,
-        title: `Round 2 · ${iv.title}`,
+        title: `Round ${roundNumber} · ${iv.title}`,
         status: "draft",
         livekitRoom: `r2-${id}`,
         candidateTokenHash: hashRoundToken(candToken),
@@ -568,6 +652,41 @@ export const roundTwoRouter = router({
         }));
       }
       if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+      // Link it into the candidate's round chain (replace a cancelled round, or add the next number).
+      const linked = replaceRoundId
+        ? await ctx.supabase
+            .from("candidate_rounds")
+            .update({
+              kind: "manual",
+              roundTwoId: id,
+              aiMode: null,
+              aiInterviewId: null,
+              aiCandidateId: null,
+              cancelledAt: null,
+              decision: null,
+              decidedAt: null,
+              decidedBy: null,
+              decisionReason: null,
+              decisionNotifiedAt: null,
+              updatedAt: new Date().toISOString(),
+            })
+            .eq("id", replaceRoundId)
+        : await ctx.supabase.from("candidate_rounds").insert({
+            organizationId: iv.project.organizationId,
+            projectId: iv.projectId,
+            candidateId,
+            roundNumber,
+            kind: "manual",
+            roundTwoId: id,
+            createdBy: ctx.user.id,
+          });
+      if (linked.error) {
+        await ctx.supabase.from("round_two_interviews").delete().eq("id", id);
+        throw new TRPCError({
+          code: linked.error.code === "23505" ? "CONFLICT" : "INTERNAL_SERVER_ERROR",
+          message: linked.error.code === "23505" ? "A round was just added for this candidate. Refresh." : linked.error.message,
+        });
+      }
       const hostEmail = ctx.user.email.toLowerCase();
       await ctx.supabase.from("round_two_participants").insert({
         roundTwoId: id,
@@ -577,7 +696,7 @@ export const roundTwoRouter = router({
         role: "host",
         status: "accepted",
       });
-      return { id };
+      return { id, roundNumber, approvedRound1: approveNow };
     }),
 
   /** Panel view of one round (no secrets). */
@@ -655,7 +774,8 @@ export const roundTwoRouter = router({
         .order("createdAt", { ascending: false })
         .limit(10),
     ]);
-    const transcript = (segs ?? []).reverse();
+    // Speech-time order (rows arrive out of order from the agent and the per-track part STT).
+    const transcript = [...(segs ?? [])].sort(compareBySpeechTime);
     const notesAsc = [...(notes ?? [])].reverse();
     const latestScores = (aiMeta ?? []).find((e) => e.kind === "scores");
     const latestSuggestionAt = (events ?? [])[0]?.createdAt as string | undefined;
@@ -740,7 +860,14 @@ export const roundTwoRouter = router({
           .eq("id", r.id);
         return { reply: out.reply, plan: out.plan, gaps: out.gaps, steps: out.steps, runId: out.runId };
       } catch (err) {
-        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: err instanceof Error ? err.message : "AI request failed" });
+        const mapped = planChatErrorToTrpc(err);
+        log.warn(
+          "planChat failed",
+          r.id,
+          `code=${mapped.code}`,
+          (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").slice(0, 300),
+        );
+        throw mapped;
       }
     }),
 
@@ -1088,6 +1215,8 @@ export const roundTwoRouter = router({
         overallRating: z.number().int().min(1).max(5).nullable().default(null),
         strengths: z.string().max(3000).default(""),
         concerns: z.string().max(3000).default(""),
+        /** Per-criterion interviewer notes; omitted by older clients (keeps what is saved). */
+        criterionNotes: z.record(z.string().max(80), z.string().max(CRITERION_NOTE_MAX)).optional(),
         submit: z.boolean().default(false),
       }),
     )
@@ -1103,16 +1232,18 @@ export const roundTwoRouter = router({
         .eq("roundTwoId", input.id)
         .eq("userId", ctx.user.id)
         .maybeSingle();
+      const savedAt = new Date().toISOString();
       const row = {
-        scores: input.scores,
+        scores: sanitizeRubricScores(input.scores),
+        ...(input.criterionNotes !== undefined ? { criterionNotes: sanitizeCriterionNotes(input.criterionNotes) } : {}),
         recommendation: input.recommendation,
         comments: input.comments,
         overallRating: input.overallRating,
         strengths: input.strengths,
         concerns: input.concerns,
         userName: await profileName(ctx.supabase, ctx.user.id, ctx.user.email),
-        submittedAt: input.submit ? new Date().toISOString() : (existing?.submittedAt ?? null),
-        updatedAt: new Date().toISOString(),
+        submittedAt: input.submit ? savedAt : (existing?.submittedAt ?? null),
+        updatedAt: savedAt,
       };
       const { error } = existing
         ? await ctx.supabase.from("round_two_scorecards").update(row).eq("id", existing.id)
@@ -1123,7 +1254,7 @@ export const roundTwoRouter = router({
         await ctx.supabase.from("round_two_interviews").update({ reportStatus: "pending", reportAttempts: 0 }).eq("id", input.id);
         void runRoundTwoReport(input.id);
       }
-      return { ok: true };
+      return { ok: true, savedAt, submittedAt: row.submittedAt };
     }),
 
   /** Open boards + latest snapshots (late join, and the panel's backup poll while a board is open). */
@@ -1407,6 +1538,8 @@ export const roundTwoRouter = router({
         ({ error } = await ctx.supabase.from("round_two_interviews").insert(row));
       }
       if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+      // The next-round entry follows the newest attempt.
+      await ctx.supabase.from("candidate_rounds").update({ roundTwoId: id, updatedAt: new Date().toISOString() }).eq("roundTwoId", old.id);
       const hostEmail = ctx.user.email.toLowerCase();
       await ctx.supabase.from("round_two_participants").insert({
         roundTwoId: id,

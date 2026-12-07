@@ -52,7 +52,7 @@ import { loadDeliveryConfig, sendCandidateInvite, type InviteDeliveryResult } fr
 import { FILES_BUCKET, signApplicationCv } from "../integrations/applications";
 import { feedbackForSession } from "../candidate-feedback";
 import { issueSessionCapabilityCookie } from "@/lib/session-capability";
-import { inviteSessionAction } from "@/lib/session-link";
+import { EXPIRED_INVITE_MESSAGE, inviteLinkExpired, inviteSessionAction } from "@/lib/session-link";
 import {
   projectCandidateForInvite,
   projectInterviewForCandidate,
@@ -904,10 +904,7 @@ export const candidateRouter = router({
 
       if (!candidate) {
         if (await isRevokedInviteToken(input.token)) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: "This link has expired. Please ask the recruiter for a new link.",
-          });
+          throw new TRPCError({ code: "BAD_REQUEST", message: EXPIRED_INVITE_MESSAGE });
         }
         throw new TRPCError({
           code: "NOT_FOUND",
@@ -924,13 +921,22 @@ export const candidateRouter = router({
         });
       }
 
-      const expired = !!candidate.expiresAt && Date.parse(candidate.expiresAt as string) < Date.now();
+      const expiresAt = (candidate.expiresAt as string | null) ?? null;
+      const timeLimitMinutes = typeof interview.timeLimitMinutes === "number" ? (interview.timeLimitMinutes as number) : null;
       const view = (session: Record<string, unknown> | null) => {
-        // Questions only while the link can still be used to take the interview.
         const status = session?.status as string | undefined;
+        // Server-side verdict: pages show the expired screen on `expired: true` (no client clock maths).
+        const expired = inviteLinkExpired({
+          session: session as { status?: string | null; interviewBeganAt?: string | null } | null,
+          expiresAt,
+          timeLimitMinutes,
+        });
+        // Questions only while the link can still be used to take the interview.
         const usable = !expired && (status === "IN_PROGRESS" || inviteSessionAction(status) !== "reuse");
         return {
           ...projectCandidateForInvite(candidate),
+          expired,
+          ...(expired ? { expiredMessage: EXPIRED_INVITE_MESSAGE } : {}),
           session: projectInviteSessionForCandidate(session),
           interview: projectInterviewForCandidate(interview, { includeQuestions: usable }),
         };
@@ -941,6 +947,7 @@ export const candidateRouter = router({
       const linked = (candidate as any).session;
       if (linked && typeof linked === "object" && !Array.isArray(linked)) {
         const session = await expireIfStale(linked);
+        const expired = inviteLinkExpired({ session, expiresAt, timeLimitMinutes });
         if (session.status === "IN_PROGRESS" && !session.interviewBeganAt && !session.supersededAt && !expired) {
           // The link holder may pick up a not-yet-begun attempt (e.g. on another device).
           await ctx.supabase.from("sessions").update({ capabilityRequired: true }).eq("id", session.id);
@@ -955,6 +962,9 @@ export const candidateRouter = router({
         }
         return view(session);
       }
+
+      // Expired with no attempt: nothing to record, just the expired page.
+      if (inviteLinkExpired({ session: null, expiresAt })) return view(null);
 
       void recordPreflightEvent({
         candidateId: candidate.id,

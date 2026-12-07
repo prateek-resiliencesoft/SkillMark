@@ -1,163 +1,137 @@
 "use client";
 
-import { formatInstantDdMm } from "@/lib/date-time-picker";
 import { useProject } from "@/components/project-provider";
-import { CreateRoundTwoSheet } from "@/components/round-two/create-round-two-sheet";
-import { RecommendationBadge, RoundTwoStatusBadge } from "@/components/round-two/status-badge";
+import { BulkPane } from "@/components/rounds/pipeline/bulk-pane";
+import { CandidateList } from "@/components/rounds/pipeline/candidate-list";
+import { CandidatePane } from "@/components/rounds/pipeline/candidate-pane";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useToast } from "@/hooks/use-toast";
 import { trpc } from "@/lib/trpc/client";
-import { CalendarDays, EyeOff, Users, Video } from "lucide-react";
-import Link from "next/link";
-import { useState } from "react";
+import { cn } from "@/lib/utils";
+import { useMemo, useState } from "react";
 
-function fmt(d: string | null | undefined) {
-  return formatInstantDdMm(d) || "—";
-}
-
-export default function RoundTwoPage() {
+export default function NextRoundsPage() {
   const { currentProject } = useProject();
   const projectId = currentProject?.id;
-  const { toast } = useToast();
-  const utils = trpc.useUtils();
-  const watchlist = trpc.roundTwo.watchlist.useQuery({ projectId: projectId ?? "" }, { enabled: !!projectId });
-  const rounds = trpc.roundTwo.list.useQuery(
+  const q = trpc.rounds.pipeline.useQuery(
     { projectId: projectId ?? "" },
     {
       enabled: !!projectId,
       staleTime: 15_000,
-      refetchInterval: (data) =>
-        Array.isArray(data) &&
-        data.some((r) => r.status === "live" || r.reportStatus === "pending" || r.reportStatus === "generating")
-          ? 20_000
-          : false,
+      refetchInterval: (d) => (d?.candidates.some((c) => c.state === "live" || c.state === "report") ? 20_000 : false),
     },
   );
-  const dismiss = trpc.roundTwo.dismissFromWatchlist.useMutation({
-    onSuccess: () => void utils.roundTwo.watchlist.invalidate(),
-    onError: (err) => toast({ title: "Failed", description: err.message, variant: "destructive" }),
-  });
-  const [target, setTarget] = useState<{ id: string; name: string; sessionId: string | null } | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [bulk, setBulk] = useState(false);
+  /** Below `lg` the list and the detail show one at a time. */
+  const [detailOpen, setDetailOpen] = useState(false);
 
-  const awaiting = (watchlist.data?.candidates ?? []).filter((c) => !c.roundTwo || ["draft", "cancelled", "no_show"].includes(c.roundTwo.status));
-  const inFlight = (watchlist.data?.candidates ?? []).filter((c) => c.roundTwo && !["draft", "cancelled", "no_show"].includes(c.roundTwo.status));
+  const data = q.data;
+  const byId = useMemo(() => new Map((data?.candidates ?? []).map((c) => [c.id, c])), [data]);
+  const selected = selectedId ? byId.get(selectedId) : undefined;
+  const checkedCandidates = [...checked].map((id) => byId.get(id)).filter((c): c is NonNullable<typeof c> => !!c);
+
+  const count = (g: string) => (data?.candidates ?? []).filter((c) => c.group === g).length;
+  const needsAction = count("needs_action");
+
+  const setCheckedIds = (ids: string[], on: boolean) => {
+    const next = new Set(checked);
+    for (const id of ids) {
+      if (on) next.add(id);
+      else next.delete(id);
+    }
+    setChecked(next);
+    setBulk(next.size > 0);
+  };
+  const clearBulk = () => {
+    setChecked(new Set());
+    setBulk(false);
+    setDetailOpen(false);
+  };
+
+  const showBulk = bulk && checkedCandidates.length > 0;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="mx-auto max-w-7xl space-y-4">
       <div>
-        <h1 className="text-3xl font-bold">Round 2</h1>
-        <p className="text-muted-foreground">
-          Live panel interviews for candidates you approved in round 1, with an AI copilot for the interviewers.
+        <h1 className="text-3xl font-bold">Next rounds</h1>
+        <p className="text-sm text-muted-foreground">
+          {data
+            ? data.candidates.length === 0
+              ? "Approved candidates show up here."
+              : `${needsAction} need${needsAction === 1 ? "s" : ""} action · ${count("in_progress")} in progress · ${count("on_hold")} on hold`
+            : "Decide on rounds and plan the next one for approved candidates."}
         </p>
       </div>
 
-      <Tabs defaultValue="watchlist">
-        <TabsList>
-          <TabsTrigger value="watchlist">Watchlist ({awaiting.length})</TabsTrigger>
-          <TabsTrigger value="interviews">Interviews ({rounds.data?.length ?? 0})</TabsTrigger>
-        </TabsList>
+      {q.isError ? (
+        <div role="alert" className="space-y-3 rounded-lg border p-6 text-sm">
+          <p>Couldn&apos;t load candidates: {q.error.message}</p>
+          <Button variant="outline" size="sm" onClick={() => void q.refetch()}>
+            Try again
+          </Button>
+        </div>
+      ) : q.isLoading || !data ? (
+        <div className="grid gap-4 lg:grid-cols-[minmax(320px,380px)_minmax(0,1fr)]">
+          <div className="space-y-2 rounded-lg border p-3">
+            {Array.from({ length: 6 }, (_, i) => (
+              <Skeleton key={i} className="h-14 w-full" />
+            ))}
+          </div>
+          <Skeleton className="hidden h-96 w-full lg:block" />
+        </div>
+      ) : data.candidates.length === 0 ? (
+        <div className="rounded-lg border p-8 text-center text-sm text-muted-foreground">
+          No approved candidates yet. Approve someone from Sessions and they will appear here for their next round.
+        </div>
+      ) : (
+        <div className="grid h-[calc(100dvh-12rem)] min-h-[28rem] gap-4 lg:grid-cols-[minmax(320px,380px)_minmax(0,1fr)]">
+          <div className={cn("min-h-0 flex-col overflow-hidden rounded-lg border bg-card", detailOpen ? "hidden lg:flex" : "flex")}>
+            <div className="min-h-0 flex-1">
+              <CandidateList
+                data={data}
+                selectedId={selectedId}
+                onSelect={(id) => {
+                  setSelectedId(id);
+                  setBulk(false);
+                  setDetailOpen(true);
+                }}
+                checked={checked}
+                onCheckedChange={setCheckedIds}
+              />
+            </div>
+            {checked.size > 0 && (
+              <div className="flex items-center gap-2 border-t bg-muted/40 px-3 py-2 lg:hidden">
+                <span className="flex-1 text-sm">{checked.size} selected</span>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setBulk(true);
+                    setDetailOpen(true);
+                  }}
+                >
+                  Review
+                </Button>
+              </div>
+            )}
+          </div>
 
-        <TabsContent value="watchlist" className="mt-4 space-y-3">
-          {watchlist.isLoading ? (
-            [0, 1, 2].map((i) => <Skeleton key={i} className="h-20 w-full" />)
-          ) : awaiting.length === 0 ? (
-            <Card>
-              <CardContent className="flex flex-col items-center gap-2 py-14 text-center">
-                <Users className="h-8 w-8 text-muted-foreground" />
-                <p className="font-medium">No approved candidates waiting</p>
-                <p className="max-w-md text-sm text-muted-foreground">
-                  Approve a candidate on their round 1 report and they appear here, ready for a round 2.
-                </p>
-              </CardContent>
-            </Card>
-          ) : (
-            awaiting.map((c) => (
-              <Card key={c.id}>
-                <CardContent className="flex flex-wrap items-center gap-4 p-4">
-                  <div className="min-w-[200px] flex-1">
-                    <p className="font-semibold">{c.name}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {c.interviewTitle} · approved {fmt(c.approvedAt)}
-                    </p>
-                  </div>
-                  <div className="text-center">
-                    <div className="text-lg font-semibold">{c.round1Score != null ? c.round1Score.toFixed(1) : "—"}</div>
-                    <div className="text-[11px] text-muted-foreground">Round 1</div>
-                  </div>
-                  {c.roundTwo && <RoundTwoStatusBadge status={c.roundTwo.status} />}
-                  <div className="flex gap-2">
-                    {c.sessionId && (
-                      <Button size="sm" variant="ghost" asChild>
-                        <Link href={`/interviews/${c.interviewId}/results?session=${c.sessionId}`}>Round 1 report</Link>
-                      </Button>
-                    )}
-                    <Button size="sm" onClick={() => setTarget({ id: c.id, name: c.name, sessionId: c.sessionId })}>
-                      <Video className="mr-1.5 h-3.5 w-3.5" />
-                      {c.roundTwo?.status === "draft" ? "Continue draft" : "Create round 2"}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      title="Remove from watchlist"
-                      disabled={dismiss.isLoading}
-                      onClick={() => dismiss.mutate({ candidateId: c.id })}
-                    >
-                      <EyeOff className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            ))
-          )}
-          {inFlight.length > 0 && (
-            <p className="pt-2 text-xs text-muted-foreground">
-              {inFlight.length} approved candidate{inFlight.length === 1 ? " has" : "s have"} a round 2 already; see the Interviews tab.
-            </p>
-          )}
-        </TabsContent>
-
-        <TabsContent value="interviews" className="mt-4 space-y-3">
-          {rounds.isLoading ? (
-            [0, 1].map((i) => <Skeleton key={i} className="h-20 w-full" />)
-          ) : !rounds.data?.length ? (
-            <Card>
-              <CardContent className="py-14 text-center text-sm text-muted-foreground">No round 2 interviews yet.</CardContent>
-            </Card>
-          ) : (
-            rounds.data.map((r) => (
-              <Link key={r.id} href={`/round-two/${r.id}`} className="block">
-                <Card className="transition-colors hover:border-primary/40">
-                  <CardContent className="flex flex-wrap items-center gap-4 p-4">
-                    <div className="min-w-[200px] flex-1">
-                      <p className="font-semibold">{r.candidate.name}</p>
-                      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <CalendarDays className="h-3.5 w-3.5" /> {fmt(r.scheduledAt)} · {r.durationMin} min · {r.title}
-                      </p>
-                    </div>
-                    <RoundTwoStatusBadge status={r.status} />
-                    {r.reportStatus === "ready" ? (
-                      <RecommendationBadge value={r.recommendation} />
-                    ) : r.reportStatus === "pending" || r.reportStatus === "generating" ? (
-                      <span className="text-xs text-muted-foreground">Report generating…</span>
-                    ) : null}
-                  </CardContent>
-                </Card>
-              </Link>
-            ))
-          )}
-        </TabsContent>
-      </Tabs>
-
-      <CreateRoundTwoSheet
-        open={!!target}
-        onOpenChange={(o) => !o && setTarget(null)}
-        candidateId={target?.id}
-        sessionId={target?.sessionId ?? undefined}
-        candidateName={target?.name}
-      />
+          <div className={cn("min-h-0 overflow-hidden rounded-lg border bg-card", detailOpen ? "block" : "hidden lg:block")}>
+            {showBulk ? (
+              <BulkPane candidates={checkedCandidates} onClear={clearBulk} />
+            ) : selected ? (
+              <CandidatePane key={selected.id} candidate={selected} canManage={data.canManage} onBack={() => setDetailOpen(false)} />
+            ) : (
+              <div className="flex h-full items-center justify-center p-8 text-center text-sm text-muted-foreground">
+                {needsAction > 0
+                  ? `${needsAction} candidate${needsAction === 1 ? " needs" : "s need"} your action. Pick one from the list.`
+                  : "Pick a candidate from the list."}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

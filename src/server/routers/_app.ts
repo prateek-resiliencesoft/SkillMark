@@ -28,6 +28,7 @@ import { billingRouter } from "./billing";
 import { statusRouter } from "./status";
 import { aiRunsRouter } from "./aiRuns";
 import { roundTwoRouter } from "./roundTwo";
+import { roundsRouter } from "./rounds";
 import { landingRouter } from "@landing/server/router";
 
 export const appRouter = router({
@@ -59,6 +60,7 @@ export const appRouter = router({
   billing: billingRouter,
   status: statusRouter,
   roundTwo: roundTwoRouter,
+  rounds: roundsRouter,
   aiRuns: aiRunsRouter,
   landing: landingRouter,
 });

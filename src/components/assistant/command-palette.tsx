@@ -43,7 +43,7 @@ const ORG_ROUTES = [
   { label: "Create AI Interview", href: "/interviews/new?tab=ai", icon: PlusIconWrap, perm: "interviews.create" as const },
   { label: "Batches & CV Imports", href: "/batches", icon: Layers, perm: "batches.view" as const },
   { label: "Sessions & Reports", href: "/sessions", icon: Users, perm: "sessions.view" as const },
-  { label: "Round 2 Panel Interviews", href: "/round-two", icon: Video, perm: "sessions.view" as const },
+  { label: "Next Rounds", href: "/round-two", icon: Video, perm: "sessions.view" as const },
   { label: "Question Bank", href: "/questions", icon: FileText, perm: "interviews.view" as const },
   { label: "AI Providers & Keys", href: "/settings/ai", icon: Bot, perm: "ai_keys.manage" as const },
   { label: "AI Studio & Cost Routing", href: "/settings/ai/studio", icon: BarChart3, perm: "ai_keys.manage" as const },

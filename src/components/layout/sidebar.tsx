@@ -57,6 +57,7 @@ import {
   HeartPulse as LucideHeartPulse,
   Plug as LucidePlug,
   Code2 as LucideCode,
+  Video as LucideVideo,
 } from "lucide-react";
 import { useThemeTransition } from "@/components/ui/theme-transition";
 import { motion } from "motion/react";
@@ -220,6 +221,7 @@ export function Sidebar({
     { name: t("sidebar.interviews"), href: "/interviews", icon: createHugeicon(MessageSquareIcon) },
     { name: t("sidebar.batches"), href: "/batches", icon: createHugeicon(Files01Icon) },
     { name: t("sidebar.sessions"), href: "/sessions", icon: createHugeicon(PlayCircleIcon) },
+    { name: t("sidebar.nextRounds"), href: "/round-two", icon: LucideVideo },
     { name: t("sidebar.questions"), href: "/questions", icon: createHugeicon(HelpCircleIcon) },
   ], navCan);
   const integrationNavigation = visibleNav([

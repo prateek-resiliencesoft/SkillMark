@@ -44,7 +44,7 @@ test("follow-up body variables match Meta slot numbers", () => {
   assert.equal(vars[1], "RESILIENCESOFT For Senior .NET & Python Developer Assessment"); // {{2}}
   assert.equal(vars[2], "+917879848993"); // {{3}} Contact Number
   assert.equal(vars[3], "https://dev.resiliencesoftinterview.com/i/invite/peccezgy84y4"); // {{4}} Resume Link
-  assert.equal(vars[4], "2026-11-26 at 23:59"); // {{5}} Expiry Date
+  assert.equal(vars[4], "Thu, 26 Nov 2026, 11:59 PM IST"); // {{5}} Expiry Date
   assert.equal(FOLLOWUP_BRAND, "RESILIENCESOFT");
 });
 
@@ -65,21 +65,21 @@ test("follow-up email subject and body brand RESILIENCESOFT", () => {
   assert.match(text, /^Hi prateek,/m);
   assert.match(text, /RESILIENCESOFT For MERN Position/);
   assert.match(text, /https:\/\/example.com\/restart/);
-  assert.match(text, /before 2026-12-31 at 23:59 ,/);
+  assert.match(text, /before Thu, 31 Dec 2026, 11:59 PM IST ,/);
   assert.match(text, /Wish you all the best for your interview!/);
   assert.doesNotMatch(text, /Team RESILIENCESOFT/);
 });
 
-test("expiry parts use Meta-style YYYY-MM-DD and HH.mm in Asia/Kolkata", () => {
+test("expiry parts stay YYYY-MM-DD / HH.mm in Asia/Kolkata; the label is the readable IST form", () => {
   const { date, time } = followupExpiryParts("2026-11-26T18:29:00.000Z");
   assert.equal(date, "2026-11-26");
   assert.equal(time, "23.59");
-  assert.equal(formatFollowupExpiryLabel("2026-11-26T18:29:00.000Z"), "2026-11-26 at 23:59");
+  assert.equal(formatFollowupExpiryLabel("2026-11-26T18:29:00.000Z"), "Thu, 26 Nov 2026, 11:59 PM IST");
 });
 
 test("expiry label tracks the live expiresAt value (dynamic)", () => {
-  assert.equal(formatFollowupExpiryLabel("2026-12-31T18:29:00.000Z"), "2026-12-31 at 23:59");
-  assert.equal(formatFollowupExpiryLabel("2027-01-15T06:30:00.000Z"), "2027-01-15 at 12:00");
+  assert.equal(formatFollowupExpiryLabel("2026-12-31T18:29:00.000Z"), "Thu, 31 Dec 2026, 11:59 PM IST");
+  assert.equal(formatFollowupExpiryLabel("2027-01-15T06:30:00.000Z"), "Fri, 15 Jan 2027, 12:00 PM IST");
 });
 
 test("expiry honours an explicit timeZone and survives an invalid one", () => {
@@ -98,7 +98,7 @@ test("follow-up email uses the same dynamic expiry label", () => {
     expiresAt: "2026-12-31T18:29:00.000Z",
     position: "MERN Position",
   });
-  assert.match(text, /before 2026-12-31 at 23:59 ,/);
+  assert.match(text, /before Thu, 31 Dec 2026, 11:59 PM IST ,/);
 });
 
 test("normalizeWhatsappPhone", () => {

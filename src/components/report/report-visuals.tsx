@@ -14,29 +14,9 @@ import {
 import { CheckCircle2, ChevronDown, CircleHelp, XCircle } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-/** Fade + slide in once when scrolled into view (static when reduced motion). */
-export function Reveal({
-  children,
-  delay = 0,
-  className,
-}: {
-  children: ReactNode;
-  delay?: number;
-  className?: string;
-}) {
-  const reduce = useReducedMotion();
-  if (reduce) return <div className={className}>{children}</div>;
-  return (
-    <motion.div
-      className={className}
-      initial={{ opacity: 0, y: 14 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, margin: "-40px" }}
-      transition={{ duration: 0.45, delay, ease: "easeOut" }}
-    >
-      {children}
-    </motion.div>
-  );
+/** Wrapper kept for call sites; the report shows at once (no entrance animation). */
+export function Reveal({ children, className }: { children: ReactNode; delay?: number; className?: string }) {
+  return <div className={className}>{children}</div>;
 }
 
 /** Number that counts up when visible. */
@@ -58,43 +38,27 @@ export function CountUp({ value, decimals = 0, className }: { value: number; dec
   return <motion.span ref={ref} className={className}>{text}</motion.span>;
 }
 
-/** Radial gauge (0–10) whose arc draws in on view. */
-export function ScoreGauge({ score, size = 148 }: { score: number; size?: number }) {
-  const reduce = useReducedMotion();
-  const r = 42;
-  const c = 2 * Math.PI * r;
-  const pct = Math.max(0, Math.min(1, score / 10));
+/** Overall score as a figure: the number, the scale and a thin bar. `size` is kept for old callers. */
+export function ScoreGauge({ score }: { score: number; size?: number }) {
   const color = scoreColor(score);
+  const pct = Math.max(0, Math.min(1, score / 10)) * 100;
   return (
-    <div className="relative" style={{ width: size, height: size }}>
-      <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90">
-        <circle cx="50" cy="50" r={r} fill="none" stroke="hsl(var(--muted))" strokeWidth="9" />
-        <motion.circle
-          cx="50"
-          cy="50"
-          r={r}
-          fill="none"
-          stroke={color}
-          strokeWidth="9"
-          strokeLinecap="round"
-          strokeDasharray={c}
-          initial={{ strokeDashoffset: reduce ? c * (1 - pct) : c }}
-          whileInView={{ strokeDashoffset: c * (1 - pct) }}
-          viewport={{ once: true }}
-          transition={{ duration: reduce ? 0 : 1.2, ease: "easeOut" }}
-        />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <CountUp value={score} decimals={1} className="text-4xl font-bold tabular-nums" />
-        <span className="text-xs text-muted-foreground">out of 10</span>
+    <div className="w-36" role="img" aria-label={`Overall score ${score.toFixed(1)} out of 10`}>
+      <p className="flex items-baseline gap-1.5">
+        <span className="text-5xl font-semibold leading-none tabular-nums" style={{ color }}>
+          {score.toFixed(1)}
+        </span>
+        <span className="text-sm text-muted-foreground">/ 10</span>
+      </p>
+      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
+        <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: color }} />
       </div>
     </div>
   );
 }
 
-/** Horizontal bar that grows on view; colour-coded by score. */
+/** Horizontal bar, colour-coded by score. */
 export function ScoreBar({ label, score, hint }: { label: string; score: number; hint?: string }) {
-  const reduce = useReducedMotion();
   const color = scoreColor(score);
   return (
     <div className="space-y-1.5">
@@ -104,15 +68,8 @@ export function ScoreBar({ label, score, hint }: { label: string; score: number;
           {score}/10
         </span>
       </div>
-      <div className="h-2.5 overflow-hidden rounded-full bg-muted">
-        <motion.div
-          className="h-full rounded-full"
-          style={{ backgroundColor: color }}
-          initial={{ width: reduce ? `${score * 10}%` : 0 }}
-          whileInView={{ width: `${score * 10}%` }}
-          viewport={{ once: true }}
-          transition={{ duration: reduce ? 0 : 0.9, ease: "easeOut" }}
-        />
+      <div className="h-2 overflow-hidden rounded-full bg-muted">
+        <div className="h-full rounded-full" style={{ width: `${score * 10}%`, backgroundColor: color }} />
       </div>
       {hint && <ExpandableText text={hint} className="text-xs text-muted-foreground" lines={2} />}
     </div>
@@ -141,32 +98,26 @@ export function StatTile({
   value,
   tone = "default",
 }: {
-  icon: ReactNode;
+  icon?: ReactNode;
   label: string;
   value: ReactNode;
   tone?: "default" | "warn" | "danger";
 }) {
   return (
-    <div
-      className={cn(
-        "flex items-center gap-3 rounded-xl border bg-card p-3.5 shadow-sm",
-        tone === "warn" && "border-amber-300 dark:border-amber-800",
-        tone === "danger" && "border-red-300 dark:border-red-800",
-      )}
-    >
-      <div
+    <div className="min-w-0">
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground [&_svg]:size-3.5">
+        {icon}
+        {label}
+      </p>
+      <p
         className={cn(
-          "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary",
-          tone === "warn" && "bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300",
-          tone === "danger" && "bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-300",
+          "mt-0.5 text-lg font-semibold leading-tight tabular-nums",
+          tone === "warn" && "text-amber-700 dark:text-amber-300",
+          tone === "danger" && "text-red-700 dark:text-red-300",
         )}
       >
-        {icon}
-      </div>
-      <div className="min-w-0">
-        <p className="text-xs text-muted-foreground">{label}</p>
-        <p className="text-lg font-bold leading-tight tabular-nums">{value}</p>
-      </div>
+        {value}
+      </p>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { ReasoningTimeline } from "@/components/ai/reasoning-timeline";
 import { DateTimePicker } from "@/components/ui/date-time-picker";
 import { zoneLabel } from "@/lib/date-time-picker";
 import { PlanChat } from "@/components/round-two/plan-chat";
@@ -9,6 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { useRefreshRounds } from "@/hooks/use-refresh-rounds";
 import { useToast } from "@/hooks/use-toast";
 import {
   formatApprovalNextRoundDetails,
@@ -53,6 +55,26 @@ export function CopyField({ value, label }: { value: string; label?: string }) {
   );
 }
 
+/** Loader while the draft is created: shows the live AI steps (Langfuse-backed run) once they start. */
+function DraftProgress({ sessionId, since }: { sessionId?: string; since: number }) {
+  const live = trpc.aiRuns.forSubject.useQuery(
+    { subjectType: "session", subjectId: sessionId ?? "", flows: ["round2-context"], limit: 1 },
+    { enabled: !!sessionId, refetchInterval: 1500 },
+  );
+  const run = live.data?.runs[0];
+  const steps = run && new Date(run.startedAt).getTime() >= since - 5_000 ? run.steps : [];
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6">
+      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" /> Reading earlier rounds and preparing context…
+      </div>
+      {steps.length > 0 && (
+        <ReasoningTimeline steps={steps} title="What the AI is doing" traceUrl={run?.traceUrl} className="w-full max-w-md text-left" />
+      )}
+    </div>
+  );
+}
+
 function toLocalInput(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -65,22 +87,28 @@ export function CreateRoundTwoSheet({
   candidateId,
   sessionId,
   candidateName,
-  /**
-   * Create-Round-2-now path: do NOT approve until schedule succeeds.
-   * On success → approve + shortlist with join link. On fail/dismiss → nothing.
-   */
-  approveAndNotifyOnSchedule = false,
+  approveRound1 = false,
+  resumeRoundTwoId,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   candidateId?: string;
   sessionId?: string;
   candidateName?: string | null;
-  approveAndNotifyOnSchedule?: boolean;
+  /**
+   * "Approve & create Round 2": the server approves Round 1 and creates the draft in one call.
+   * No WhatsApp / email goes out; after scheduling you may send the shortlist notice yourself.
+   */
+  approveRound1?: boolean;
+  /** Open this existing manual draft instead of creating / resuming by host. */
+  resumeRoundTwoId?: string | null;
 }) {
   const { toast } = useToast();
-  const utils = trpc.useUtils();
+  const refreshRounds = useRefreshRounds();
   const [roundId, setRoundId] = useState<string | null>(null);
+  const [roundNumber, setRoundNumber] = useState<number | null>(null);
+  const draftStartedAt = useRef(0);
+  const roundLabel = roundNumber ? `Round ${roundNumber}` : "Round";
   const [plan, setPlan] = useState<QuestionPlanItem[]>([]);
   const [title, setTitle] = useState("");
   const [when, setWhen] = useState(() => {
@@ -94,43 +122,35 @@ export function CreateRoundTwoSheet({
   const [role, setRole] = useState<Person["role"]>("interviewer");
   const [emailCandidate, setEmailCandidate] = useState(true);
   const [result, setResult] = useState<ScheduleResult | null>(null);
-  const approvedRef = useRef(false);
-  const approveFlagRef = useRef(approveAndNotifyOnSchedule);
+  const [approvedNow, setApprovedNow] = useState(false);
+  const [shortlistSent, setShortlistSent] = useState(false);
 
-  useEffect(() => {
-    approveFlagRef.current = approveAndNotifyOnSchedule;
-  }, [approveAndNotifyOnSchedule]);
-
-  const approveMutation = trpc.session.setMediaReview.useMutation({
+  // Explicit, user-initiated only: the shortlist notice with the join link (WhatsApp + email).
+  const shortlist = trpc.session.sendApprovalShortlistNotice.useMutation({
     onSuccess: (data) => {
-      void utils.analysis.getSessionSummary.invalidate(
-        sessionId ? { sessionId } : undefined,
-      );
-      void utils.session.listByInterview.invalidate();
-      void utils.roundTwo.forCandidate.invalidate();
-      void utils.roundTwo.projectRoundMeta.invalidate();
+      setShortlistSent(true);
       const summary = formatDeclineDeliverySummary(
         "email" in data ? (data.email as DeclineChannelOutcome | undefined) : undefined,
         "whatsapp" in data ? (data.whatsapp as DeclineChannelOutcome | undefined) : undefined,
       );
-      toast({
-        title: "Approved — Round 2 scheduled",
-        description: summary || undefined,
-      });
+      toast({ title: "Shortlist notice sent", description: summary || undefined });
     },
-    onError: (err) =>
-      toast({
-        title: "Round 2 scheduled, but approve/shortlist failed",
-        description: err.message,
-        variant: "destructive",
-      }),
+    onError: (err) => toast({ title: "Couldn't send the shortlist notice", description: err.message, variant: "destructive" }),
   });
 
   const draft = trpc.roundTwo.createDraft.useMutation({
-    onSuccess: (d) => setRoundId(d.id),
+    onSuccess: (d) => {
+      setRoundId(d.id);
+      setRoundNumber(d.roundNumber ?? 2);
+      if (d.approvedRound1) {
+        setApprovedNow(true);
+        toast({ title: "Round 1 approved", description: "No message was sent to the candidate." });
+      }
+      refreshRounds();
+    },
     onError: (err) => {
-      toast({ title: "Couldn't start round 2", description: err.message, variant: "destructive" });
-      // Fail closed: no approve, no template.
+      toast({ title: "Couldn't start the next round", description: err.message, variant: "destructive" });
+      refreshRounds();
       onOpenChange(false);
     },
   });
@@ -139,53 +159,50 @@ export function CreateRoundTwoSheet({
   const schedule = trpc.roundTwo.schedule.useMutation({
     onSuccess: (r) => {
       setResult(r);
-      void utils.roundTwo.watchlist.invalidate();
-      void utils.roundTwo.list.invalidate();
-      void utils.roundTwo.forCandidate.invalidate();
-      void utils.roundTwo.roundsForCandidate.invalidate();
-      void utils.roundTwo.projectRoundMeta.invalidate();
-      if (approveFlagRef.current && sessionId && !approvedRef.current) {
-        approvedRef.current = true;
-        approveMutation.mutate({
-          sessionId,
-          action: "approved",
-          deferShortlist: false,
-          nextRoundDetails: formatApprovalNextRoundDetails({
-            scheduledAt: when ? new Date(when).toISOString() : null,
-            durationMin,
-            candidateLink: r.candidateLink,
-          }),
-        });
-      }
+      refreshRounds();
     },
-    onError: (err) => toast({ title: "Couldn't schedule", description: err.message, variant: "destructive" }),
+    onError: (err) => {
+      toast({ title: "Couldn't schedule", description: err.message, variant: "destructive" });
+      refreshRounds();
+    },
   });
 
   useEffect(() => {
-    if (open && !roundId && !draft.isLoading && (candidateId || sessionId)) {
-      draft.mutate({ candidateId, sessionId });
+    if (!open || roundId || draft.isLoading) return;
+    if (resumeRoundTwoId) {
+      setRoundId(resumeRoundTwoId);
+      return;
+    }
+    if (candidateId || sessionId) {
+      draftStartedAt.current = Date.now();
+      draft.mutate({ candidateId, sessionId, approveRound1: approveRound1 || undefined });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, candidateId, sessionId]);
+  }, [open, candidateId, sessionId, resumeRoundTwoId]);
 
   useEffect(() => {
     if (!open) {
       setRoundId(null);
+      setRoundNumber(null);
       setPlan([]);
+      setTitle("");
       setResult(null);
       setPeople([]);
-      approvedRef.current = false;
+      setApprovedNow(false);
+      setShortlistSent(false);
     }
   }, [open]);
 
   const handleOpenChange = (next: boolean) => {
-    // Dismiss / fail before schedule → candidate stays unapproved, no template.
+    if (!next) refreshRounds();
     onOpenChange(next);
   };
 
   const loaded = round.data?.round;
   useEffect(() => {
     if (!loaded) return;
+    // Resumed by id: take the round number from the title ("Round 3 · …").
+    setRoundNumber((n) => n ?? (Number(/^Round (\d+)/.exec(loaded.title ?? "")?.[1]) || 2));
     setTitle((t) => t || loaded.title);
     setPlan((p) => (p.length ? p : loaded.questionPlan));
     if (loaded.durationMin) setDurationMin(loaded.durationMin);
@@ -212,7 +229,7 @@ export function CreateRoundTwoSheet({
       await updatePlan.mutateAsync({ id: roundId, plan: clean });
       schedule.mutate({
         id: roundId,
-        title: title.trim() || "Round 2 interview",
+        title: title.trim() || `${roundLabel} interview`,
         scheduledAt: when ? new Date(when).toISOString() : null,
         durationMin,
         interviewers: people,
@@ -230,20 +247,22 @@ export function CreateRoundTwoSheet({
     <Sheet open={open} onOpenChange={handleOpenChange}>
       <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-5xl">
         <SheetHeader className="border-b px-6 py-4 pr-12">
-          <SheetTitle className="pr-2">Schedule round 2{candidateName ? ` · ${candidateName}` : ""}</SheetTitle>
+          <SheetTitle className="pr-2">{roundNumber ? `Schedule round ${roundNumber}` : "Schedule next round"}{candidateName ? ` · ${candidateName}` : ""}</SheetTitle>
           <SheetDescription>
-            A live video interview with your panel. The AI builds questions from round 1, the CV and your instructions.
+            A live video interview with your panel. The AI builds questions from earlier rounds, the CV and your instructions.
           </SheetDescription>
         </SheetHeader>
 
-        {!roundId || round.isLoading ? (
+        {!roundId ? (
+          <DraftProgress sessionId={sessionId} since={draftStartedAt.current} />
+        ) : round.isLoading ? (
           <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" /> Reading round 1 and preparing context…
+            <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" /> Loading the round…
           </div>
         ) : result ? (
           <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
             <div className="rounded-lg border border-green-600/40 bg-green-600/5 p-4 text-sm">
-              Round 2 scheduled.{" "}
+              {roundLabel} scheduled.{" "}
               {result.candidateDelivery.status === "sent"
                 ? "The candidate was emailed their link."
                 : "Share the candidate link below (email was not sent" +
@@ -264,11 +283,36 @@ export function CreateRoundTwoSheet({
                 ))}
               </div>
             )}
+            {(approveRound1 || approvedNow) && sessionId && (
+              <div className="space-y-2 rounded-lg border p-3 text-sm">
+                <p className="text-muted-foreground">
+                  Round 1 was approved without messaging the candidate. Send the shortlist notice (WhatsApp and email) with this join link?
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={shortlist.isLoading || shortlistSent}
+                  onClick={() =>
+                    shortlist.mutate({
+                      sessionId,
+                      nextRoundDetails: formatApprovalNextRoundDetails({
+                        scheduledAt: when ? new Date(when).toISOString() : null,
+                        durationMin,
+                        candidateLink: result.candidateLink,
+                      }),
+                    })
+                  }
+                >
+                  {shortlist.isLoading && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />}
+                  {shortlistSent ? "Shortlist notice sent" : "Send shortlist notice"}
+                </Button>
+              </div>
+            )}
             <div className="flex gap-2">
               <Button asChild>
                 <Link href={`/round-two/${roundId}`}>Open interview</Link>
               </Button>
-              <Button variant="outline" onClick={() => onOpenChange(false)}>
+              <Button variant="outline" onClick={() => handleOpenChange(false)}>
                 Close
               </Button>
             </div>
@@ -356,7 +400,13 @@ export function CreateRoundTwoSheet({
             <div className="flex min-h-0 flex-col border-t p-4 lg:border-l lg:border-t-0">
               <div className="mb-2 text-sm font-semibold">AI question builder</div>
               <div className="min-h-[300px] flex-1">
-                <PlanChat roundTwoId={roundId} durationMin={durationMin} onPlan={setPlan} autoStart={(loaded?.questionPlan.length ?? 0) === 0} />
+                <PlanChat
+                  roundTwoId={roundId}
+                  durationMin={durationMin}
+                  onPlan={setPlan}
+                  autoStart={(loaded?.questionPlan.length ?? 0) === 0}
+                  roundNumber={roundNumber ?? 2}
+                />
               </div>
             </div>
           </div>
@@ -369,7 +419,7 @@ export function CreateRoundTwoSheet({
               onClick={() => {
                 const clean = plan.filter((q) => q.text.trim());
                 if (roundId && clean.length) updatePlan.mutate({ id: roundId, plan: clean });
-                onOpenChange(false);
+                handleOpenChange(false);
               }}
             >
               Save as draft

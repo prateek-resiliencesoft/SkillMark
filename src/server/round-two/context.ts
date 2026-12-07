@@ -1,7 +1,10 @@
 import "server-only";
+import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
+import { runGraph, step } from "@/lib/ai/graph/runtime";
 import { createLogger } from "@/lib/logger";
 import { toBullets } from "@/lib/report-data";
 import type { Round1Claim, Round1Context } from "@/lib/round-two/types";
+import { priorRoundsPrompt } from "@/lib/rounds/prior-context";
 import { getSessionOverallScore, type SessionScoreInsights } from "@/lib/session-score";
 import type { Context } from "../context";
 import { callJson, clip } from "./ai";
@@ -18,6 +21,8 @@ export async function buildRound1Context(
   organizationId: string,
   candidateId: string,
   sessionId: string | null,
+  /** When set, the AI analysis is recorded as a live reasoning run on the session (shown while the sheet loads). */
+  run?: { userId?: string },
 ): Promise<Round1Context> {
   const { data: candidate } = await db
     .from("candidates")
@@ -62,7 +67,7 @@ export async function buildRound1Context(
     .map((m) => `${m.role === "USER" ? "Candidate" : "Interviewer"}: ${clip(m.content as string, 800)}`)
     .join("\n");
 
-  try {
+  const analyse = async () => {
     const { data } = await callJson<{ strengths?: unknown; weaknesses?: unknown; claims?: unknown }>({
       organizationId,
       task: "report",
@@ -94,6 +99,47 @@ export async function buildRound1Context(
           .filter((c): c is Round1Claim => c !== null)
           .slice(0, 12)
       : [];
+  };
+
+  try {
+    if (!run) {
+      await analyse();
+    } else {
+      const State = Annotation.Root({ done: Annotation<boolean>() });
+      const read = step<typeof State.State, Partial<typeof State.State>>("read", "Reading the round 1 transcript and CV", (_s, c) => {
+        c.note(
+          [
+            `${ctx.candidateAnswers?.length ?? 0} candidate answers`,
+            ctx.summary ? "summary found" : "no summary yet",
+            ctx.resumeMarkdown ? "CV on file" : "no CV on file",
+          ].join(", "),
+        );
+        return {};
+      });
+      const extract = step<typeof State.State, Partial<typeof State.State>>(
+        "analyse",
+        "Finding strengths, weak areas and claims to probe",
+        async (_s, c) => {
+          await analyse();
+          c.note(`${ctx.strengths?.length ?? 0} strengths, ${ctx.weaknesses?.length ?? 0} weak areas, ${ctx.claims?.length ?? 0} claims`);
+          return { done: true };
+        },
+      );
+      const graph = new StateGraph(State)
+        .addNode("read", read)
+        .addNode("analyse", extract)
+        .addEdge(START, "read")
+        .addEdge("read", "analyse")
+        .addEdge("analyse", END)
+        .compile();
+      await runGraph(graph, {
+        flow: "round2-context",
+        organizationId,
+        userId: run.userId,
+        subject: { type: "session", id: sessionId },
+        input: { done: false },
+      });
+    }
   } catch (err) {
     log.warn("round 1 claim extraction failed; using summary bullets", err instanceof Error ? err.message : err);
     ctx.strengths = toBullets(ctx.summary, 4);
@@ -117,5 +163,7 @@ export function round1ContextPrompt(ctx: Round1Context): string {
   }
   if (ctx.skills?.length) lines.push(`CV skills: ${ctx.skills.join(", ")}`);
   if (ctx.resumeMarkdown) lines.push(`CV:\n${clip(ctx.resumeMarkdown, 4000)}`);
+  const earlier = priorRoundsPrompt(ctx.priorRounds);
+  if (earlier) lines.push(`Earlier rounds:\n${earlier}`);
   return lines.join("\n");
 }

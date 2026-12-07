@@ -9,18 +9,22 @@ import { DisqualifiedScreen, HeadMovementGuard } from "@/components/session/head
 import { IntervieweeOnboarding } from "@/components/session/interviewee-onboarding";
 import { ScreenShareGate } from "@/components/session/screen-share-gate";
 import { PreparingScreen } from "@/components/session/preparing-screen";
-import { CandidateThankYou, LinkExpiredScreen } from "@/components/session/candidate-end-screens";
+import {
+  CandidateThankYou,
+  InviteExpiredScreen,
+  LinkExpiredScreen,
+  UpdatingRetryScreen,
+} from "@/components/session/candidate-end-screens";
 import { Card, CardContent } from "@/components/ui/card";
 import { useInterviewLinkGuard } from "@/hooks/use-interview-link-guard";
 import { effectiveIntegrityConfig } from "@/lib/integrity/config";
 import { trpc } from "@/lib/trpc/client";
-import { Clock } from "lucide-react";
-import { formatDateTime } from "@/lib/messaging/templates";
 import dynamic from "next/dynamic";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useCandidateLanguage } from "@/hooks/use-candidate-language";
-import { EXPIRED_INVITE_MESSAGE, canRestartFromLink, startSessionWithRetry } from "@/lib/session-link";
+import { canRestartFromLink, startSessionWithRetry } from "@/lib/session-link";
+import { isTransientError, TRANSIENT_POLL_MS, transientRetryDelayMs } from "@/lib/transient-error";
 
 const ChatInterface = dynamic(
   () => import("@/components/session/chat-interface").then((m) => m.ChatInterface),
@@ -56,16 +60,22 @@ export default function InviteSessionPage() {
   const candidate = trpc.candidate.getByToken.useQuery(
     { token },
     {
-      retry: false,
+      // Deploy restarts / 5xx / network: retry (never bounce a live candidate away);
+      // a 4xx (invalid / revoked link) still goes back to the invite page.
+      retry: (failureCount, err) => isTransientError(err) && failureCount < 4,
+      retryDelay: transientRetryDelayMs,
+      refetchInterval: (data, query) => (!data && isTransientError(query.state.error) ? TRANSIENT_POLL_MS : false),
       // Always revalidate — invite page may have cached a pre-session payload.
       refetchOnMount: "always",
       staleTime: 0,
     },
   );
+  // Server verdict (expiresAt, session state, post-expiry hard cap) from the latest fetch.
+  const serverExpired = !!(candidate.data as { expired?: boolean } | undefined)?.expired;
 
   useEffect(() => {
     if (candidate.isError) {
-      router.replace(`/i/invite/${token}`);
+      if (!isTransientError(candidate.error)) router.replace(`/i/invite/${token}`);
       return;
     }
     if (!candidate.data || candidate.isFetching) return;
@@ -75,7 +85,14 @@ export default function InviteSessionPage() {
     if (!session || (canRestartFromLink(session.status) && !startRequested)) {
       router.replace(`/i/invite/${token}`);
     }
-  }, [candidate.data, candidate.isError, candidate.isFetching, token, router, startRequested]);
+  }, [candidate.data, candidate.isError, candidate.error, candidate.isFetching, token, router, startRequested]);
+
+  // The live guard / start call reported the link closed: re-ask the server so a deadline
+  // shows the expired page (an interrupted attempt keeps its restart screen).
+  const refetchCandidate = candidate.refetch;
+  useEffect(() => {
+    if (linkExpired) void refetchCandidate();
+  }, [linkExpired, refetchCandidate]);
 
   const session = (candidate.data as any)?.session ?? null;
   const interview = (candidate.data as any)?.interview;
@@ -114,6 +131,11 @@ export default function InviteSessionPage() {
     }
   };
 
+  // Server briefly unavailable before we have any data: keep retrying, never a raw error.
+  if (!candidate.data && (candidate.isLoading ? candidate.failureCount > 0 : candidate.isError && isTransientError(candidate.error))) {
+    return <UpdatingRetryScreen attempt={candidate.failureCount} />;
+  }
+
   // Wait through first load / cache refresh until session appears (or redirect).
   if (candidate.isLoading || !candidate.data || (!session && candidate.isFetching)) {
     return <PreparingScreen />;
@@ -128,34 +150,10 @@ export default function InviteSessionPage() {
     return <CandidateThankYou timeLimitReached={completionReason === "TIME_LIMIT_EXCEEDED"} sessionId={session.id} inviteToken={token} />;
   }
 
-  const isExpired = !!(
-    candidate.data.expiresAt &&
-    new Date(candidate.data.expiresAt).getTime() < Date.now()
-  );
-
-  if (isExpired && session.status !== "COMPLETED") {
-    return (
-      <div className="flex min-h-[100dvh] items-center justify-center bg-muted/30 p-4">
-        <Card className="w-full max-w-md border-amber-200/50 shadow-sm">
-          <CardContent className="py-12 text-center">
-            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400">
-              <Clock className="h-7 w-7" />
-            </div>
-            <h2 className="text-xl font-semibold">This link has expired</h2>
-            <p className="mt-2 text-sm text-muted-foreground">
-              {EXPIRED_INVITE_MESSAGE}
-            </p>
-            <p className="mt-3 text-xs text-muted-foreground">
-              This invitation expired on{" "}
-              <span className="font-medium text-foreground">
-                {formatDateTime(candidate.data.expiresAt)}
-              </span>
-              .
-            </p>
-          </CardContent>
-        </Card>
-      </div>
-    );
+  // Expired per the server (never the local clock: an interview that began before the
+  // deadline may finish within its hard cap, and the heartbeat reports when that ends).
+  if (serverExpired && session.status !== "COMPLETED") {
+    return <InviteExpiredScreen expiresAt={candidate.data.expiresAt} />;
   }
 
   if (disqualified || session.status === "DISQUALIFIED") {

@@ -187,10 +187,14 @@ export type VoiceSaveGateResult =
 export function gateVoiceSave(
   payload: VoiceSavePayload,
   session: VoiceSaveSessionGate,
-  opts: { inviteExpiresAt?: string | null; nowMs?: number } = {},
+  opts: { inviteExpiresAt?: string | null; nowMs?: number; timeLimitMinutes?: number | null } = {},
 ): VoiceSaveGateResult {
   const now = opts.nowMs ?? Date.now();
-  const window = candidateWriteWindow(session, { inviteExpiresAt: opts.inviteExpiresAt, nowMs: now });
+  const window = candidateWriteWindow(session, {
+    inviteExpiresAt: opts.inviteExpiresAt,
+    nowMs: now,
+    timeLimitMinutes: opts.timeLimitMinutes,
+  });
   if (window === "closed") {
     if (session.status === "COMPLETED" || session.status === "DISQUALIFIED") {
       return { ok: false, status: 200, body: { ok: true, completed: session.status === "COMPLETED", status: session.status } };

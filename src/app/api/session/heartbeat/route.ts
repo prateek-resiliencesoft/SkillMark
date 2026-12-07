@@ -18,8 +18,9 @@ export async function POST(req: Request) {
     if (session.status !== "IN_PROGRESS") {
       return NextResponse.json({ ok: true, expired: session.status !== "COMPLETED", status: session.status });
     }
-    // Revoked by "Send new link", or the invite ran out before the interview began.
-    if (session.supersededAt || inviteExpiredForSession(session, invite?.expiresAt)) {
+    // Revoked by "Send new link", the invite ran out before the interview began, or a
+    // post-expiry interview passed its hard cap (began + time limit + grace).
+    if (session.supersededAt || inviteExpiredForSession(session, invite?.expiresAt, Date.now(), invite?.timeLimitMinutes)) {
       return NextResponse.json({ ok: true, expired: true, status: session.status });
     }
 

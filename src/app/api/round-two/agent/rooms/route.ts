@@ -9,6 +9,14 @@ import { roundTwoSttLanguages } from "@/server/round-two/media";
 import { resolveRoundTwoStt } from "@/server/round-two/stt";
 
 export const dynamic = "force-dynamic";
+/**
+ * Never cache this route's database reads. Next 14's data cache stored the
+ * PostgREST GET for "live rooms" (empty at the first idle poll) with a 1-year
+ * revalidate even under force-dynamic, so the agent was told "no live rooms"
+ * forever and never joined a round 2 call.
+ */
+export const fetchCache = "force-no-store";
+export const revalidate = 0;
 
 const log = createLogger("api/round-two/agent/rooms");
 

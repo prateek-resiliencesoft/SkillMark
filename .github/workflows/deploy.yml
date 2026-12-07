@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      skip_live_session_guard:
+        description: "Deploy even if candidate interviews are live (interrupts them)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -83,6 +88,8 @@ jobs:
         uses: appleboy/ssh-action@v1.2.0
         env:
           IMAGE_TAG: ${{ steps.meta.outputs.sha }}
+          # Manual override for the live-interview guard (push deploys always wait).
+          SKIP_LIVE_SESSION_GUARD: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_live_session_guard && 'true' || 'false' }}
           # Prefer a long-lived PAT (read:packages) — secrets.GITHUB_TOKEN expires after the job and
           # overwrites ~/.docker/config.json on the VPS, which then breaks later pulls with "denied".
           GHCR_USER: ${{ secrets.GHCR_USER || github.actor }}
@@ -132,7 +139,9 @@ jobs:
           port: ${{ secrets.DEPLOY_PORT }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
-          envs: IMAGE_TAG,GHCR_USER,GHCR_TOKEN,POSTGRES_USER,POSTGRES_PASSWORD,POSTGRES_DB,AUTH_SECRET,NEXT_PUBLIC_APP_URL,POSTGREST_URL,STORAGE_DIR,CRON_SECRET,SITE_ADDRESS,VOICE_RELAY_PROVIDER,GEMINI_API_KEY,CODE_RUNNER_API_KEY,OPENAI_API_KEY,DOUBAO_APP_ID,DOUBAO_ACCESS_TOKEN,AZURE_OPENAI_ENDPOINT,AZURE_OPENAI_API_KEY,GRAFANA_URL,GRAFANA_SERVICE_ACCOUNT_TOKEN,GRAFANA_LOKI_DATASOURCE_UID,GRAFANA_LOG_INSTANCE,UPTIMEROBOT_API_KEY,LIVEKIT_URL,LIVEKIT_API_KEY,LIVEKIT_API_SECRET,ROUND2_AGENT_SECRET,ROUND2_STT_API_KEY,ROUND2_STT_BASE_URL,ROUND2_STT_MODEL,GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET,LANGFUSE_SERVER_SECRET,LANGFUSE_DOMAIN,LANGFUSE_PUBLIC_KEY,LANGFUSE_SECRET_KEY,LANGFUSE_BASE_URL,LANGFUSE_PUBLIC_URL,LANGFUSE_PROJECT_ID,LANGFUSE_INIT_USER_EMAIL,LANGFUSE_INIT_USER_PASSWORD
+          # The live-interview guard may wait up to 20 min before the recreate.
+          command_timeout: 40m
+          envs: IMAGE_TAG,SKIP_LIVE_SESSION_GUARD,GHCR_USER,GHCR_TOKEN,POSTGRES_USER,POSTGRES_PASSWORD,POSTGRES_DB,AUTH_SECRET,NEXT_PUBLIC_APP_URL,POSTGREST_URL,STORAGE_DIR,CRON_SECRET,SITE_ADDRESS,VOICE_RELAY_PROVIDER,GEMINI_API_KEY,CODE_RUNNER_API_KEY,OPENAI_API_KEY,DOUBAO_APP_ID,DOUBAO_ACCESS_TOKEN,AZURE_OPENAI_ENDPOINT,AZURE_OPENAI_API_KEY,GRAFANA_URL,GRAFANA_SERVICE_ACCOUNT_TOKEN,GRAFANA_LOKI_DATASOURCE_UID,GRAFANA_LOG_INSTANCE,UPTIMEROBOT_API_KEY,LIVEKIT_URL,LIVEKIT_API_KEY,LIVEKIT_API_SECRET,ROUND2_AGENT_SECRET,ROUND2_STT_API_KEY,ROUND2_STT_BASE_URL,ROUND2_STT_MODEL,GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET,LANGFUSE_SERVER_SECRET,LANGFUSE_DOMAIN,LANGFUSE_PUBLIC_KEY,LANGFUSE_SECRET_KEY,LANGFUSE_BASE_URL,LANGFUSE_PUBLIC_URL,LANGFUSE_PROJECT_ID,LANGFUSE_INIT_USER_EMAIL,LANGFUSE_INIT_USER_PASSWORD
           script: |
             set -euo pipefail
             cd /opt/skillmark
@@ -177,6 +186,14 @@ jobs:
               df -i / 2>/dev/null || true
               exit 1
             fi
+
+            # Never recreate app/voice under a running interview: wait (max 20 min) while any
+            # session is live (began, IN_PROGRESS, heartbeat < 30 s). Read-only SELECT inside
+            # the db container. Still live after the wait → this deploy fails, nothing restarted.
+            chmod +x scripts/wait-for-idle-interviews.sh
+            DC="$DC" MAX_WAIT_SECONDS=1200 POLL_SECONDS=30 \
+              SKIP_LIVE_SESSION_GUARD="${SKIP_LIVE_SESSION_GUARD:-false}" \
+              ./scripts/wait-for-idle-interviews.sh
 
             # --force-recreate fails with "No such container" when the daemon
             # already lost a service (common for voice after a bad prior deploy).

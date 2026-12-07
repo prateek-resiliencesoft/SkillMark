@@ -8,6 +8,8 @@ import { getLanguage } from "@/lib/code-languages";
 import { readSessionCapabilityCookie, sessionCapabilityOk } from "@/lib/session-capability";
 import { roundTwoRunAllowed } from "@/lib/round-two/boards";
 import { hashRoundToken } from "../round-two/access";
+import { loadInviteForSession } from "@/lib/session-access";
+import { EXPIRED_INVITE_MESSAGE } from "@/lib/session-link";
 import { CODE_RUN_LIMITS, codeRunSessionAllowed, createCodeRunLimiter, type CodeRunSessionRow } from "../code-runner/limits";
 
 const MAX_CODE_BYTES = 64 * 1024;
@@ -49,11 +51,16 @@ export const codeRouter = router({
       if (input.sessionId) {
         const { data } = await ctx.supabase
           .from("sessions")
-          .select('id, status, "interviewBeganAt", "capabilityRequired", interview:interviews!inner(project:projects(organizationId))')
+          .select('id, status, "interviewBeganAt", "capabilityRequired", "candidateId", interview:interviews!inner(project:projects(organizationId))')
           .eq("id", input.sessionId)
           .maybeSingle();
         const s = data as (CodeRunSessionRow & { interview?: { project?: { organizationId?: string | null } | null } | null }) | null;
-        if (codeRunSessionAllowed(s) && s) {
+        const invite = s?.candidateId ? await loadInviteForSession(s.candidateId) : null;
+        if (s && !codeRunSessionAllowed(s, invite) && s.status === "IN_PROGRESS" && s.interviewBeganAt && invite) {
+          // Began interview past its post-expiry cap: say so instead of a generic sign-in error.
+          throw new TRPCError({ code: "FORBIDDEN", message: EXPIRED_INVITE_MESSAGE });
+        }
+        if (codeRunSessionAllowed(s, invite) && s) {
           const token = s.capabilityRequired ? await readSessionCapabilityCookie(s.id) : null;
           if (sessionCapabilityOk(s, token)) {
             sessionId = s.id;

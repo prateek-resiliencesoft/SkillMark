@@ -20,6 +20,7 @@ import { effectiveIntegrityConfig } from "@/lib/integrity/config";
 import { createLogger } from "@/lib/logger";
 import { applyMediaReview, archiveSessionData } from "@/lib/media-review";
 import { setCandidateDecisionStatus } from "../candidate-decision";
+import { resolveSessionCandidateId, round1LockReason } from "../rounds/round1-approval";
 import { sendApprovalShortlist, sendDeclineRejection } from "../decline-rejection";
 import { draftRejectReason } from "../draft-reject-reason";
 import { deleteSessionWithData } from "@/lib/candidate-data-deletion";
@@ -27,7 +28,7 @@ import { candidateMediaPrefix } from "@/lib/storage-paths";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { redactSessionForCandidate } from "@/lib/session-redact";
-import { inviteSessionAction } from "@/lib/session-link";
+import { EXPIRED_INVITE_MESSAGE, inviteExpiredForSession, inviteSessionAction } from "@/lib/session-link";
 import { ERROR_CATEGORIES, ERROR_SEVERITIES, createClientErrorLimiter, summarizeErrorLog, type SessionErrorEntry } from "@/lib/session-error-log";
 import { recordSessionError } from "@/lib/session-error-log-server";
 import { issueSessionCapabilityCookie, readSessionCapabilityCookie, sessionCapabilityOk } from "@/lib/session-capability";
@@ -136,15 +137,19 @@ async function loadGuardedSession(supabase: Db, sessionId: string, extraColumns 
 
 /**
  * Linked invite deadline. A session whose interview began before the deadline may
- * finish; one that never began (pre-flight) cannot start or answer after it.
+ * finish within its hard cap (began + time limit + grace); one that never began
+ * (pre-flight) cannot start or answer after it.
  */
 async function assertInviteNotExpired(supabase: Db, session: GuardedSession) {
-  const { data: cand } = await supabase.from("candidates").select("expiresAt").eq("sessionId", session.id).maybeSingle();
-  const expiresAt = cand?.expiresAt ? Date.parse(cand.expiresAt as string) : NaN;
-  if (!Number.isFinite(expiresAt) || expiresAt > Date.now()) return;
-  const began = session.interviewBeganAt ? Date.parse(session.interviewBeganAt) : NaN;
-  if (Number.isFinite(began) && began <= expiresAt) return;
-  throw new TRPCError({ code: "BAD_REQUEST", message: "This interview invitation has expired." });
+  const { data: cand } = await supabase
+    .from("candidates")
+    .select("expiresAt, interview:interviews(timeLimitMinutes)")
+    .eq("sessionId", session.id)
+    .maybeSingle();
+  const expiresAt = (cand?.expiresAt as string | null | undefined) ?? null;
+  const limit = (cand as { interview?: { timeLimitMinutes?: unknown } | null } | null)?.interview?.timeLimitMinutes;
+  if (!inviteExpiredForSession(session, expiresAt, Date.now(), typeof limit === "number" ? limit : null)) return;
+  throw new TRPCError({ code: "BAD_REQUEST", message: EXPIRED_INVITE_MESSAGE });
 }
 
 /** Candidate write guard: capability, live IN_PROGRESS session (not superseded / archived), unexpired invite. */
@@ -585,7 +590,7 @@ export const sessionRouter = router({
         if (await isRevokedInviteToken(input.inviteToken)) {
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "This link has expired. Please ask the recruiter for a new link.",
+            message: EXPIRED_INVITE_MESSAGE,
           });
         }
         throw new TRPCError({ code: "NOT_FOUND", message: "Invalid invite link" });
@@ -606,10 +611,10 @@ export const sessionRouter = router({
             .eq("id", candidate.sessionId)
             .single();
           if (existingSession?.status !== "COMPLETED") {
-            throw new TRPCError({ code: "BAD_REQUEST", message: "This interview invitation has expired." });
+            throw new TRPCError({ code: "BAD_REQUEST", message: EXPIRED_INVITE_MESSAGE });
           }
         } else {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "This interview invitation has expired." });
+          throw new TRPCError({ code: "BAD_REQUEST", message: EXPIRED_INVITE_MESSAGE });
         }
       }
 
@@ -1723,6 +1728,13 @@ export const sessionRouter = router({
         project: { organizationId: string };
       };
       await requireSessionManager(ctx, interviewData.project.organizationId, interviewData.projectId, "decisions.manage");
+      const reviewCandidateId = await resolveSessionCandidateId(ctx.supabase, input.sessionId, (session as { candidateId?: string | null }).candidateId);
+      // Once Round 2 exists, Round 1's outcome is what it builds on: only approving is still allowed
+      // (repairs chains created before Round 1 was approved).
+      if (input.action !== "approved" && reviewCandidateId) {
+        const locked = await round1LockReason(ctx.supabase, reviewCandidateId);
+        if (locked) throw new TRPCError({ code: "CONFLICT", message: locked });
+      }
 
       const result = await applyMediaReview(
         ctx.supabase,
@@ -1736,7 +1748,7 @@ export const sessionRouter = router({
             }
           : undefined,
       );
-      const candidateId = (session as { candidateId?: string | null }).candidateId;
+      const candidateId = reviewCandidateId;
       if (input.action === "declined") {
         if (candidateId) await setCandidateDecisionStatus(ctx.supabase, candidateId, "rejected");
         const delivery = await sendDeclineRejection(
@@ -1762,6 +1774,34 @@ export const sessionRouter = router({
       }
       return result;
     }),
+
+  /**
+   * Undo Round 1's decision (approved / declined / put aside → waiting). Refused once Round 2 exists.
+   * Messages already sent are not recalled; media already cleared stays cleared.
+   */
+  reopenReview: protectedProcedure.input(z.object({ sessionId: z.string() })).mutation(async ({ ctx, input }) => {
+    const { data: session } = await ctx.supabase
+      .from("sessions")
+      .select("id, candidateId, interview:interviews!inner(projectId, project:projects!inner(organizationId))")
+      .eq("id", input.sessionId)
+      .single();
+    if (!session) throw new TRPCError({ code: "NOT_FOUND" });
+    const iv = session.interview as unknown as { projectId: string; project: { organizationId: string } };
+    await requireSessionManager(ctx, iv.project.organizationId, iv.projectId, "decisions.manage");
+    const candidateId = await resolveSessionCandidateId(ctx.supabase, input.sessionId, (session as { candidateId?: string | null }).candidateId);
+    if (candidateId) {
+      const locked = await round1LockReason(ctx.supabase, candidateId);
+      if (locked) throw new TRPCError({ code: "CONFLICT", message: locked });
+    }
+    await ctx.supabase
+      .from("sessions")
+      .update({ mediaReviewStatus: "pending", mediaReviewAt: new Date().toISOString(), mediaExpiresAt: null })
+      .eq("id", input.sessionId);
+    if (candidateId) {
+      await ctx.supabase.from("candidates").update({ decisionStatus: "none" }).eq("id", candidateId).in("decisionStatus", ["approved", "rejected"]);
+    }
+    return { ok: true };
+  }),
 
   /** Send (or re-send) shortlist notice with optional Round 2 details in {{2}}. */
   sendApprovalShortlistNotice: protectedProcedure

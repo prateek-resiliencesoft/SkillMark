@@ -1,5 +1,6 @@
 /** Round 2 live interview: shared (client + server) types and pure helpers. */
 import type { CodeEvaluation } from "@/lib/round-two/boards";
+import type { PriorRoundContext } from "@/lib/rounds/prior-context";
 
 export const ROUND_TWO_STATUSES = ["draft", "scheduled", "live", "ended", "cancelled", "no_show"] as const;
 export type RoundTwoStatus = (typeof ROUND_TWO_STATUSES)[number];
@@ -56,6 +57,8 @@ export interface Round1Context {
   resumeMarkdown?: string;
   /** Verbatim CV claims (grounded extraction), cached after the first plan run. */
   cvClaims?: GroundedClaim[];
+  /** Summaries of rounds 2..N-1 (next rounds feature), so every later round sees them. */
+  priorRounds?: PriorRoundContext[];
 }
 
 /** A claim copied verbatim from a source, with offsets into it. */
@@ -161,7 +164,13 @@ export interface RoundTwoReport {
     overallRating?: number | null;
     strengths?: string;
     concerns?: string;
+    /** Rubric marks 1-5 (ROUND2_RUBRIC). */
+    scores?: Record<string, number>;
+    /** Interviewer note per rubric criterion. */
+    criterionNotes?: Record<string, string>;
   }[];
+  /** Last live AI rubric suggestion (1-5) at report time, shown beside the panel's marks. */
+  liveRubric?: (LiveScoring & { at?: string }) | null;
   /** Quotes in the report checked against the transcript. */
   evidenceCheck?: { verified: number; unverified: number };
   /** Code written in the shared editor, reviewed like round 1's coding answers. */

@@ -519,3 +519,134 @@ Root cause: the follow-up fired **immediately and unconditionally** when any ses
 ## Deploy notes
 - Migration 58 runs with the normal deploy. Existing rows have no pending state, so nothing changes for them. Abandons that happen before the deploy have already (or never) sent.
 - The 3 already-affected PROD candidates keep their sent follow-up; their `decisionStatus` is still `followup_sent`. The reset only runs on a future completion event, so reset those manually if wanted (candidates with `followupSentAt` set and a COMPLETED current session).
+
+---
+
+# Pass 9 — Round 2: plan chat errors (TLPS-5) + live transcript lag (TLPS-6)
+
+Round 2 only, plus additive changes to shared AI files. Round 1 voice relays and its transcript are unchanged.
+
+## Symptoms (dev, 4 Dec 2026, times IST)
+- Round 2 plan chat: "AI request failed" / 500 when every Gemini key was out of quota (even after new keys were added).
+- Round 2 live transcript fell 16 s → 40 s → 2½ min behind. The panel still showed question 1 after the interview had moved on. Candidate lines were labelled "Interviewer". Some lines were out of order and some words were dropped. The Round 1 transcript was instant.
+
+## Root causes
+1. **The hidden LiveKit agent never joined.** Next 14's data cache stored the `/api/round-two/agent/rooms` PostgREST GET (`status=eq.live`) as `[]` with a 1-year revalidate, even under `force-dynamic`. The cache file was `.next/cache/fetch-cache/a5f1…515f` in `skillmark-dev-app-1`, written 3 Dec. The agent therefore logged `rooms count=0`, and the per-speaker, identity-based path was dead.
+2. **Everything ran through browser-part STT instead.** Each ~10 s `cand`/`panel` upload went through ffmpeg and then Gemini, with **2 global slots** and a **45 s budget**. Per-minute 429 retries slept inside the slots. Measured lag per part: 11, 13, 51, 55, 64, 83, 93, 105, 135, 158 s.
+3. **Quota.** The org's only effective key was a Free Gemini key, saved twice. `gemini-3.5-transcribe` allows 25 requests/day ("retry in 31m51s") and `gemini-3.6-flash` allows 20/day. A part that failed on 429 was logged "silent/empty" and marked done, so its words were lost.
+4. **Wrong speaker.** Part labels come from the track. The `panel` track is everything the candidate hears, so a panel mic in the same room carries the candidate's voice and it was saved as "Interviewer". There was no cross-role dedupe.
+5. **planChat.** Every failure was thrown as `INTERNAL_SERVER_ERROR`. The 429 wrapper in `compatible.ts` also dropped Google's retry hint.
+
+## Changes
+- `src/app/api/round-two/agent/rooms/route.ts`: `fetchCache = "force-no-store"`, `revalidate = 0`.
+- `src/lib/round-two/live-part-retry.ts` (new, pure):
+  - queue size (default 5, `ROUND2_LIVE_STT_CONCURRENCY` 1–8);
+  - 15 s STT budget per part;
+  - failure classifier and retry-hint parser;
+  - backoff 5 s → 15 s → 45 s, or the provider's hint, capped at 60 s, max 4 attempts;
+  - outcome rules: silence/empty are final, 429/transient failures re-queue, bad keys and daily quotas (hint > 2 min) give up.
+- `src/server/round-two/live-part-stt.ts`:
+  - `MAX_INFLIGHT` 2 → 5.
+  - Rate-limited parts are re-queued on a timer, so they no longer hold a slot while waiting. At most 120 retries are pending.
+  - `res.failures` is now logged ("re-queued" / "gave up — words in this part are missing"). Partial failures are logged too.
+  - After a quota give-up, the org gets a 2-min cooldown so a dead key isn't hammered.
+  - Part STT is skipped for a role when the LiveKit agent wrote a line for that role in the last 60 s, so the agent is the source of truth and parts are the fallback.
+  - Cross-role dedupe:
+    - an interviewer part copy of a candidate line is skipped;
+    - a candidate part line replaces an interviewer part copy;
+    - an agent line wins over any part line.
+    - Copies must be within ±1.5 s, so a later echo-back question is kept.
+  - Logs `sttMs` and `lagMs` per saved part.
+- `src/lib/round-two/transcript-sources.ts` (new, pure): `isAgentParticipant`, `planPartRowInsert`, `crossRolePartCopies`, `compareBySpeechTime`.
+- `src/app/api/round-two/agent/transcript/route.ts`: nearby rows are fetched for both roles. Same-role upgrade logic is unchanged. Other-role `part:` copies of an agent line (mic bleed) are deleted.
+- `src/server/routers/roundTwo.ts`:
+  - `live`: transcript sorted by speech time (start, end, id).
+  - `planChat`: errors mapped by `plan-chat-errors.ts` and logged.
+- `src/server/round-two/plan-chat-errors.ts` (new):
+  - quota → `TOO_MANY_REQUESTS`, e.g. "The AI quota for your keys is used up for today. Try again in about 32 minutes, or add a backup key … in Settings → AI";
+  - auth → `PRECONDITION_FAILED`;
+  - anything else → 500 with its message;
+  - TRPCErrors pass through.
+- `src/components/round-two/plan-chat.tsx`: toast title "AI quota used up" / "AI key needs attention" / "AI request failed".
+- **Shared files, backward-compatible:**
+  - `src/lib/ai/providers/compatible.ts`: the 429 error now also carries `retryAfterMs` (Retry-After header, `retryDelay`, or "retry in …") and `quotaScope: "day"`. The message is unchanged.
+  - `src/lib/ai/key-chain.ts`: `keyChainExhaustedError` copies `retryAfterMs` from the last error. Message and code are unchanged.
+  - `src/lib/ai/credentials.ts` + `src/server/routers/aiSettings.ts`: the new `duplicateProviderKeyError` makes `saveProviderKeys` reject the same key saved twice for one provider, with BAD_REQUEST "Key #N is the same as key #M…". The key is never echoed.
+    - Note: dev's Gemini list currently holds a duplicate. Remove it the next time Gemini keys are saved.
+
+## Backup provider (OpenCode)
+- **Text (plan chat, copilot, scoring, report): works today, no code needed.**
+  - Use Settings → AI → **Custom (OpenAI-compatible)**:
+    - Base URL: `https://opencode.ai/inference/openai/v1`
+    - Key: the OpenCode Console API key
+    - Text model: a paid chat-completions model, e.g. `deepseek-v4.1-flash`, `qwen3.8-flash` or `glm-5.3-flash`. OpenCode's free models only work inside the OpenCode client.
+  - Any org provider with a key joins every task's failover chain after the routed ones. Putting Custom second under the Round 2 tasks also makes the order explicit.
+- **Transcription: OpenCode cannot back it up.**
+  - OpenCode has no `/audio/transcriptions` endpoint.
+  - Also, a tenant-supplied Custom base URL is never used for STT (SSRF rule in `selectSttCandidates`).
+  - For Round 2 transcript backup, add a **Groq** key (`whisper-large-v3`, fast, generous free tier) or an **OpenAI** key (`gpt-4o-mini-transcribe` / `gpt-transcribe`). Then list it under Settings → AI → Round 2 transcript (e.g. Groq first, Gemini second).
+
+## Tests and checks
+- New: `tests/round-two-live-latency.test.ts` covers:
+  - rooms route uncached;
+  - queue size;
+  - retry hints;
+  - 429 requeue, give-up and silence;
+  - speaker from identity;
+  - cross-role dedupe;
+  - ordering.
+- New: `tests/round-two-plan-chat-errors.test.ts` covers the quota/auth/other mapper, the retry hint and duplicate keys.
+- Both are added to `test:web`.
+- `tsc --noEmit` is clean, `test:web` passes 1227/1227, and ESLint on the changed files is clean.
+
+## Deploy notes
+- Needs a dev deploy/restart of `skillmark-dev-app-1` (and the agent container to pick up rooms).
+- The stale rooms cache entry is cleared when the container/`.next` is rebuilt on deploy. The new route config stops it from coming back.
+- PROD: the round-2 agent container is crash-looping because `ROUND2_AGENT_SECRET` (16+ chars) is missing from its env. This needs a separate env fix; it was not touched.
+
+## How to verify on dev
+1. After deploy, `docker logs skillmark-dev-round2-agent` (or the agent container) should show `liveRooms=1` and the app `agent rooms count=1` once a round goes live.
+2. App logs should show `live part saved … sttMs=… lagMs=…`, `re-queued`, `gave up` or `skipped: LiveKit agent is transcribing`. There should be no `silent/empty` for parts with speech.
+3. With a Groq/OpenAI STT key added, the lag should stay at ~2–5 s on agent lines, or ~10–20 s on part lines.
+4. Plan chat with exhausted keys should show the toast "AI quota used up" with a wait time.
+
+## Pass 10 — Round 2 interviewer scorecard beside AI analysis (TLPS-7)
+
+Round 2 only. Round 1, the shared AI registry, STT and the live-scoring engine are unchanged; live AI scores are only passed through and are never written into a human scorecard.
+
+**What changed**
+- New scorecard UI (`src/components/round-two/scorecard-panel.tsx`, shadcn): one row per rubric criterion (1–5) with the AI's live score, reason and verified quote beside the interviewer's own mark ("Use N" copies the AI mark), plus an optional per-criterion note. Overall: AI recommendation/confidence/summary beside the interviewer's star rating and recommendation; strengths, concerns, overall notes. Stacked layout in the live sidebar, two columns on wide pages.
+- Drafts autosave 2 s after the last change (Saving / Saved / Retry). Submitting stays explicit and needs a recommendation; a submitted card is not autosaved — edits go through "Update submission" (re-queues a ready report). Observers can't save (server FORBIDDEN unchanged). After submit, a "you vs AI" comparison shows.
+- Live room: still opens on Copilot. The Score tab shows an `n/5` badge until complete; Copilot has an "Open Score →" shortcut. End screen (after leaving) shows the wide scorecard with the last live AI rubric.
+- `/round-two/[id]`: "Give/Your scorecard" card (live or ended, non-observers) and "Panel marks vs AI analysis" card when other scorecards are visible.
+- `saveScorecard`: optional `criterionNotes` (sanitised to rubric keys, ≤2000 chars; omitted = keep saved notes); rubric scores sanitised; returns `savedAt`/`submittedAt`.
+- Report: payload + `report.panel` now carry rubric `scores` and `criterionNotes`; `report.liveRubric` = last live AI `scores` event. Report view shows two blocks: "Panel rubric · 1–5" (panel vs last live AI) and "Job Skills · 1–10" (final AI report).
+- Helpers: `src/lib/round-two/scorecard.ts`.
+
+**Migration**: `db/init/59-round-two-scorecard-criterion-notes.sql` — `criterionNotes jsonb NOT NULL DEFAULT '{}'` + object CHECK, RLS on, service_role grants, `NOTIFY pgrst`. Idempotent; `scripts/db-migrate.sh` picks it up (applies all numbered files except 00/01).
+
+**Tests**: `tests/round-two-scorecard.test.ts` (added to `test:web`). tsc clean; `test:web` 1239/1239; eslint clean on changed files.
+
+**Deploy**: run migration 59 BEFORE the new app build is live (the new client sends `criterionNotes`; without the column, scorecard saves fail). Then deploy/restart the dev app. Reports generated before this have no panel rubric/liveRubric block until regenerated.
+
+## Pass 11 — Session details: Round N model, Round 1 approve state, decision locks (2026-12-04)
+
+Not committed or deployed. These are edits in place on `dev` (base `955c624`).
+
+**Glitches fixed**
+- After "Approve & create Round 2", Round 1 still showed Approve. Approve and create now happen in one server call: `roundTwo.createDraft({ approveRound1: true })` approves Round 1 silently (`approveRound1Silently`: session review plus candidate decision, no WhatsApp or email) before inserting the draft. The Round 1 rail now reads the candidate's decision from `rounds.timeline` as well as `mediaReviewStatus`. The shortlist notice is an explicit button on the scheduled screen.
+- Round 2 showed "approve and create Round 3" at the bottom. The session screen is now built from `rounds.timeline` (Round 1…N tabs, `src/lib/rounds/session-rounds.ts`). Each round's decision sits in the sticky rail (DecisionActions/useRoundDecision, with Undo/Reopen and a confirm on Reject). "Add round N+1" only shows on the newest round, and only when `canAddNextRound` allows it.
+- Rounds 2 and up need the previous round approved. The order of checks is state first (draft, active, expired, did not finish), then decision. A removed manual round is replaced in place (`replaces: true`, manual or AI). There is no round limit.
+- An earlier round's decision is locked once a later, non-cancelled round exists (`decisionLockReason`). The server enforces this in `rounds.decide`, `session.setMediaReview` (anything other than approve) and `session.reopenReview`, and the UI shows the lock reason.
+- Manual drafts get Continue and Remove. `rounds.removeManualDraft` cancels (status update), never deletes.
+- The screen has one stable root (`SessionRoundsProvider`). The planner sheets (AddNextRoundDialog / CreateRoundTwoSheet / AiRoundSheet) render outside the swapped round content, so a refetch can't unmount them. NextRoundsPanel keeps its dialog mounted after a draft flips `canAdd`.
+- `?round=` is no longer dropped on first load, in both the session screen and the candidate sheet (`prevCandidate` ref).
+- One `useRefreshRounds()` invalidates every rounds/roundTwo/session query. Polling covers scheduled/invited/live rounds and pending reports.
+- Error UI: rounds failing to load (tabs + Retry), the report failing to load (Retry), manual round loading/error, and NextRoundsPanel no longer returns null.
+- Layout: the rail stays sticky with the CV open (`lg:` 13rem column), and the round tabs scroll sideways.
+- The disabled Add button now shows its reason first and reads "Add next round" (no wrong number).
+- Legacy round_two lookups (`forCandidate`, `roundsForCandidate`) ignore round 3+ attempts, so the candidate sheet and sessions table still show Round 2.
+
+**Dev data cleanup (skillmark_dev, one transaction, 2026-12-04 18:29 IST)**: drafts cancelled, nothing deleted, decisionStatus untouched.
+- round_two_interviews `960e695f…`, `b9189228…`: draft → cancelled
+- candidate_rounds `31f22e62…` (R3, candidate 4713ea9e) and `4e7d277e…` (R2, candidate 25201252): cancelledAt set

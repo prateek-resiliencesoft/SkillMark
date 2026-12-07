@@ -84,7 +84,7 @@ export async function POST(req: Request) {
     // complete/disqualify (stop-recording races complete). Never after a wipe.
     const live =
       session.status === "IN_PROGRESS"
-        ? candidateWriteWindow(session, { inviteExpiresAt: gate.invite?.expiresAt }) === "live"
+        ? candidateWriteWindow(session, { inviteExpiresAt: gate.invite?.expiresAt, timeLimitMinutes: gate.invite?.timeLimitMinutes }) === "live"
         : !session.supersededAt && isLiveInterviewUpload(session);
     if (!live || session.mediaClearedAt) {
       return NextResponse.json({ error: "Session has ended" }, { status: 403 });

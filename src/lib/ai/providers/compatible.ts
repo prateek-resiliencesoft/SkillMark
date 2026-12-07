@@ -177,6 +177,20 @@ export function describeApiError(err: unknown): string {
   return [e?.status, reason].filter(Boolean).join(" ") + (msg ? `: ${msg}` : "");
 }
 
+/** Retry-After header, Google RetryInfo "retryDelay": "1911s", or "Please retry in 31m51s" / "23.4s". */
+function providerRetryAfterMs(err: unknown, detail: string): number | null {
+  const headers = (err as { headers?: Record<string, string> | Headers } | null)?.headers;
+  const ra = headers && typeof (headers as Headers).get === "function"
+    ? (headers as Headers).get("retry-after")
+    : (headers as Record<string, string> | undefined)?.["retry-after"];
+  const n = Number(ra);
+  if (ra && Number.isFinite(n) && n > 0) return Math.ceil(n * 1000);
+  const m = detail.match(/retry in\s+(\d+)\s*m\s*(?:(\d+(?:\.\d+)?)\s*s)?/i);
+  if (m) return Math.ceil((Number(m[1]) * 60 + Number(m[2] ?? 0)) * 1000);
+  const sec = detail.match(/retry in\s+(\d+(?:\.\d+)?)\s*s/i) ?? detail.match(/"?retryDelay"?\s*:\s*"(\d+(?:\.\d+)?)s"/i);
+  return sec ? Math.ceil(Number(sec[1]) * 1000) : null;
+}
+
 function enrichOpenAIError(err: unknown, providerName: string, model: string): Error {
   const e = err as { status?: number; message?: string; error?: { message?: string } };
   const detail = e?.error?.message || e?.message || String(err);
@@ -196,10 +210,15 @@ function enrichOpenAIError(err: unknown, providerName: string, model: string): E
     return wrap(`${providerName} model "${model}" unavailable (404). ${detail}`, 404);
   }
   if (status === 429 || /429|quota|rate.?limit/i.test(detail)) {
-    return wrap(
+    const out = wrap(
       `${providerName} rate/quota limit (429) for "${model}". Wait and retry, or add another key in Settings → AI.`,
       429,
-    );
+    ) as Error & { status?: number; retryAfterMs?: number; quotaScope?: "day" };
+    // Metadata only (message unchanged): the provider's own "retry in …" hint, for callers that show it.
+    const retryAfterMs = providerRetryAfterMs(err, detail);
+    if (retryAfterMs != null) out.retryAfterMs = retryAfterMs;
+    if (/per[\s_-]*day|PerDay|daily/i.test(detail)) out.quotaScope = "day";
+    return out;
   }
   if (status === 400 || /\b400\b\s*status code/i.test(detail)) {
     const reason = googleErrorStatus(err);

@@ -475,6 +475,31 @@ export function applyKeyOrderPatch(
 }
 
 /**
+ * Same key saved twice for one provider ("key #2 is the same as key #1"), or null.
+ * A duplicate adds no quota (both slots hit the same project's limits) and only
+ * makes failover look healthier than it is. Compares decrypted values; never returns them.
+ */
+export function duplicateProviderKeyError(stored: AiProvidersStored, providerId: AiProviderId): string | null {
+  const keys = normalizeKeyList(stored[providerId]);
+  const seen = new Map<string, number>();
+  for (let i = 0; i < keys.length; i++) {
+    let plain: string | null = null;
+    try {
+      plain = decryptSecret(keys[i])?.trim() || null;
+    } catch {
+      plain = null; // undecryptable (rotated secret): can't compare, never block on it
+    }
+    if (!plain) continue;
+    const first = seen.get(plain);
+    if (first != null) {
+      return `Key #${i + 1} is the same as key #${first + 1}. A duplicate key adds no extra quota — remove it or paste a key from a different account/project.`;
+    }
+    seen.set(plain, i);
+  }
+  return null;
+}
+
+/**
  * Platform env keys are only ever paired with platform-controlled base URLs. Built-in
  * providers ignore any stored org baseUrl; the custom provider's org baseUrl is used
  * with org keys (or a dummy placeholder) and is flagged untrusted.

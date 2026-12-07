@@ -6,6 +6,7 @@ import { PlanChat } from "@/components/round-two/plan-chat";
 import { PlanEditor } from "@/components/round-two/plan-editor";
 import { AiRunHistory } from "@/components/ai/reasoning-timeline";
 import { RoundTwoReportView } from "@/components/round-two/report-view";
+import { PanelVsAi, RoundTwoScorecard } from "@/components/round-two/scorecard-panel";
 import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dialog";
 import { SessionDeviceCard } from "@/components/session/session-device-card";
 import type { DeviceInfo } from "@/lib/device-info";
@@ -71,7 +72,14 @@ export default function RoundTwoDetailPage() {
     { id },
     { refetchInterval: (d) => (d?.round.reportStatus === "pending" || d?.round.reportStatus === "generating" || d?.round.status === "live" ? 8000 : false) },
   );
-  const live = trpc.roundTwo.live.useQuery({ id }, { enabled: q.data?.round.status === "ended" });
+  const live = trpc.roundTwo.live.useQuery(
+    { id },
+    {
+      enabled: q.data?.round.status === "ended" || q.data?.round.status === "live",
+      refetchOnWindowFocus: false,
+      refetchInterval: q.data?.round.status === "live" ? 30_000 : false,
+    },
+  );
   const tasks = trpc.roundTwo.tasks.useQuery({ id }, { enabled: q.data?.round.status === "ended" });
   const [plan, setPlan] = useState<QuestionPlanItem[]>([]);
   const [planDirty, setPlanDirty] = useState(false);
@@ -120,7 +128,13 @@ export default function RoundTwoDetailPage() {
   if (!q.data) {
     return <p className="mx-auto max-w-5xl text-sm text-muted-foreground">{q.error?.message ?? "Not found"}</p>;
   }
-  const { round, candidate, participants, canManage } = q.data;
+  const { round, candidate, participants, canManage, myRole, myScorecard } = q.data;
+  const scoring = (round.status === "live" || round.status === "ended") && myRole !== "observer";
+  const panelCards = q.data.scorecards.map((c) => ({
+    name: (c.userName as string) || "Interviewer",
+    scores: c.scores,
+    criterionNotes: (c as { criterionNotes?: unknown }).criterionNotes,
+  }));
   const open = ["draft", "scheduled", "live"].includes(round.status);
   const joinable = round.status === "scheduled" || round.status === "live";
   const report = round.report as RoundTwoReport | null;
@@ -263,6 +277,38 @@ export default function RoundTwoDetailPage() {
             live={round.reportStatus === "pending" || round.reportStatus === "generating"}
           />
         </div>
+      )}
+
+      {scoring && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">{myScorecard?.submittedAt ? "Your scorecard" : "Score the candidate"}</CardTitle>
+            <p className="text-xs text-muted-foreground">
+              Your marks per criterion beside the AI&apos;s live analysis. Drafts save automatically; submit to include them in the report.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <RoundTwoScorecard
+              roundTwoId={id}
+              initial={myScorecard as Record<string, unknown> | null}
+              aiScores={live.data?.liveScores ?? null}
+              layout="wide"
+              canRefreshAi={round.status === "live" && !!live.data?.liveScoringEnabled}
+            />
+          </CardContent>
+        </Card>
+      )}
+
+      {panelCards.length > 0 && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Panel marks vs AI analysis</CardTitle>
+            <p className="text-xs text-muted-foreground">Submitted scorecards (1-5) beside the last live AI suggestion for each criterion.</p>
+          </CardHeader>
+          <CardContent>
+            <PanelVsAi cards={panelCards} ai={live.data?.liveScores ?? null} />
+          </CardContent>
+        </Card>
       )}
 
       <div className="grid gap-6 lg:grid-cols-[1fr_320px]">

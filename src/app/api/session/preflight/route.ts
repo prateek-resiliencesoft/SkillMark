@@ -34,7 +34,10 @@ export async function POST(req: Request) {
 
     const auth = await authorizePreflightSource({ token, sessionId, cookieHeader: req.headers.get("cookie") });
     if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
+      return NextResponse.json(
+        auth.expired ? { error: auth.error, expired: true } : { error: auth.error },
+        { status: auth.status },
+      );
     }
 
     const detail =

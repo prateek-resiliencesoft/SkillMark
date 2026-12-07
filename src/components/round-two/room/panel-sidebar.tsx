@@ -4,14 +4,14 @@ import { ReasoningTimeline } from "@/components/ai/reasoning-timeline";
 import { CATEGORY_LABELS } from "@/components/round-two/plan-editor";
 import { StyleTable } from "@/components/round-two/report-view";
 import { CvViewerPanel } from "@/components/session/cv-viewer-panel";
+import { RoundTwoScorecard, type AiRubric, type ScorecardLayout } from "@/components/round-two/scorecard-panel";
+import { sanitizeRubricScores, scorecardProgress } from "@/lib/round-two/scorecard";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import {
-  RECOMMENDATIONS,
   RECOMMENDATION_LABELS,
-  ROUND2_RUBRIC,
   type CopilotFlag,
   type CopilotSuggestion,
   type QuestionPlanItem,
@@ -68,8 +68,6 @@ const FLAG_STYLE: Record<CopilotFlag["kind"], string> = {
   strength: "border-green-600/50",
 };
 
-const RUBRIC: readonly string[] = ROUND2_RUBRIC;
-
 type LiveData = inferRouterOutputs<AppRouter>["roundTwo"]["live"];
 type LiveScores = NonNullable<LiveData["liveScores"]>;
 
@@ -103,6 +101,12 @@ export function PanelSidebar({
   }, [live?.flags.length, tab]);
 
   const visibleTabs = TABS.filter((t) => t.id !== "score" || myRole !== "observer");
+  const canScore = myRole !== "observer";
+  const myProgress = scorecardProgress({
+    scores: sanitizeRubricScores(myScorecard?.scores),
+    recommendation: (myScorecard?.recommendation as Recommendation | null) ?? null,
+  });
+  const scoreNeedsWork = canScore && !myScorecard?.submittedAt && !myProgress.complete;
   const active = visibleTabs.find((t) => t.id === tab) ?? visibleTabs[0];
 
   return (
@@ -139,6 +143,14 @@ export function PanelSidebar({
               {t.id === "copilot" && newFlags > 0 && (
                 <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-amber-500" aria-hidden />
               )}
+              {t.id === "score" && scoreNeedsWork && (
+                <span
+                  className="absolute -right-0.5 -top-0.5 rounded-full bg-primary px-1 text-[8px] font-semibold leading-[14px] text-primary-foreground"
+                  aria-label={`${myProgress.scored} of ${myProgress.total} criteria marked`}
+                >
+                  {myProgress.scored}/{myProgress.total}
+                </span>
+              )}
             </button>
           );
         })}
@@ -155,12 +167,20 @@ export function PanelSidebar({
               {active.id === "transcript" && "What was said (both sides)"}
               {active.id === "notes" && "Panel notes & private chat"}
               {active.id === "compare" && "Round 1 ↔ Round 2 signals"}
-              {active.id === "score" && "Your scorecard for the report"}
+              {active.id === "score" && "Your marks beside the AI analysis · goes into the report"}
             </p>
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
-          {tab === "copilot" && <CopilotTab roundTwoId={roundTwoId} live={live} plan={plan} />}
+          {tab === "copilot" && (
+            <CopilotTab
+              roundTwoId={roundTwoId}
+              live={live}
+              plan={plan}
+              onOpenScore={canScore ? () => setTab("score") : undefined}
+              scoreProgress={canScore && !myScorecard?.submittedAt ? myProgress : null}
+            />
+          )}
           {tab === "plan" && <PlanTab roundTwoId={roundTwoId} plan={plan} covered={live?.coveredQuestionIds ?? []} />}
           {tab === "transcript" && <TranscriptTab live={live} />}
           {tab === "round1" && <Round1Tab ctx={round1} />}
@@ -170,7 +190,12 @@ export function PanelSidebar({
           {tab === "compare" && <CompareTab live={live} />}
           {tab === "notes" && <NotesTab roundTwoId={roundTwoId} live={live} />}
           {tab === "score" && (
-            <ScorecardTab roundTwoId={roundTwoId} initial={myScorecard} aiScores={live?.liveScores ?? null} />
+            <ScorecardTab
+              roundTwoId={roundTwoId}
+              initial={myScorecard}
+              aiScores={live?.liveScores ?? null}
+              canRefreshAi={live?.status === "live" && !!live?.liveScoringEnabled}
+            />
           )}
         </div>
       </div>
@@ -178,7 +203,19 @@ export function PanelSidebar({
   );
 }
 
-function CopilotTab({ roundTwoId, live, plan }: { roundTwoId: string; live: LiveData | undefined; plan: QuestionPlanItem[] }) {
+function CopilotTab({
+  roundTwoId,
+  live,
+  plan,
+  onOpenScore,
+  scoreProgress,
+}: {
+  roundTwoId: string;
+  live: LiveData | undefined;
+  plan: QuestionPlanItem[];
+  onOpenScore?: () => void;
+  scoreProgress?: ReturnType<typeof scorecardProgress> | null;
+}) {
   const { toast } = useToast();
   const utils = trpc.useUtils();
   const [ask, setAsk] = useState("");
@@ -239,6 +276,25 @@ function CopilotTab({ roundTwoId, live, plan }: { roundTwoId: string; live: Live
           </div>
         ) : null}
       </div>
+
+      {onOpenScore && (
+        <button
+          type="button"
+          onClick={onOpenScore}
+          className="flex w-full items-center gap-2.5 rounded-xl border bg-card p-2.5 text-left text-xs shadow-sm transition-colors hover:bg-muted/60"
+        >
+          <Star className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="block font-semibold">Mark the candidate with the AI analysis</span>
+            <span className="text-muted-foreground">
+              {scoreProgress
+                ? `${scoreProgress.scored}/${scoreProgress.total} criteria marked${scoreProgress.hasRecommendation ? "" : " · no recommendation yet"}`
+                : "Your scorecard is submitted · open to review"}
+            </span>
+          </span>
+          <span className="text-primary">Open Score →</span>
+        </button>
+      )}
 
       {live?.aiError && (
         <div className="flex gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
@@ -867,113 +923,20 @@ function NotesTab({ roundTwoId, live }: { roundTwoId: string; live: LiveData | u
   );
 }
 
+/** Score tab: interviewer marks per criterion beside the AI analysis (see scorecard-panel.tsx). */
 export function ScorecardTab({
   roundTwoId,
   initial,
   aiScores = null,
+  layout = "stacked",
+  canRefreshAi = false,
 }: {
   roundTwoId: string;
   initial: Record<string, unknown> | null;
   /** Live AI suggestions; shown next to each criterion, applied only when the panelist clicks. */
-  aiScores?: LiveScores | null;
+  aiScores?: AiRubric;
+  layout?: ScorecardLayout;
+  canRefreshAi?: boolean;
 }) {
-  const { toast } = useToast();
-  const utils = trpc.useUtils();
-  const [scores, setScores] = useState<Record<string, number>>(() => (initial?.scores as Record<string, number>) ?? {});
-  const [rec, setRec] = useState<Recommendation | null>(() => (initial?.recommendation as Recommendation | null) ?? null);
-  const [comments, setComments] = useState<string>(() => (initial?.comments as string) ?? "");
-  const [overall, setOverall] = useState<number | null>(() => (initial?.overallRating as number | null) ?? null);
-  const [strengths, setStrengths] = useState<string>(() => (initial?.strengths as string) ?? "");
-  const [concerns, setConcerns] = useState<string>(() => (initial?.concerns as string) ?? "");
-  const payload = { id: roundTwoId, scores, recommendation: rec, comments, overallRating: overall, strengths, concerns };
-  const submitted = !!initial?.submittedAt;
-  const save = trpc.roundTwo.saveScorecard.useMutation({
-    onSuccess: (_, v) => {
-      toast({ title: v.submit ? "Scorecard submitted" : "Draft saved" });
-      void utils.roundTwo.get.invalidate({ id: roundTwoId });
-    },
-    onError: (err) => toast({ title: "Couldn't save", description: err.message, variant: "destructive" }),
-  });
-  return (
-    <div className="space-y-4">
-      <p className="text-xs text-muted-foreground">
-        Score independently. Other panelists&apos; scorecards stay hidden until you submit yours.
-      </p>
-      {RUBRIC.map((r) => {
-        const ai = aiScores?.scores.find((c) => c.criterion === r);
-        return (
-        <div key={r}>
-          <div className="mb-1 flex items-center gap-2 text-xs font-medium">
-            <span>{r}</span>
-            {ai?.score != null && (
-              <button
-                type="button"
-                title={ai.reason || "AI suggestion from the live transcript"}
-                onClick={() => setScores({ ...scores, [r]: ai.score as number })}
-                className={cn(
-                  "rounded-full border border-dashed px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground hover:bg-muted",
-                  scores[r] === ai.score && "border-primary/50 text-primary",
-                )}
-              >
-                AI suggests {ai.score}
-                {scores[r] == null ? " · use" : ""}
-              </button>
-            )}
-          </div>
-          <div className="flex gap-1">
-            {[1, 2, 3, 4, 5].map((n) => (
-              <button
-                key={n}
-                type="button"
-                onClick={() => setScores({ ...scores, [r]: n })}
-                className={cn(
-                  "h-8 w-8 rounded-md border text-sm",
-                  scores[r] === n ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted",
-                )}
-              >
-                {n}
-              </button>
-            ))}
-          </div>
-        </div>
-        );
-      })}
-      <div>
-        <div className="mb-1 text-xs font-medium">Overall rating</div>
-        <div className="flex gap-1">
-          {[1, 2, 3, 4, 5].map((n) => (
-            <button key={n} type="button" aria-label={`${n} of 5`} onClick={() => setOverall(n)} className="rounded p-0.5 hover:bg-muted">
-              <Star className={cn("h-6 w-6", overall != null && n <= overall ? "fill-amber-400 text-amber-400" : "text-muted-foreground")} />
-            </button>
-          ))}
-        </div>
-      </div>
-      <div>
-        <div className="mb-1 text-xs font-medium">Recommendation</div>
-        <div className="grid grid-cols-3 gap-1">
-          {RECOMMENDATIONS.map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => setRec(r)}
-              className={cn("rounded-md border px-1.5 py-1 text-xs", rec === r ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted")}
-            >
-              {RECOMMENDATION_LABELS[r]}
-            </button>
-          ))}
-        </div>
-      </div>
-      <Textarea value={strengths} onChange={(e) => setStrengths(e.target.value)} rows={3} maxLength={3000} placeholder="Strengths" className="text-sm" />
-      <Textarea value={concerns} onChange={(e) => setConcerns(e.target.value)} rows={3} maxLength={3000} placeholder="Concerns" className="text-sm" />
-      <Textarea value={comments} onChange={(e) => setComments(e.target.value)} rows={4} placeholder="Notes" className="text-sm" />
-      <div className="flex gap-2">
-        <Button variant="outline" size="sm" disabled={save.isLoading} onClick={() => save.mutate({ ...payload, submit: false })}>
-          Save draft
-        </Button>
-        <Button size="sm" disabled={save.isLoading || !rec} onClick={() => save.mutate({ ...payload, submit: true })}>
-          {submitted ? "Update submission" : "Submit"}
-        </Button>
-      </div>
-    </div>
-  );
+  return <RoundTwoScorecard roundTwoId={roundTwoId} initial={initial} aiScores={aiScores} layout={layout} canRefreshAi={canRefreshAi} />;
 }
