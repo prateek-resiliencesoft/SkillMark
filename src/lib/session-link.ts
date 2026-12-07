@@ -18,7 +18,7 @@ import { NEVER_STARTED_END_REASON } from "@/lib/session-report-policy";
 /** Client heartbeat cadence. */
 /** Shown on the candidate expired / revoked-link page. */
 export const EXPIRED_INVITE_MESSAGE =
-  "This link has expired. Please ask the recruiter for a new link.";
+  "This link has expired. Please contact the Resiliencesoft team for further details.";
 
 export const HEARTBEAT_INTERVAL_MS = 5_000;
 /** No heartbeat for this long → the candidate is gone (≈3 missed beats). */
@@ -211,19 +211,67 @@ export function isLinkExpired(opts: {
 }
 
 /**
- * The invite deadline passed before the live interview began. An interview that
- * began before expiresAt may still finish; a pre-flight session may not start.
+ * Fallback length for the post-expiry hard cap when the interview has no time limit.
+ * Long enough for any real interview; stops a began session running forever past its deadline.
+ */
+export const UNTIMED_INTERVIEW_CAP_MINUTES = 120;
+
+/**
+ * Latest moment a session that began before the invite deadline may keep writing once the
+ * deadline has passed: interviewBeganAt + time limit + LATE_WRITE_GRACE_MS. NaN if not begun.
+ */
+export function postExpiryHardCapMs(
+  s: { interviewBeganAt?: string | null },
+  timeLimitMinutes?: number | null,
+): number {
+  const began = s.interviewBeganAt ? Date.parse(s.interviewBeganAt) : NaN;
+  if (!Number.isFinite(began)) return NaN;
+  const minutes =
+    typeof timeLimitMinutes === "number" && Number.isFinite(timeLimitMinutes) && timeLimitMinutes > 0
+      ? timeLimitMinutes
+      : UNTIMED_INTERVIEW_CAP_MINUTES;
+  return began + minutes * 60_000 + LATE_WRITE_GRACE_MS;
+}
+
+/**
+ * The invite deadline has passed for this session. A pre-flight session (or one that began
+ * after the deadline) is expired as soon as expiresAt passes. An interview that began before
+ * expiresAt may still finish, but only until the hard cap (began + time limit + grace).
+ * Before expiresAt nothing is capped here (the interview's own timer applies).
  */
 export function inviteExpiredForSession(
   s: { interviewBeganAt?: string | null },
   inviteExpiresAt: string | null | undefined,
   nowMs: number = Date.now(),
+  timeLimitMinutes?: number | null,
 ): boolean {
   if (!inviteExpiresAt) return false;
   const exp = Date.parse(inviteExpiresAt);
   if (!Number.isFinite(exp) || exp >= nowMs) return false;
   const began = s.interviewBeganAt ? Date.parse(s.interviewBeganAt) : NaN;
-  return !(Number.isFinite(began) && began <= exp);
+  if (!(Number.isFinite(began) && began <= exp)) return true;
+  return nowMs > postExpiryHardCapMs(s, timeLimitMinutes);
+}
+
+/**
+ * Candidate-facing "this invite link has expired" (getByToken → expired page). COMPLETED /
+ * DISQUALIFIED links show their own end screens. A live interview that began before the
+ * deadline stays usable until its hard cap; anything else (no session, pre-flight, abandoned)
+ * is expired as soon as expiresAt passes.
+ */
+export function inviteLinkExpired(opts: {
+  session?: { status?: string | null; interviewBeganAt?: string | null } | null;
+  expiresAt?: string | null;
+  timeLimitMinutes?: number | null;
+  nowMs?: number;
+}): boolean {
+  const status = opts.session?.status ?? null;
+  if (status === "COMPLETED" || status === "DISQUALIFIED") return false;
+  const now = opts.nowMs ?? Date.now();
+  if (status === "IN_PROGRESS") {
+    return inviteExpiredForSession(opts.session ?? {}, opts.expiresAt, now, opts.timeLimitMinutes);
+  }
+  return inviteExpiredForSession({}, opts.expiresAt, now);
 }
 
 /** Final transcript flush / tab-close beacon races may still land this long after a session ends. */
@@ -244,11 +292,13 @@ export type CandidateWriteSession = LinkSessionState & {
  */
 export function candidateWriteWindow(
   s: CandidateWriteSession,
-  opts: { inviteExpiresAt?: string | null; nowMs?: number } = {},
+  opts: { inviteExpiresAt?: string | null; nowMs?: number; timeLimitMinutes?: number | null } = {},
 ): "live" | "grace" | "closed" {
   const now = opts.nowMs ?? Date.now();
   if (s.supersededAt) return "closed";
-  if (s.status === "IN_PROGRESS") return inviteExpiredForSession(s, opts.inviteExpiresAt, now) ? "closed" : "live";
+  if (s.status === "IN_PROGRESS") {
+    return inviteExpiredForSession(s, opts.inviteExpiresAt, now, opts.timeLimitMinutes) ? "closed" : "live";
+  }
   const recent = (...isos: (string | null | undefined)[]) => {
     const ts = isos.map((v) => (v ? Date.parse(v) : NaN)).filter((v) => Number.isFinite(v));
     return ts.length > 0 && now - Math.max(...ts) <= LATE_WRITE_GRACE_MS;

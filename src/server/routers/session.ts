@@ -28,7 +28,7 @@ import { candidateMediaPrefix } from "@/lib/storage-paths";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { redactSessionForCandidate } from "@/lib/session-redact";
-import { inviteSessionAction } from "@/lib/session-link";
+import { EXPIRED_INVITE_MESSAGE, inviteExpiredForSession, inviteSessionAction } from "@/lib/session-link";
 import { ERROR_CATEGORIES, ERROR_SEVERITIES, createClientErrorLimiter, summarizeErrorLog, type SessionErrorEntry } from "@/lib/session-error-log";
 import { recordSessionError } from "@/lib/session-error-log-server";
 import { issueSessionCapabilityCookie, readSessionCapabilityCookie, sessionCapabilityOk } from "@/lib/session-capability";
@@ -137,15 +137,19 @@ async function loadGuardedSession(supabase: Db, sessionId: string, extraColumns 
 
 /**
  * Linked invite deadline. A session whose interview began before the deadline may
- * finish; one that never began (pre-flight) cannot start or answer after it.
+ * finish within its hard cap (began + time limit + grace); one that never began
+ * (pre-flight) cannot start or answer after it.
  */
 async function assertInviteNotExpired(supabase: Db, session: GuardedSession) {
-  const { data: cand } = await supabase.from("candidates").select("expiresAt").eq("sessionId", session.id).maybeSingle();
-  const expiresAt = cand?.expiresAt ? Date.parse(cand.expiresAt as string) : NaN;
-  if (!Number.isFinite(expiresAt) || expiresAt > Date.now()) return;
-  const began = session.interviewBeganAt ? Date.parse(session.interviewBeganAt) : NaN;
-  if (Number.isFinite(began) && began <= expiresAt) return;
-  throw new TRPCError({ code: "BAD_REQUEST", message: "This interview invitation has expired." });
+  const { data: cand } = await supabase
+    .from("candidates")
+    .select("expiresAt, interview:interviews(timeLimitMinutes)")
+    .eq("sessionId", session.id)
+    .maybeSingle();
+  const expiresAt = (cand?.expiresAt as string | null | undefined) ?? null;
+  const limit = (cand as { interview?: { timeLimitMinutes?: unknown } | null } | null)?.interview?.timeLimitMinutes;
+  if (!inviteExpiredForSession(session, expiresAt, Date.now(), typeof limit === "number" ? limit : null)) return;
+  throw new TRPCError({ code: "BAD_REQUEST", message: EXPIRED_INVITE_MESSAGE });
 }
 
 /** Candidate write guard: capability, live IN_PROGRESS session (not superseded / archived), unexpired invite. */
@@ -586,7 +590,7 @@ export const sessionRouter = router({
         if (await isRevokedInviteToken(input.inviteToken)) {
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "This link has expired. Please ask the recruiter for a new link.",
+            message: EXPIRED_INVITE_MESSAGE,
           });
         }
         throw new TRPCError({ code: "NOT_FOUND", message: "Invalid invite link" });
@@ -607,10 +611,10 @@ export const sessionRouter = router({
             .eq("id", candidate.sessionId)
             .single();
           if (existingSession?.status !== "COMPLETED") {
-            throw new TRPCError({ code: "BAD_REQUEST", message: "This interview invitation has expired." });
+            throw new TRPCError({ code: "BAD_REQUEST", message: EXPIRED_INVITE_MESSAGE });
           }
         } else {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "This interview invitation has expired." });
+          throw new TRPCError({ code: "BAD_REQUEST", message: EXPIRED_INVITE_MESSAGE });
         }
       }
 

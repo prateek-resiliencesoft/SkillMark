@@ -38,7 +38,7 @@ export async function POST(req: Request) {
     // Revoked ("Send new link" / restarted attempt) or past the invite deadline:
     // the pre-flight session must not become a live interview.
     const revoked = !!session.supersededAt || (!!session.candidateId && invite?.sessionId !== sessionId);
-    if (session.status === "IN_PROGRESS" && (revoked || inviteExpiredForSession(session, invite?.expiresAt))) {
+    if (session.status === "IN_PROGRESS" && (revoked || inviteExpiredForSession(session, invite?.expiresAt, Date.now(), invite?.timeLimitMinutes))) {
       return NextResponse.json({ ok: false, expired: true, status: session.status }, { status: 409 });
     }
 

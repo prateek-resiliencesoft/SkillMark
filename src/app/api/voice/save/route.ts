@@ -185,7 +185,7 @@ export async function POST(req: Request) {
 
   const gate = await gateCandidateSession(req, payload.sessionId, `${CANDIDATE_SESSION_GATE_COLUMNS}, modeUsed, startedAt, createdAt`);
   if (!gate.ok) return gate.response;
-  const allowed = gateVoiceSave(payload, gate.session as VoiceSaveSessionGate, { inviteExpiresAt: gate.invite?.expiresAt });
+  const allowed = gateVoiceSave(payload, gate.session as VoiceSaveSessionGate, { inviteExpiresAt: gate.invite?.expiresAt, timeLimitMinutes: gate.invite?.timeLimitMinutes });
   if (!allowed.ok) return NextResponse.json(allowed.body, { status: allowed.status });
 
   const result = await handleVoiceSave(allowed.payload, voiceSaveOps);

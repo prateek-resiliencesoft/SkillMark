@@ -36,7 +36,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, alreadyCompleted: session.status === "COMPLETED" });
     }
     // Only a live session, or the short tab-close race after an abandon, may complete.
-    if (candidateWriteWindow(session, { inviteExpiresAt: invite?.expiresAt }) === "closed") {
+    if (candidateWriteWindow(session, { inviteExpiresAt: invite?.expiresAt, timeLimitMinutes: invite?.timeLimitMinutes }) === "closed") {
       return NextResponse.json({ ok: false, expired: true, status: session.status }, { status: 409 });
     }
     const wasAbandoned = session.status === "ABANDONED";

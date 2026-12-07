@@ -76,21 +76,31 @@ export function rejectCrossSiteRequest(req: Request, opts: { json?: boolean } = 
   return null;
 }
 
+export type InviteForSession = {
+  expiresAt: string | null;
+  sessionId: string | null;
+  inviteToken: string | null;
+  /** The interview's time limit: sizes the post-expiry hard cap (inviteExpiredForSession). */
+  timeLimitMinutes: number | null;
+};
+
 /** The linked invite's deadline (null for public-link sessions or no deadline). */
 export async function loadInviteForSession(
   candidateId: string | null | undefined,
-): Promise<{ expiresAt: string | null; sessionId: string | null; inviteToken: string | null } | null> {
+): Promise<InviteForSession | null> {
   if (!candidateId) return null;
   const { data } = await supabaseAdmin
     .from("candidates")
-    .select("expiresAt, sessionId, inviteToken")
+    .select("expiresAt, sessionId, inviteToken, interview:interviews(timeLimitMinutes)")
     .eq("id", candidateId)
     .maybeSingle();
   if (!data) return null;
+  const interview = (data as { interview?: { timeLimitMinutes?: number | null } | null }).interview;
   return {
     expiresAt: (data.expiresAt as string | null) ?? null,
     sessionId: (data.sessionId as string | null) ?? null,
     inviteToken: (data.inviteToken as string | null) ?? null,
+    timeLimitMinutes: typeof interview?.timeLimitMinutes === "number" ? interview.timeLimitMinutes : null,
   };
 }
 
@@ -98,7 +108,7 @@ export type CandidateSessionGate =
   | {
       ok: true;
       session: CandidateSessionRow & Record<string, unknown>;
-      invite: { expiresAt: string | null; sessionId: string | null; inviteToken: string | null } | null;
+      invite: InviteForSession | null;
     }
   | { ok: false; response: Response };
 
@@ -166,7 +176,10 @@ export async function assertActiveInterviewSession(
   }
 
   const invite = await loadInviteForSession(session.candidateId as string | null);
-  if (invite && inviteExpiredForSession(session as { interviewBeganAt?: string | null }, invite.expiresAt)) {
+  if (
+    invite &&
+    inviteExpiredForSession(session as { interviewBeganAt?: string | null }, invite.expiresAt, Date.now(), invite.timeLimitMinutes)
+  ) {
     return { ok: false, status: 409, error: TENANT_COPY.sessionEnded };
   }
 
