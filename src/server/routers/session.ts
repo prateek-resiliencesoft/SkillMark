@@ -1840,6 +1840,7 @@ export const sessionRouter = router({
         sessionId: z.string(),
         draft: z.string().trim().max(1000).optional(),
         tags: z.array(z.string().max(40)).max(12).optional(),
+        previousReason: z.string().trim().max(1000).optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -1864,6 +1865,7 @@ export const sessionRouter = router({
           organizationId: interviewData.project.organizationId,
           draft: input.draft,
           tags: input.tags,
+          previousReason: input.previousReason,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "AI draft failed";
