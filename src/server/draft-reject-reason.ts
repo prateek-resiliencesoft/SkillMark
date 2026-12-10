@@ -20,9 +20,10 @@ export async function draftRejectReason(opts: {
   organizationId: string;
   draft?: string;
   tags?: string[];
+  previousReason?: string;
 }): Promise<DraftRejectReasonResult> {
-  const { draft, tags } = parseDraftRejectReasonInput(opts);
-  const prompt = buildDraftRejectReasonPrompt(draft, tags);
+  const { draft, tags, previousReason } = parseDraftRejectReasonInput(opts);
+  const prompt = buildDraftRejectReasonPrompt(draft, tags, previousReason);
   try {
     // Uses Settings → AI "Question generation" provider priority (generate task).
     const { provider, generatorModel } = await resolveTaskModels(opts.organizationId, "generate", {
@@ -31,15 +32,15 @@ export async function draftRejectReason(opts: {
     const res = await provider.generateResponse({
       messages: [{ role: "user", content: prompt }],
       model: generatorModel,
-      temperature: 0.35,
+      temperature: 0.7,
       // Thinking models burn tokens before visible text; 256 was cutting mid-sentence.
       maxTokens: 700,
     });
     let text = finalizeDraftRejectReason(res.content ?? "");
     let usedFallback = false;
-    // Too short / still truncated → local polite template (never ship a fragment).
-    if (text.length < 80 || !/[.!?]$/.test(text)) {
-      const fb = fallbackDraftRejectReason(text || draft, tags);
+    // Too short / still truncated / identical regenerate → local polite template.
+    if (text.length < 80 || !/[.!?]$/.test(text) || (previousReason && text === previousReason)) {
+      const fb = fallbackDraftRejectReason(text || draft, tags, previousReason);
       if (fb.length >= 80) {
         text = fb;
         usedFallback = true;
@@ -50,7 +51,7 @@ export async function draftRejectReason(opts: {
   } catch (err) {
     log.warn("draftRejectReason AI failed — using local fallback", err);
     return {
-      reason: fallbackDraftRejectReason(draft, tags),
+      reason: fallbackDraftRejectReason(draft, tags, previousReason),
       usedFallback: true,
     };
   }

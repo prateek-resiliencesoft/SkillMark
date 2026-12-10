@@ -548,7 +548,7 @@ function MediaReviewActions({
                 maxLength={1000}
                 rows={5}
               />
-              <div className="flex justify-end">
+              <div className="flex flex-wrap justify-end gap-1.5">
                 <Button
                   type="button"
                   size="sm"
@@ -563,11 +563,32 @@ function MediaReviewActions({
                     })
                   }
                 >
-                  {draftMutation.isLoading ? (
+                  {draftMutation.isLoading && !draftMutation.variables?.previousReason ? (
                     <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
                   ) : null}
                   AI draft
                 </Button>
+                {reason.trim() ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs"
+                    disabled={busy || draftMutation.isLoading}
+                    onClick={() =>
+                      draftMutation.mutate({
+                        sessionId,
+                        previousReason: reason.trim(),
+                        tags,
+                      })
+                    }
+                  >
+                    {draftMutation.isLoading && draftMutation.variables?.previousReason ? (
+                      <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                    ) : null}
+                    Update reason
+                  </Button>
+                ) : null}
               </div>
             </div>
             <div className="space-y-1.5">
