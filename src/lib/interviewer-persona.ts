@@ -99,6 +99,18 @@ export function resolveOpenAiVoice(gender: string | null | undefined): string {
   return (env || INTERVIEWER_PERSONAS.FEMALE.openAiVoice).toLowerCase();
 }
 
+/**
+ * Voice / accent guidance for the spoken interviewer (English, Hindi/Hinglish and
+ * multi-language interviews). Gemini Live / realtime voice models pick their
+ * accent from the system instruction, so this is how the Indian English accent
+ * is requested. Kept subtle: natural, not a caricature.
+ */
+export const INDIAN_ENGLISH_ACCENT_INSTRUCTION =
+  "ACCENT: Speak with a natural, clear Indian English accent, like a professional interviewer based in India. " +
+  "Keep it warm and professional and never exaggerated or like a caricature. " +
+  "Use normal Indian English pronunciation, rhythm and phrasing, and keep the same accent for the whole interview: greetings, questions, follow-ups, reminders and farewells. " +
+  "When speaking Hindi or Hinglish, keep that same natural Indian accent and delivery.";
+
 export function interviewerPromptIdentity(
   storedName: string | null | undefined,
   gender: string | null | undefined,
@@ -111,7 +123,7 @@ export function interviewerPromptIdentity(
   const line =
     lang === "zh"
       ? `你是"${name}"，一位${toneBit}的${persona.promptGenderZh}性AI面试官。请始终以"${name}"这个名字和${persona.promptGenderZh}性身份自称，不要使用任何其他名字或改变性别。`
-      : `You are "${name}", a ${toneBit} ${persona.promptGender} AI interviewer. Always introduce yourself as ${name} and stay consistent with this ${persona.promptGender} persona. Never use a different name or gender.`;
+      : `You are "${name}", a ${toneBit} ${persona.promptGender} AI interviewer. Always introduce yourself as ${name} and stay consistent with this ${persona.promptGender} persona. Never use a different name or gender. ${INDIAN_ENGLISH_ACCENT_INSTRUCTION}`;
   return { name, gender: persona.gender, line };
 }
 

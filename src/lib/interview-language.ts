@@ -31,16 +31,16 @@ export const INTERVIEW_LANGUAGE_STYLE: Record<InterviewLanguage, string> = {
 
 /** BCP-47 / speech-synthesis style locales. */
 export const INTERVIEW_SPEECH_LOCALE: Record<InterviewLanguage, string> = {
-  en: "en-US",
+  en: "en-IN",
   zh: "zh-CN",
   hi: "hi-IN",
   es: "es-ES",
   fr: "fr-FR",
 };
 
-/** Gemini Live `speechConfig.languageCode` values. */
+/** Gemini Live `speechConfig.languageCode` values. English uses en-IN (Indian English). */
 export const INTERVIEW_GEMINI_LANGUAGE_CODE: Record<InterviewLanguage, string> = {
-  en: "en-US",
+  en: "en-IN",
   zh: "cmn-CN",
   hi: "hi-IN",
   es: "es-ES",
