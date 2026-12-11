@@ -35,6 +35,7 @@ import {
 import { cleanCandidateTranscript, transcriptionLanguageHints } from "../src/lib/voice/transcript-filter";
 import { Pcm16Coalescer } from "../src/lib/voice/pcm16";
 import { devanagariToRoman } from "../src/lib/transcript/transliterate";
+import { createResumeGuardRegistry, resumeQuietCue, reconnectBackoffMs } from "../src/lib/voice/resume-guard";
 import { isQuotaError, keyChainExhaustedError, splitKeyList } from "../src/lib/ai/key-chain";
 import { normalizeKeyTiers, type AiKeyTier } from "../src/lib/ai/credentials";
 import { SessionVoiceUsageTracker, type GeminiUsageMetadata } from "../src/lib/ai/usage-recorder";
@@ -650,6 +651,9 @@ interface GeminiConnectOpts {
   onConnected?: (used: GeminiRelayKey) => void;
 }
 
+/** Repeat guards per interview, kept across browser reconnects. */
+const resumeGuards = createResumeGuardRegistry();
+
 async function connectGemini(opts: GeminiConnectOpts): Promise<WebSocket> {
   const keys: GeminiRelayKey[] = opts.apiKeys?.length
     ? opts.apiKeys
@@ -910,6 +914,9 @@ async function handleInterview(
   let gem: WebSocket | null = null;
   let resumeHandle: string | null = null;
   let reconnecting = false;
+  /** Start times of recent (non VAD-toggle) reconnects, to space out storms. */
+  const reconnectStarts: number[] = [];
+  const resumeGuard = resumeGuards.get(sessionId);
   let browserClosed = false;
   let intentionalClose = false;
 
@@ -1078,6 +1085,11 @@ async function handleInterview(
     if (Date.now() < playbackEndsAt) return; // AI is already talking again
     if (userTextSinceModel || userBuf.trim()) return; // candidate said something — reply watchdog's job
     aiCutPending = false;
+    if (resumeGuard.decide(currentQuestionIndex) === "quiet") {
+      log.warn(`AI speech was cut (${why}) but this question was already repeated — not repeating again`);
+      return;
+    }
+    resumeGuard.noteSpoken(currentQuestionIndex);
     log.warn(`AI speech was cut (${why}) and nobody spoke — asking it to repeat`);
     logSessionError(sessionId, new Error(`AI voice was cut off (${why}) and the candidate said nothing — asked the AI to repeat its question`), "warning", {
       stage: "ai_cut_resume",
@@ -1184,6 +1196,22 @@ async function handleInterview(
     closeCutModelTurn(why);
     gate.modelTurnEnded();
     modelTurnFinished();
+  }
+
+  /**
+   * Resume cue after a (re)connect. Speaks at most twice per question until the
+   * candidate answers; further drops only add silent context, so a flapping
+   * provider (rate limit / quota closes) cannot make the question repeat.
+   */
+  function speakResume(state: ResumeState) {
+    // A candidate answer waiting for a reply always gets one (that is not a repeat).
+    if (!state.pendingAnswer && resumeGuard.decide(currentQuestionIndex) === "quiet") {
+      log.warn(`Resume cue for Q${currentQuestionIndex + 1} kept silent — it was already repeated and the candidate has not spoken`);
+      addContext(resumeQuietCue(currentQuestionIndex + 1, sortedQuestions.length, isZh));
+      return;
+    }
+    if (!state.pendingAnswer) resumeGuard.noteSpoken(currentQuestionIndex);
+    sayText(resumeCue(state, isZh));
   }
 
   /** Where the interview stands, for a resume system prompt / cue. */
@@ -1863,6 +1891,7 @@ async function handleInterview(
       userWordsSinceModelChunk = true;
       if (freshSpeech) {
         userTextSinceModel = true;
+        resumeGuard.noteCandidateSpoke();
         candidateSpeechSinceModel = true;
         lastCandidateSpeechAt = Date.now();
         lastUserSpeech = Date.now();
@@ -1957,7 +1986,9 @@ async function handleInterview(
   }
 
   function attach(ws: WebSocket) {
-    ws.on("message", onGeminiMessage);
+    // An old socket can still deliver audio / goAway after we replaced it: ignore it,
+    // otherwise its speech doubles the new session's and a late goAway reconnects again.
+    ws.on("message", (d: Buffer) => { if (ws === gem) onGeminiMessage(d); });
     ws.on("close", (code, reason) => {
       if (ws !== gem) return;
       log.warn(`Gemini session closed: ${code} ${reason.toString()}`);
@@ -1987,6 +2018,16 @@ async function handleInterview(
     // Finish the candidate's pending words now so they aren't glued to the next turn.
     if (userBuf.trim()) flushUser();
     const pendingUserAnswer = userTextSinceModel;
+    if (why !== "client_vad_toggle") {
+      // The provider keeps dropping us (rate limit / quota): space the attempts out.
+      const wait = reconnectBackoffMs(reconnectStarts);
+      reconnectStarts.push(Date.now());
+      if (reconnectStarts.length > 10) reconnectStarts.shift();
+      if (wait > 0) {
+        log.warn(`Repeated Gemini reconnects (${why}) — waiting ${wait}ms before the next attempt`);
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
     for (let attempt = 1; attempt <= 3; attempt++) {
       if (browserClosed) break;
       try {
@@ -2017,7 +2058,7 @@ async function handleInterview(
         if (!handle) {
           // The resume rule in the system prompt carries the asked questions and
           // recent transcript; this cue makes it speak now.
-          if (!clientTurnOpen) sayText(resumeCue(resumeState(pendingUserAnswer), isZh));
+          if (!clientTurnOpen) speakResume(resumeState(pendingUserAnswer));
         } else if (pendingUserAnswer && !clientTurnOpen) {
           armResponseWatchdog("after_resume");
         } else if (aiWasSpeaking) {
@@ -2152,9 +2193,8 @@ async function handleInterview(
     send({ type: "question_change", questionIndex: currentQuestionIndex, totalQuestions: sortedQuestions.length });
     await new Promise((r) => setTimeout(r, 1_500));
     if (browserClosed) return;
-    sayText(resumingAtStart
-      ? resumeCue(resumeState(false), isZh)
-      : "[SYSTEM] The participant has just joined. Please greet them and begin with question 1.");
+    if (resumingAtStart) speakResume(resumeState(false));
+    else sayText("[SYSTEM] The participant has just joined. Please greet them and begin with question 1.");
   } catch (err) {
     log.error("Failed to connect to Gemini:", err);
     logSessionError(sessionId, err, "critical", { stage: "initial", keysTried: apiKeys.length });
@@ -2345,6 +2385,7 @@ async function handleInterview(
         endTurnForRelayCue("typed text");
         sayText(text);
         userTextSinceModel = true;
+        resumeGuard.noteCandidateSpoke();
         armResponseWatchdog("text_input");
       } else if (msg.type === "text" && msg.content) {
         // parseClientMessage only lets the fixed strike warnings through.

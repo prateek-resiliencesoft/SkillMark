@@ -996,20 +996,25 @@ async function handleInterview(
     }
   }
 
-  function sendQuestionPrompt(prompt: string, retriesLeft = 2) {
+  function sendQuestionPrompt(prompt: string, retriesLeft = 2, isRetry = false) {
     pendingQuestionPrompt = prompt;
     if (pendingPromptTimer) clearTimeout(pendingPromptTimer);
 
-    if (oaiWs?.readyState === WebSocket.OPEN && !reconnecting) {
-      // Inject as a system message and trigger a response
-      oaiWs.send(JSON.stringify({
-        type: "conversation.item.create",
-        item: {
-          type: "message",
-          role: "system",
-          content: [{ type: "input_text", text: prompt }],
-        },
-      }));
+    // A slow (rate-limited) first response must not get the same prompt injected again,
+    // nor a second queued response: that made the question play back to back.
+    const stillWaiting = isRetry && responseInFlight;
+    if (!stillWaiting && oaiWs?.readyState === WebSocket.OPEN && !reconnecting) {
+      if (!isRetry) {
+        // Inject as a system message (once per prompt) and trigger a response
+        oaiWs.send(JSON.stringify({
+          type: "conversation.item.create",
+          item: {
+            type: "message",
+            role: "system",
+            content: [{ type: "input_text", text: prompt }],
+          },
+        }));
+      }
       requestAssistantResponse("question prompt");
     }
 
@@ -1017,7 +1022,7 @@ async function handleInterview(
       if (!pendingQuestionPrompt) return;
       if (retriesLeft > 0 && !browserClosed && !interviewDone) {
         log.warn(`No OpenAI response to question prompt — retrying (${retriesLeft} left)`);
-        sendQuestionPrompt(prompt, retriesLeft - 1);
+        sendQuestionPrompt(prompt, retriesLeft - 1, true);
       } else {
         log.warn("OpenAI did not respond to question prompt after retries");
         pendingQuestionPrompt = null;
@@ -2261,7 +2266,8 @@ async function handleInterview(
               item: {
                 type: "message",
                 role: h.role,
-                content: [{ type: "input_text", text: h.text }],
+                // Assistant items take "text" content (as elsewhere in this relay), not input_text.
+                content: [{ type: h.role === "assistant" ? "text" : "input_text", text: h.text }],
               },
             }));
           }
