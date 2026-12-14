@@ -212,6 +212,39 @@ async function sendMediaReviewNotice(
   return out;
 }
 
+/**
+ * Never throws. WhatsApp-only resend of a scheduled next round's link via `next_round_update`
+ * ({{2}} "cleared Round N", {{3}} the details + join link). Email is sent by the caller.
+ */
+export async function sendNextRoundLinkWhatsapp(
+  supabase: Db,
+  organizationId: string,
+  opts: { name: string; phone: string | null | undefined; clearedRound: number; nextRoundDetails: string },
+): Promise<DeclineChannelOutcome> {
+  const notice: NoticeCopy = {
+    ...APPROVAL_NOTICE,
+    waVariables: ({ name, nextRoundDetails }) =>
+      whatsappRoundUpdateBodyVariables(name, {
+        kind: "passed",
+        roundNumber: opts.clearedRound,
+        detailsText: nextRoundDetails,
+      }),
+  };
+  try {
+    const cfg = await loadDeliveryConfig(supabase, organizationId);
+    return await sendNoticeWhatsapp(
+      cfg,
+      opts.phone,
+      { name: opts.name?.trim() || "there", interviewTitle: "", nextRoundDetails: opts.nextRoundDetails },
+      notice,
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Send failed";
+    log.error("next round link whatsapp failed", organizationId, msg);
+    return { status: "failed", error: msg };
+  }
+}
+
 /** Never throws. Best-effort rejection notice after media Decline. */
 export async function sendDeclineRejection(
   supabase: Db,
