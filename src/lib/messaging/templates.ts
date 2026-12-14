@@ -589,6 +589,139 @@ export function previewApprovalWhatsapp(
   );
 }
 
+/**
+ * Meta UTILITY template for any round outcome (cleared / not cleared) and, later, the
+ * next-round details + joining link. Every message is built from three values:
+ * {{1}} candidate name · {{2}} outcome line · {{3}} next steps (details + link, or a pending
+ * line, or a not-cleared closing line). Meta rejects line breaks in a value, so {{2}} and
+ * {{3}} are always single-line. Must match the approved WABA template exactly.
+ */
+export const WHATSAPP_NEXT_ROUND_UPDATE_META_TEMPLATE = {
+  name: "next_round_update",
+  category: "UTILITY",
+  language: "en_US",
+  body: `Hi {{1}},
+
+{{2}}
+
+{{3}}
+
+We appreciate your time and interest in RESILIENCESOFT and wish you all the best for the future!
+
+Team RESILIENCESOFT`,
+  example: [
+    "Priya Sharma",
+    "Congratulations! You have cleared Round 1 of our selection process and have been shortlisted for the next round.",
+    "Round: Technical Round 2 | Format: AI video interview | Duration: 45 minutes | Schedule: Sat, 2 Nov 2026, 10:00 AM IST | Join: https://app.example.com/i/invite/abc123",
+  ],
+};
+
+/** Optional next-round info; each key is skipped when empty. */
+export interface NextRoundInfo {
+  roundName?: string | null;
+  position?: string | null;
+  format?: string | null;
+  duration?: string | null;
+  schedule?: string | null;
+  link?: string | null;
+}
+
+export type RoundOutcome =
+  | { kind: "passed"; roundNumber: number; nextRound?: NextRoundInfo }
+  | { kind: "not_passed"; roundNumber: number; reason?: string | null };
+
+const ROUND_UPDATE_MAX_LEN = 1000;
+
+const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+
+function nextRoundPairs(info: NextRoundInfo | undefined): [string, string][] {
+  if (!info) return [];
+  const pairs: [string, string | null | undefined][] = [
+    ["Round", info.roundName],
+    ["Position", info.position],
+    ["Format", info.format],
+    ["Duration", info.duration],
+    ["Schedule", info.schedule],
+  ];
+  return pairs
+    .map(([k, v]): [string, string] => [k, oneLine(v ?? "")])
+    .filter(([, v]) => v.length > 0);
+}
+
+export const ROUND_UPDATE_NEXT_ROUND_PENDING =
+  "We will share the details and joining link for your next round shortly.";
+export const ROUND_UPDATE_NOT_PASSED_CLOSING =
+  "We encourage you to apply again for future openings that match your skills and experience.";
+
+function roundUpdateOutcomeLine(o: RoundOutcome): string {
+  return o.kind === "passed"
+    ? `Congratulations! You have cleared Round ${o.roundNumber} of our selection process and have been shortlisted for the next round.`
+    : `Thank you for taking part in Round ${o.roundNumber}. After careful consideration, we regret to inform you that we will not be moving forward with your profile for this opportunity.`;
+}
+
+/** {{3}} for WhatsApp — always one line. */
+function roundUpdateWhatsappDetails(o: RoundOutcome): string {
+  if (o.kind === "not_passed") {
+    const reason = oneLine(o.reason ?? "");
+    return reason ? `${reason} ${ROUND_UPDATE_NOT_PASSED_CLOSING}` : ROUND_UPDATE_NOT_PASSED_CLOSING;
+  }
+  const pairs = nextRoundPairs(o.nextRound).map(([k, v]) => `${k}: ${v}`);
+  const link = oneLine(o.nextRound?.link ?? "");
+  if (link) pairs.push(`Join: ${link}`);
+  return pairs.length ? pairs.join(" | ") : ROUND_UPDATE_NEXT_ROUND_PENDING;
+}
+
+/** Meta body_variables: [{{1}} name, {{2}} outcome line, {{3}} next steps]. */
+export function whatsappRoundUpdateBodyVariables(name: string, o: RoundOutcome): string[] {
+  return [
+    oneLine(name) || "there",
+    roundUpdateOutcomeLine(o).slice(0, ROUND_UPDATE_MAX_LEN),
+    roundUpdateWhatsappDetails(o).slice(0, ROUND_UPDATE_MAX_LEN),
+  ];
+}
+
+export function previewRoundUpdateWhatsapp(name: string, o: RoundOutcome): string {
+  return fillWhatsappTemplateBody(
+    WHATSAPP_NEXT_ROUND_UPDATE_META_TEMPLATE.body,
+    whatsappRoundUpdateBodyVariables(name || "Candidate", o),
+  );
+}
+
+export function roundUpdateEmailSubject(o: RoundOutcome): string {
+  return o.kind === "passed"
+    ? `Congratulations! You've cleared Round ${o.roundNumber} – RESILIENCESOFT`
+    : `Your Round ${o.roundNumber} update – RESILIENCESOFT`;
+}
+
+/** Email keeps real line breaks: bulleted round details, then the link under JOIN HERE. */
+function roundUpdateEmailDetails(o: RoundOutcome): string {
+  if (o.kind === "not_passed") return roundUpdateWhatsappDetails(o);
+  const pairs = nextRoundPairs(o.nextRound);
+  const link = oneLine(o.nextRound?.link ?? "");
+  if (!pairs.length && !link) return ROUND_UPDATE_NEXT_ROUND_PENDING;
+  const parts: string[] = [];
+  if (pairs.length) parts.push(`ROUND DETAILS\n${pairs.map(([k, v]) => `• ${k}: ${v}`).join("\n")}`);
+  if (link) parts.push(`JOIN HERE\n${link}`);
+  return parts.join("\n\n");
+}
+
+export function renderRoundUpdateEmailText(name: string, o: RoundOutcome): string {
+  return `Hi ${oneLine(name) || "there"},
+
+${roundUpdateOutcomeLine(o)}
+
+${roundUpdateEmailDetails(o)}
+
+We appreciate your time and interest in RESILIENCESOFT and wish you all the best for the future!
+
+Team RESILIENCESOFT`;
+}
+
+/** Plain HTML — link stays inline text (no invite CTA button). */
+export function roundUpdateEmailHtml(name: string, o: RoundOutcome): string {
+  return noticeEmailHtml(renderRoundUpdateEmailText(name, o));
+}
+
 /** Exact WhatsApp text for Decline (with or without reason). */
 export function previewDeclineWhatsapp(name: string, reason?: string | null): string {
   const who = name || "Candidate";
