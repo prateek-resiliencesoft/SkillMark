@@ -2,22 +2,23 @@ import "server-only";
 import { createLogger } from "@/lib/logger";
 import { sendBrevoEmail, sendResendEmail, sendResilioTemplate } from "@/lib/messaging/providers";
 import {
-  APPROVAL_EMAIL_SUBJECT,
   APPROVAL_NEXT_ROUND_PENDING,
   DECLINE_EMAIL_SUBJECT,
   DECLINE_WITH_REASON_EMAIL_SUBJECT,
-  WHATSAPP_APPROVAL_META_TEMPLATE,
+  WHATSAPP_NEXT_ROUND_UPDATE_META_TEMPLATE,
   WHATSAPP_DECLINE_META_TEMPLATE,
   WHATSAPP_DECLINE_WITH_REASON_META_TEMPLATE,
-  approvalEmailHtml,
+  roundUpdateEmailHtml,
+  roundUpdateEmailSubject,
   declineEmailHtml,
   declineWithReasonEmailHtml,
   hasDeclineReason,
   normalizeWhatsappPhone,
-  renderApprovalEmailText,
+  renderRoundUpdateEmailText,
   renderDeclineEmailText,
   renderDeclineWithReasonEmailText,
-  whatsappApprovalBodyVariables,
+  whatsappRoundUpdateBodyVariables,
+  type RoundOutcome,
   whatsappDeclineBodyVariables,
   whatsappDeclineWithReasonBodyVariables,
   type DeclineChannelOutcome,
@@ -70,13 +71,21 @@ const DECLINE_NOTICE_WITH_REASON: NoticeCopy = {
   waVariables: ({ name, reason }) => whatsappDeclineWithReasonBodyVariables(name, reason ?? ""),
 };
 
+/** Media review decides Round 1, so the shortlist notice always says "cleared Round 1". */
+const approvalOutcome = (nextRoundDetails?: string): RoundOutcome => ({
+  kind: "passed",
+  roundNumber: 1,
+  detailsText: nextRoundDetails,
+});
+
 const APPROVAL_NOTICE: NoticeCopy = {
   label: "approval shortlist",
-  emailSubject: APPROVAL_EMAIL_SUBJECT,
-  renderText: ({ name, nextRoundDetails }) => renderApprovalEmailText(name, nextRoundDetails),
-  renderHtml: ({ name, nextRoundDetails }) => approvalEmailHtml(name, nextRoundDetails),
-  waTemplateName: WHATSAPP_APPROVAL_META_TEMPLATE.name,
-  waVariables: ({ name, nextRoundDetails }) => whatsappApprovalBodyVariables(name, nextRoundDetails),
+  emailSubject: roundUpdateEmailSubject(approvalOutcome()),
+  renderText: ({ name, nextRoundDetails }) => renderRoundUpdateEmailText(name, approvalOutcome(nextRoundDetails)),
+  renderHtml: ({ name, nextRoundDetails }) => roundUpdateEmailHtml(name, approvalOutcome(nextRoundDetails)),
+  waTemplateName: WHATSAPP_NEXT_ROUND_UPDATE_META_TEMPLATE.name,
+  waVariables: ({ name, nextRoundDetails }) =>
+    whatsappRoundUpdateBodyVariables(name, approvalOutcome(nextRoundDetails)),
 };
 
 async function sendNoticeEmail(

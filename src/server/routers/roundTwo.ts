@@ -57,6 +57,7 @@ import { roundTwoMediaForView, type RoundTwoMediaView } from "../round-two/media
 import { runRoundTwoReport } from "../round-two/report";
 import { canAddNextRound } from "@/lib/rounds/model";
 import { loadPriorRounds, loadTimeline } from "../rounds/timeline";
+import { approveRound1WithNextRound } from "@/lib/rounds/approve-with-next";
 import { approveRound1Silently } from "../rounds/round1-approval";
 import { hasProjectAccess, protectedProcedure, publicProcedure, router } from "../trpc";
 
@@ -596,9 +597,10 @@ export const roundTwoRouter = router({
       // A cancelled / no-show manual round is replaced in place.
       const timeline = await loadTimeline(ctx.supabase, candidateId);
       const round1 = timeline.find((r) => r.roundNumber === 1);
-      const onlyRound1 = !timeline.some((r) => r.roundNumber >= 2);
-      const approveNow = !!input.approveRound1 && onlyRound1 && round1?.decision === "none";
-      if (input.approveRound1 && onlyRound1 && round1?.decision === "rejected") {
+      // Also when Round 2 was cancelled / no-show and is replaced in place: that does not lock
+      // Round 1, so "Approve & create Round 2" must still approve it (else 409 "Approve round 1…").
+      const approveNow = approveRound1WithNextRound(input.approveRound1, timeline);
+      if (input.approveRound1 && round1?.decision === "rejected" && !timeline.some((r) => r.roundNumber > 2)) {
         throw new TRPCError({ code: "CONFLICT", message: "Round 1 was rejected. Reopen it before adding Round 2." });
       }
       if (approveNow) await requireDecisionManager(ctx.supabase, iv.project.organizationId, iv.projectId, ctx.user.id);
