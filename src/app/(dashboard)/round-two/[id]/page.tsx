@@ -30,7 +30,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import type { QuestionPlanItem, RoundTwoReport } from "@/lib/round-two/types";
 import { trpc } from "@/lib/trpc/client";
-import { ArrowLeft, Link2, Loader2, RefreshCw, Sparkles, Star, UserPlus, Video, X } from "lucide-react";
+import { formatDeclineDeliverySummary } from "@/lib/messaging/templates";
+import { ArrowLeft, Link2, Loader2, RefreshCw, Send, Sparkles, Star, UserPlus, Video, X } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -117,6 +118,17 @@ export default function RoundTwoDetailPage() {
     onSuccess: (r) => {
       setNewLink(r.candidateLink);
       shareLinks.mutate({ id });
+    },
+    onError: onErr,
+  });
+  const resend = trpc.roundTwo.resendCandidateLink.useMutation({
+    onSuccess: (r) => {
+      const failed = r.email.status === "failed" || r.whatsapp.status === "failed";
+      toast({
+        title: failed ? "Link not fully sent" : "Link resent",
+        description: formatDeclineDeliverySummary(r.email, r.whatsapp),
+        variant: failed ? "destructive" : "default",
+      });
     },
     onError: onErr,
   });
@@ -421,6 +433,16 @@ export default function RoundTwoDetailPage() {
                     <Link2 className="mr-1.5 h-3.5 w-3.5" />
                     {shareLinks.data || newLink ? "Refresh links" : "Show links"}
                   </Button>
+                  {joinable && (
+                    <Button size="sm" variant="outline" onClick={() => resend.mutate({ id })} disabled={resend.isLoading}>
+                      {resend.isLoading ? (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                      ) : (
+                        <Send className="mr-1.5 h-3.5 w-3.5" />
+                      )}
+                      Resend link to candidate
+                    </Button>
+                  )}
                   <Button size="sm" variant="ghost" onClick={() => rotate.mutate({ id })} disabled={rotate.isLoading}>
                     Rotate candidate link
                   </Button>

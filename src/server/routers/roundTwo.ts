@@ -58,6 +58,8 @@ import { runRoundTwoReport } from "../round-two/report";
 import { canAddNextRound } from "@/lib/rounds/model";
 import { loadPriorRounds, loadTimeline } from "../rounds/timeline";
 import { approveRound1WithNextRound } from "@/lib/rounds/approve-with-next";
+import { formatApprovalNextRoundDetails } from "@/lib/messaging/templates";
+import { sendNextRoundLinkWhatsapp } from "../decline-rejection";
 import { approveRound1Silently } from "../rounds/round1-approval";
 import { hasProjectAccess, protectedProcedure, publicProcedure, router } from "../trpc";
 
@@ -945,6 +947,69 @@ export const roundTwoRouter = router({
     const token = newRoundToken();
     const link = await persistCandidateToken(ctx.supabase, input.id, token);
     return { candidateLink: link };
+  }),
+
+  /**
+   * Re-send the candidate's join link by email and WhatsApp. Reuses the stored link, so a link the
+   * candidate already has keeps working (a new one is minted only if none was stored).
+   */
+  resendCandidateLink: protectedProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
+    const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
+    assertCanManage(access);
+    const round = access.round;
+    if (round.status !== "scheduled" && round.status !== "live") {
+      throw new TRPCError({ code: "BAD_REQUEST", message: "Schedule the interview before sending the link" });
+    }
+    const { data: cand } = await ctx.supabase
+      .from("candidates")
+      .select("name, email, phone")
+      .eq("id", round.candidateId)
+      .maybeSingle();
+    if (!cand) throw new TRPCError({ code: "NOT_FOUND", message: "Candidate not found" });
+
+    const { data: tokenRow, error: tokenErr } = await ctx.supabase
+      .from("round_two_interviews")
+      .select('"candidateInviteToken"')
+      .eq("id", round.id)
+      .maybeSingle();
+    if (tokenErr && /candidateInviteToken|42703|PGRST204/.test(`${tokenErr.code} ${tokenErr.message}`)) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Apply db migration 49 (round-two share tokens) to resend links." });
+    }
+    if (tokenErr) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: tokenErr.message });
+    const stored = (tokenRow?.candidateInviteToken as string | null | undefined)?.trim();
+    const link = stored ? candidateLink(stored) : await persistCandidateToken(ctx.supabase, round.id, newRoundToken());
+
+    const name = (cand.name as string | null)?.trim() || "there";
+    let email: MailOutcome = { status: "skipped", error: "No email address" };
+    if ((cand.email as string | null)?.trim()) {
+      email = await sendRoundTwoEmail(ctx.supabase, round.organizationId, {
+        to: cand.email as string,
+        toName: name,
+        subject: `Your interview link: ${round.title}`,
+        lines: [
+          `Hi ${name},`,
+          "Here is your link to the live video interview again.",
+          scheduleLine(round.scheduledAt, round.durationMin),
+          "Use a laptop with a camera and microphone, in a quiet place. Open the link a few minutes early to check your devices.",
+        ],
+        ctaUrl: link,
+        ctaLabel: "Join the interview",
+      });
+    }
+
+    const { data: roundLink } = await ctx.supabase.from("candidate_rounds").select("roundNumber").eq("roundTwoId", round.id).maybeSingle();
+    const roundNumber = (roundLink?.roundNumber as number | undefined) ?? 2;
+    const whatsapp = await sendNextRoundLinkWhatsapp(ctx.supabase, round.organizationId, {
+      name,
+      phone: cand.phone as string | null,
+      clearedRound: Math.max(1, roundNumber - 1),
+      nextRoundDetails: formatApprovalNextRoundDetails({
+        scheduledAt: round.scheduledAt,
+        durationMin: round.durationMin,
+        candidateLink: link,
+      }),
+    });
+    return { email, whatsapp };
   }),
 
   /**

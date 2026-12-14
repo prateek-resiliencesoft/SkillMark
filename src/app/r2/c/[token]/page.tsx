@@ -2,6 +2,8 @@
 
 import "@livekit/components-styles";
 import { CandidateFeedbackCard } from "@/components/round-two/candidate-feedback";
+import { CandidateWaitingRoom } from "@/components/round-two/candidate-waiting-room";
+import { candidateAccessMessage, nextAccessCheckMs, type CandidateAccess } from "@/lib/round-two/candidate-access";
 import { useRoundTwoCandidateCapture } from "@/components/round-two/room/candidate-capture";
 import { BoardSurfaces, CandidateTaskCard, useRoundTwoBoards, type BoardControls } from "@/components/round-two/room/boards";
 import { TaskHistory } from "@/components/round-two/room/task-history";
@@ -38,6 +40,9 @@ type Info = {
   organizationName: string;
   videoReady: boolean;
   feedbackGiven?: boolean;
+  /** Server clock and the server's access decision (waiting room / open / closed). */
+  serverNow?: string;
+  access?: CandidateAccess;
 };
 
 export default function CandidateRoundTwoPage() {
@@ -55,15 +60,36 @@ export default function CandidateRoundTwoPage() {
     setInAppBrowser(!!collectDeviceInfo()?.isInAppBrowser);
   }, []);
 
+  /** Server now − device now, so the countdown ignores a wrong device clock. */
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const [checkSeq, setCheckSeq] = useState(0);
+  const loadedRef = useRef(false);
+  const recheck = useCallback(() => setCheckSeq((n) => n + 1), []);
+
   useEffect(() => {
-    fetch(`/api/round-two/candidate?token=${encodeURIComponent(token)}`)
+    fetch(`/api/round-two/candidate?token=${encodeURIComponent(token)}`, { cache: "no-store" })
       .then(async (r) => {
         const body = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(body.error || "This interview link is not valid");
-        setInfo(body as Info);
+        const next = body as Info;
+        const serverMs = next.serverNow ? Date.parse(next.serverNow) : NaN;
+        if (Number.isFinite(serverMs)) setClockOffsetMs(serverMs - Date.now());
+        loadedRef.current = true;
+        setInfo(next);
       })
-      .catch((e: Error) => setError(e.message));
-  }, [token]);
+      .catch((e: Error) => {
+        // A failed re-check keeps the waiting room; only the first load shows the error.
+        if (!loadedRef.current) setError(e.message);
+      });
+  }, [token, checkSeq]);
+
+  // Waiting room: re-check with the server every minute, and right when the countdown ends.
+  const waitingMs = info?.access?.state === "waiting" ? info.access.msUntilOpen : null;
+  useEffect(() => {
+    if (waitingMs === null) return;
+    const t = window.setTimeout(recheck, nextAccessCheckMs(waitingMs));
+    return () => window.clearTimeout(t);
+  }, [waitingMs, checkSeq, recheck]);
 
   const join = async (choices: LocalUserChoices) => {
     setJoining(true);
@@ -76,6 +102,11 @@ export default function CandidateRoundTwoPage() {
         body: JSON.stringify({ token, consent: true, ...(device ? { device } : {}) }),
       });
       const body = await r.json().catch(() => ({}));
+      if (!r.ok && body.access) {
+        // Not open yet (or no longer): the server decides; show the matching screen.
+        setInfo((prev) => (prev ? { ...prev, access: body.access as CandidateAccess } : prev));
+        if (body.serverNow) setClockOffsetMs(Date.parse(body.serverNow) - Date.now());
+      }
       if (!r.ok) throw new Error(body.error || "Couldn't join");
       setConn({ url: body.url, token: body.token, choices });
     } catch (e) {
@@ -107,11 +138,26 @@ export default function CandidateRoundTwoPage() {
   }
 
   if (!info) {
-    return <Centered>{error ? <p className="text-sm text-muted-foreground">{error}</p> : <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />}</Centered>;
+    return (
+      <Centered>
+        {error ? (
+          <>
+            <AlertCircle className="h-8 w-8 text-destructive" />
+            <h1 className="text-lg font-semibold">We couldn&apos;t open this interview</h1>
+            <p className="max-w-sm text-sm text-muted-foreground">{error}. Please check the link in your email or contact the hiring team.</p>
+          </>
+        ) : (
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        )}
+      </Centered>
+    );
   }
 
   const when = info.scheduledAt ? new Date(info.scheduledAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : null;
-  const closed = info.status !== "scheduled" && info.status !== "live";
+  // Older API without `access`: same rule as before (status only).
+  const accessState = info.access?.state ?? (info.status === "scheduled" || info.status === "live" ? "open" : info.status === "ended" ? "completed" : "invalid");
+  const closed = accessState !== "open" && accessState !== "waiting";
+  const waiting = accessState === "waiting" && !!info.access?.opensAt;
 
   return (
     <div className="flex min-h-[100dvh] flex-col items-center justify-center gap-5 bg-background px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] text-foreground sm:gap-6 sm:p-6">
@@ -150,14 +196,19 @@ export default function CandidateRoundTwoPage() {
           {when ? ` · ${when}` : ""}
         </p>
       </div>
-      {closed ? (
-        info.status === "ended" ? (
+      {waiting ? (
+        <CandidateWaitingRoom opensAt={info.access!.opensAt!} clockOffsetMs={clockOffsetMs} durationMin={info.durationMin} onDue={recheck} />
+      ) : closed ? (
+        accessState === "completed" ? (
           <>
-            <p className="text-sm text-muted-foreground">This interview has ended. Thank you for your time!</p>
+            <p className="text-sm text-muted-foreground">{candidateAccessMessage("completed")}</p>
             {!info.feedbackGiven && <CandidateFeedbackCard token={token} />}
           </>
         ) : (
-          <p className="text-sm text-muted-foreground">This interview is not open.</p>
+          <div className="flex max-w-lg items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-left text-sm" role="alert">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+            <span>{candidateAccessMessage(accessState)}</span>
+          </div>
         )
       ) : !info.videoReady ? (
         <p className="text-sm text-muted-foreground">Video isn&apos;t available right now. Please try again in a few minutes.</p>
