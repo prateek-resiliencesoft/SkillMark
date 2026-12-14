@@ -997,12 +997,9 @@ export const roundTwoRouter = router({
       });
     }
 
-    const { data: roundLink } = await ctx.supabase.from("candidate_rounds").select("roundNumber").eq("roundTwoId", round.id).maybeSingle();
-    const roundNumber = (roundLink?.roundNumber as number | undefined) ?? 2;
     const whatsapp = await sendNextRoundLinkWhatsapp(ctx.supabase, round.organizationId, {
       name,
       phone: cand.phone as string | null,
-      clearedRound: Math.max(1, roundNumber - 1),
       nextRoundDetails: formatApprovalNextRoundDetails({
         scheduledAt: round.scheduledAt,
         durationMin: round.durationMin,

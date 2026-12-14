@@ -7,7 +7,6 @@ import {
   DECLINE_EMAIL_SUBJECT,
   DECLINE_WITH_REASON_EMAIL_SUBJECT,
   WHATSAPP_APPROVAL_META_TEMPLATE,
-  WHATSAPP_NEXT_ROUND_UPDATE_META_TEMPLATE,
   WHATSAPP_DECLINE_META_TEMPLATE,
   WHATSAPP_DECLINE_WITH_REASON_META_TEMPLATE,
   approvalEmailHtml,
@@ -19,7 +18,6 @@ import {
   renderDeclineEmailText,
   renderDeclineWithReasonEmailText,
   whatsappApprovalBodyVariables,
-  whatsappRoundUpdateBodyVariables,
   whatsappDeclineBodyVariables,
   whatsappDeclineWithReasonBodyVariables,
   type DeclineChannelOutcome,
@@ -206,31 +204,21 @@ async function sendMediaReviewNotice(
 }
 
 /**
- * Never throws. WhatsApp-only resend of a scheduled next round's link via `next_round_update`
- * ({{2}} "cleared Round N", {{3}} the details + join link). Email is sent by the caller.
+ * Never throws. WhatsApp-only resend of a scheduled next round's link, using the same approved
+ * template as Approve ({{2}} = next-round details + join link). Email is sent by the caller.
  */
 export async function sendNextRoundLinkWhatsapp(
   supabase: Db,
   organizationId: string,
-  opts: { name: string; phone: string | null | undefined; clearedRound: number; nextRoundDetails: string },
+  opts: { name: string; phone: string | null | undefined; nextRoundDetails: string },
 ): Promise<DeclineChannelOutcome> {
-  const notice: NoticeCopy = {
-    ...APPROVAL_NOTICE,
-    waTemplateName: WHATSAPP_NEXT_ROUND_UPDATE_META_TEMPLATE.name,
-    waVariables: ({ name, nextRoundDetails }) =>
-      whatsappRoundUpdateBodyVariables(name, {
-        kind: "passed",
-        roundNumber: opts.clearedRound,
-        detailsText: nextRoundDetails,
-      }),
-  };
   try {
     const cfg = await loadDeliveryConfig(supabase, organizationId);
     return await sendNoticeWhatsapp(
       cfg,
       opts.phone,
       { name: opts.name?.trim() || "there", interviewTitle: "", nextRoundDetails: opts.nextRoundDetails },
-      notice,
+      APPROVAL_NOTICE,
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Send failed";
