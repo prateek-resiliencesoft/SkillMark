@@ -8,6 +8,7 @@ import { DATA_TOPICS, USER_IDENTITY_PREFIX, candidateIdentity } from "@/lib/roun
 import { rejectCrossSiteRequest } from "@/lib/session-access";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { hashRoundToken } from "@/server/round-two/access";
+import { candidateAccessMessage, candidateRoundAccess } from "@/lib/round-two/candidate-access";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +29,7 @@ export async function GET(req: Request) {
   const round = await loadByToken(new URL(req.url).searchParams.get("token"));
   if (!round || round.status === "draft") return NextResponse.json({ error: "This interview link is not valid" }, { status: 404 });
   const { data: org } = await supabaseAdmin.from("organizations").select("name").eq("id", round.organizationId).maybeSingle();
+  const now = Date.now();
   return NextResponse.json({
     title: round.title,
     status: round.status,
@@ -37,7 +39,10 @@ export async function GET(req: Request) {
     organizationName: (org?.name as string | undefined) ?? "",
     videoReady: !!liveKitConfig(),
     feedbackGiven: !!round.candidateFeedbackAt,
-  });
+    // Server clock + access decision: the waiting room counts down against serverNow, not the device clock.
+    serverNow: new Date(now).toISOString(),
+    access: candidateRoundAccess({ status: round.status as string, scheduledAt: (round.scheduledAt as string | null) ?? null, durationMin: (round.durationMin as number | null) ?? null }, now),
+  }, { headers: { "Cache-Control": "no-store" } });
 }
 
 const JoinBody = z.object({
@@ -56,8 +61,20 @@ export async function POST(req: Request) {
   if (!parsed.success) return NextResponse.json({ error: "Please accept the recording notice to continue" }, { status: 400 });
   const round = await loadByToken(parsed.data.token);
   if (!round) return NextResponse.json({ error: "This interview link is not valid" }, { status: 404 });
-  if (round.status !== "scheduled" && round.status !== "live") {
-    return NextResponse.json({ error: round.status === "ended" ? "This interview has ended" : "This interview is not open" }, { status: 409 });
+  // Enforced here (not only by the page): before the scheduled time no room token is issued,
+  // so a refresh, a reopened link or a direct API call cannot get into the room early.
+  const now = Date.now();
+  const access = candidateRoundAccess({ status: round.status as string, scheduledAt: (round.scheduledAt as string | null) ?? null, durationMin: (round.durationMin as number | null) ?? null }, now);
+  if (access.state !== "open") {
+    return NextResponse.json(
+      {
+        error: candidateAccessMessage(access.state),
+        code: access.state === "waiting" ? "NOT_STARTED" : access.state.toUpperCase(),
+        access,
+        serverNow: new Date(now).toISOString(),
+      },
+      { status: access.state === "invalid" ? 404 : 409 },
+    );
   }
   const cfg = liveKitConfig();
   if (!cfg) return NextResponse.json({ error: "Video is not available right now" }, { status: 503 });
