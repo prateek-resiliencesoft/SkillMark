@@ -598,7 +598,8 @@ export function previewApprovalWhatsapp(
  */
 export const WHATSAPP_NEXT_ROUND_UPDATE_META_TEMPLATE = {
   name: "next_round_update",
-  category: "UTILITY",
+  // Approved by Meta as MARKETING for now. Switch back to "UTILITY" once Meta re-categorises it.
+  category: "MARKETING",
   language: "en_US",
   body: `Hi {{1}},
 
@@ -627,7 +628,13 @@ export interface NextRoundInfo {
 }
 
 export type RoundOutcome =
-  | { kind: "passed"; roundNumber: number; nextRound?: NextRoundInfo }
+  | {
+      kind: "passed";
+      roundNumber: number;
+      nextRound?: NextRoundInfo;
+      /** Ready-made next-steps text; wins over `nextRound` (e.g. the text the recruiter already sees). */
+      detailsText?: string | null;
+    }
   | { kind: "not_passed"; roundNumber: number; reason?: string | null };
 
 const ROUND_UPDATE_MAX_LEN = 1000;
@@ -665,6 +672,8 @@ function roundUpdateWhatsappDetails(o: RoundOutcome): string {
     const reason = oneLine(o.reason ?? "");
     return reason ? `${reason} ${ROUND_UPDATE_NOT_PASSED_CLOSING}` : ROUND_UPDATE_NOT_PASSED_CLOSING;
   }
+  const custom = oneLine(o.detailsText ?? "");
+  if (custom) return custom;
   const pairs = nextRoundPairs(o.nextRound).map(([k, v]) => `${k}: ${v}`);
   const link = oneLine(o.nextRound?.link ?? "");
   if (link) pairs.push(`Join: ${link}`);
@@ -696,6 +705,8 @@ export function roundUpdateEmailSubject(o: RoundOutcome): string {
 /** Email keeps real line breaks: bulleted round details, then the link under JOIN HERE. */
 function roundUpdateEmailDetails(o: RoundOutcome): string {
   if (o.kind === "not_passed") return roundUpdateWhatsappDetails(o);
+  const custom = oneLine(o.detailsText ?? "");
+  if (custom) return custom;
   const pairs = nextRoundPairs(o.nextRound);
   const link = oneLine(o.nextRound?.link ?? "");
   if (!pairs.length && !link) return ROUND_UPDATE_NEXT_ROUND_PENDING;

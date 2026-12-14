@@ -165,7 +165,8 @@ test("declineWithReasonEmailHtml escapes reason and has no Start interview CTA",
 test("next_round_update Meta template: name, en_US, 3 ordered variables, ends on fixed text", () => {
   const t = WHATSAPP_NEXT_ROUND_UPDATE_META_TEMPLATE;
   assert.equal(t.name, "next_round_update");
-  assert.equal(t.category, "UTILITY");
+  // Meta approved it as MARKETING; switch to UTILITY once re-categorised.
+  assert.equal(t.category, "MARKETING");
   assert.equal(t.language, "en_US");
   assert.deepEqual(t.body.match(/\{\{\d\}\}/g), ["{{1}}", "{{2}}", "{{3}}"]);
   assert.match(t.body, /Team RESILIENCESOFT$/);
@@ -238,4 +239,17 @@ test("round update email: subject, bulleted details, no leftover placeholders or
   const failed = { kind: "not_passed" as const, roundNumber: 2 };
   assert.equal(roundUpdateEmailSubject(failed), "Your Round 2 update – RESILIENCESOFT");
   assert.match(renderRoundUpdateEmailText("prateek", failed), /will not be moving forward/);
+});
+
+test("round update: detailsText (recruiter-visible next-round text) wins and stays one line", () => {
+  const text = "Next round: Sat, 2 Nov 2026, 10:00 AM IST (45 min). Join: https://x.test/r2";
+  const [, outcome, details] = whatsappRoundUpdateBodyVariables("Priya", {
+    kind: "passed",
+    roundNumber: 1,
+    detailsText: `${text}\n`,
+    nextRound: { roundName: "ignored" },
+  });
+  assert.match(outcome, /cleared Round 1/);
+  assert.equal(details, text);
+  assert.match(renderRoundUpdateEmailText("Priya", { kind: "passed", roundNumber: 1, detailsText: text }), /Join: https:\/\/x\.test\/r2/);
 });
