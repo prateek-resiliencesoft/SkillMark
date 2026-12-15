@@ -17,7 +17,8 @@ import { generateQuestionPlan } from "../round-two/plan";
 import { planChatErrorToTrpc } from "../round-two/plan-chat-errors";
 import { getSessionOverallScore, type SessionScoreInsights } from "@/lib/session-score";
 import { loadLatestRounds, loadPriorRounds, loadProjectRounds, loadRoundsByCandidate, loadTimeline, type TimelineRound } from "../rounds/timeline";
-import { sendDeclineRejection } from "../decline-rejection";
+import { sendDeclineRejection, sendFinalApprovalWhatsapp } from "../decline-rejection";
+import { finalApprovalBlockMessage, finalApprovalEligibility } from "@/lib/rounds/final-approval";
 import { hasProjectAccess, protectedProcedure, router } from "../trpc";
 import { planItemSchema } from "./roundTwo";
 
@@ -575,10 +576,38 @@ export const roundsRouter = router({
     if (row.decisionNotifiedAt) return { skipped: "already_sent" as const };
     const chain = await loadChain(ctx.supabase, round.candidateId);
     if (!chain.candidate.sessionId) return { skipped: "no_session" as const };
-    const delivery = await sendDeclineRejection(ctx.supabase, chain.candidate.sessionId, round.organizationId, { reason: (row.decisionReason as string | null) ?? undefined });
+    const delivery = await sendDeclineRejection(ctx.supabase, chain.candidate.sessionId, round.organizationId, { reason: (row.decisionReason as string | null) ?? undefined, roundNumber: round.roundNumber });
     const sent = delivery.email?.status === "sent" || delivery.whatsapp?.status === "sent";
     if (sent) await ctx.supabase.from("candidate_rounds").update({ decisionNotifiedAt: new Date().toISOString() }).eq("id", round.id);
     return { delivery };
+  }),
+
+  /**
+   * "Send final approval": WhatsApp (next_round_update_utility) that the candidate cleared all rounds.
+   * Only from the final round, once it is approved; approving never sends it. Sent once:
+   * `decisionNotifiedAt` records it (and is cleared if the decision changes).
+   */
+  sendFinalApproval: protectedProcedure.input(z.object({ roundId: z.string() })).mutation(async ({ ctx, input }) => {
+    const round = await loadRound(ctx.supabase, input.roundId);
+    await requireProjectManager(ctx.supabase, round.organizationId, round.projectId, ctx.user.id);
+    const { data: row } = await ctx.supabase.from("candidate_rounds").select('"decisionNotifiedAt"').eq("id", round.id).maybeSingle();
+    const timeline = await loadTimeline(ctx.supabase, round.candidateId);
+    const me = timeline.find((r) => r.id === round.id);
+    if (!me) throw new TRPCError({ code: "NOT_FOUND", message: "Round not found" });
+    const gate = finalApprovalEligibility(timeline, me.roundNumber, (row?.decisionNotifiedAt as string | null) ?? null);
+    if (!gate.ok) {
+      if (gate.reason === "already_sent") return { skipped: "already_sent" as const };
+      throw new TRPCError({ code: "BAD_REQUEST", message: finalApprovalBlockMessage(gate.reason) });
+    }
+    const chain = await loadChain(ctx.supabase, round.candidateId);
+    const whatsapp = await sendFinalApprovalWhatsapp(ctx.supabase, round.organizationId, {
+      name: chain.candidate.name,
+      phone: chain.candidate.phone,
+    });
+    if (whatsapp.status === "sent") {
+      await ctx.supabase.from("candidate_rounds").update({ decisionNotifiedAt: new Date().toISOString() }).eq("id", round.id);
+    }
+    return { whatsapp };
   }),
 
   /** Add the same AI round to several candidates (create, save the plan, send the invite). Failures leave a draft. */

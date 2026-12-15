@@ -1755,7 +1755,7 @@ export const sessionRouter = router({
           ctx.supabase,
           input.sessionId,
           interviewData.project.organizationId,
-          { reason: input.rejectReason },
+          { reason: input.rejectReason, rejectTags: input.rejectTags },
         );
         return { ...result, ...delivery };
       }

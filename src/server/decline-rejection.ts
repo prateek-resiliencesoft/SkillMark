@@ -6,9 +6,6 @@ import {
   APPROVAL_NEXT_ROUND_PENDING,
   DECLINE_EMAIL_SUBJECT,
   DECLINE_WITH_REASON_EMAIL_SUBJECT,
-  WHATSAPP_APPROVAL_META_TEMPLATE,
-  WHATSAPP_DECLINE_META_TEMPLATE,
-  WHATSAPP_DECLINE_WITH_REASON_META_TEMPLATE,
   approvalEmailHtml,
   declineEmailHtml,
   declineWithReasonEmailHtml,
@@ -22,6 +19,15 @@ import {
   whatsappDeclineWithReasonBodyVariables,
   type DeclineChannelOutcome,
 } from "@/lib/messaging/templates";
+import {
+  WHATSAPP_ROUND_OUTCOME_TEMPLATE,
+  declineReasonText,
+  roundLabel,
+  roundOutcomeWhatsappVariables,
+  type RoundOutcomeMessage,
+} from "@/lib/messaging/round-outcome-whatsapp";
+import { rejectTagLabel } from "@/lib/reject-tags";
+import { appBaseUrl } from "./batch-access";
 import { loadDeliveryConfig, type DeliveryConfig } from "./invite-delivery";
 import type { Context } from "./context";
 
@@ -41,6 +47,8 @@ type NoticeContext = {
   reason?: string;
   /** Approve shortlist {{2}}: next-round details or "na". */
   nextRoundDetails?: string;
+  /** WhatsApp outcome for `next_round_update_utility` ({{2}} context). */
+  outcome?: RoundOutcomeMessage;
 };
 
 type NoticeCopy = {
@@ -57,7 +65,7 @@ const DECLINE_NOTICE: NoticeCopy = {
   emailSubject: DECLINE_EMAIL_SUBJECT,
   renderText: ({ name }) => renderDeclineEmailText(name),
   renderHtml: ({ name }) => declineEmailHtml(name),
-  waTemplateName: WHATSAPP_DECLINE_META_TEMPLATE.name,
+  waTemplateName: WHATSAPP_ROUND_OUTCOME_TEMPLATE.name,
   waVariables: ({ name }) => whatsappDeclineBodyVariables(name),
 };
 
@@ -66,7 +74,7 @@ const DECLINE_NOTICE_WITH_REASON: NoticeCopy = {
   emailSubject: DECLINE_WITH_REASON_EMAIL_SUBJECT,
   renderText: ({ name, reason }) => renderDeclineWithReasonEmailText(name, reason ?? ""),
   renderHtml: ({ name, reason }) => declineWithReasonEmailHtml(name, reason ?? ""),
-  waTemplateName: WHATSAPP_DECLINE_WITH_REASON_META_TEMPLATE.name,
+  waTemplateName: WHATSAPP_ROUND_OUTCOME_TEMPLATE.name,
   waVariables: ({ name, reason }) => whatsappDeclineWithReasonBodyVariables(name, reason ?? ""),
 };
 
@@ -75,7 +83,7 @@ const APPROVAL_NOTICE: NoticeCopy = {
   emailSubject: APPROVAL_EMAIL_SUBJECT,
   renderText: ({ name, nextRoundDetails }) => renderApprovalEmailText(name, nextRoundDetails),
   renderHtml: ({ name, nextRoundDetails }) => approvalEmailHtml(name, nextRoundDetails),
-  waTemplateName: WHATSAPP_APPROVAL_META_TEMPLATE.name,
+  waTemplateName: WHATSAPP_ROUND_OUTCOME_TEMPLATE.name,
   waVariables: ({ name, nextRoundDetails }) => whatsappApprovalBodyVariables(name, nextRoundDetails),
 };
 
@@ -141,7 +149,7 @@ async function sendNoticeWhatsapp(
     baseUrl: cfg.resilio.baseUrl,
     to,
     templateName: notice.waTemplateName,
-    bodyVariables: notice.waVariables(ctx),
+    bodyVariables: ctx.outcome ? roundOutcomeWhatsappVariables(ctx.name, ctx.outcome) : notice.waVariables(ctx),
   });
   return { status: r.ok ? "sent" : "failed", error: r.error };
 }
@@ -151,7 +159,7 @@ async function sendMediaReviewNotice(
   sessionId: string,
   organizationId: string,
   notice: NoticeCopy,
-  opts?: { reason?: string; nextRoundDetails?: string },
+  opts?: { reason?: string; rejectTags?: string[] | null; roundNumber?: number; nextRoundDetails?: string },
 ): Promise<MediaReviewNoticeDeliveryResult> {
   const out: MediaReviewNoticeDeliveryResult = {};
   try {
@@ -190,6 +198,16 @@ async function sendMediaReviewNotice(
       reason: opts?.reason,
       nextRoundDetails: opts?.nextRoundDetails,
     };
+    if (notice === APPROVAL_NOTICE) {
+      ctx.outcome = await shortlistOutcome(supabase, session.candidateId as string);
+    } else {
+      const tagLabels = (opts?.rejectTags ?? []).map((t) => rejectTagLabel(t));
+      ctx.outcome = {
+        kind: "declined",
+        roundName: roundLabel(opts?.roundNumber ?? 1),
+        reason: declineReasonText(opts?.reason, tagLabels),
+      };
+    }
     const cfg = await loadDeliveryConfig(supabase, organizationId);
     out.email = await sendNoticeEmail(cfg, candidate.email, ctx, notice);
     out.whatsapp = await sendNoticeWhatsapp(cfg, candidate.phone, ctx, notice);
@@ -204,20 +222,80 @@ async function sendMediaReviewNotice(
 }
 
 /**
+ * Shortlist {{2}} for Round 1: the next round's schedule + join link when it is already set up,
+ * otherwise "will share shortly". Best-effort: any lookup problem falls back to "shortly".
+ */
+async function shortlistOutcome(supabase: Db, candidateId: string): Promise<RoundOutcomeMessage> {
+  const base = { kind: "shortlisted" as const, roundName: roundLabel(1), nextRound: roundLabel(2) };
+  try {
+    const { data: rows } = await supabase
+      .from("candidate_rounds")
+      .select('id, "roundNumber", kind, "roundTwoId", "aiCandidateId", "expiresAt", "cancelledAt"')
+      .eq("candidateId", candidateId)
+      .gt("roundNumber", 1)
+      .order("roundNumber", { ascending: true });
+    const next = (rows ?? []).find((r) => !r.cancelledAt);
+    if (!next) return base;
+    const named = { ...base, nextRound: roundLabel(next.roundNumber as number) };
+    if (next.kind === "manual" && next.roundTwoId) {
+      const { data: r2 } = await supabase
+        .from("round_two_interviews")
+        .select('status, "scheduledAt", "candidateInviteToken"')
+        .eq("id", next.roundTwoId as string)
+        .maybeSingle();
+      const token = (r2?.candidateInviteToken as string | null | undefined)?.trim();
+      if (r2 && (r2.status === "scheduled" || r2.status === "live") && r2.scheduledAt && token) {
+        return { ...named, meeting: { scheduledAt: r2.scheduledAt as string, link: `${appBaseUrl()}/r2/c/${token}` } };
+      }
+      return named;
+    }
+    if (next.kind === "ai" && next.aiCandidateId) {
+      const { data: c } = await supabase.from("candidates").select('"inviteToken", "scheduledAt"').eq("id", next.aiCandidateId as string).maybeSingle();
+      const token = (c?.inviteToken as string | null | undefined)?.trim();
+      if (c?.scheduledAt && token) {
+        return { ...named, meeting: { scheduledAt: c.scheduledAt as string, link: `${appBaseUrl()}/i/invite/${token}` } };
+      }
+    }
+    return named;
+  } catch (err) {
+    log.error("shortlist outcome lookup failed", candidateId, err instanceof Error ? err.message : String(err));
+    return base;
+  }
+}
+
+/**
  * Never throws. WhatsApp-only resend of a scheduled next round's link, using the same approved
  * template as Approve ({{2}} = next-round details + join link). Email is sent by the caller.
  */
 export async function sendNextRoundLinkWhatsapp(
   supabase: Db,
   organizationId: string,
-  opts: { name: string; phone: string | null | undefined; nextRoundDetails: string },
+  opts: {
+    name: string;
+    phone: string | null | undefined;
+    nextRoundDetails: string;
+    /** Scheduled round being re-sent (for the `next_round_update_utility` {{2}} context). */
+    round?: { roundNumber: number; scheduledAt: string | null; candidateLink: string };
+  },
 ): Promise<DeclineChannelOutcome> {
   try {
     const cfg = await loadDeliveryConfig(supabase, organizationId);
     return await sendNoticeWhatsapp(
       cfg,
       opts.phone,
-      { name: opts.name?.trim() || "there", interviewTitle: "", nextRoundDetails: opts.nextRoundDetails },
+      {
+        name: opts.name?.trim() || "there",
+        interviewTitle: "",
+        nextRoundDetails: opts.nextRoundDetails,
+        outcome: opts.round
+          ? {
+              kind: "shortlisted",
+              roundName: roundLabel(opts.round.roundNumber - 1),
+              nextRound: roundLabel(opts.round.roundNumber),
+              meeting: { scheduledAt: opts.round.scheduledAt, link: opts.round.candidateLink },
+            }
+          : undefined,
+      },
       APPROVAL_NOTICE,
     );
   } catch (err) {
@@ -232,12 +310,14 @@ export async function sendDeclineRejection(
   supabase: Db,
   sessionId: string,
   organizationId: string,
-  opts?: { reason?: string | null },
+  opts?: { reason?: string | null; rejectTags?: string[] | null; roundNumber?: number },
 ): Promise<DeclineDeliveryResult> {
   const reason = opts?.reason?.trim() || "";
   const notice = hasDeclineReason(reason) ? DECLINE_NOTICE_WITH_REASON : DECLINE_NOTICE;
   return sendMediaReviewNotice(supabase, sessionId, organizationId, notice, {
     reason: reason || undefined,
+    rejectTags: opts?.rejectTags,
+    roundNumber: opts?.roundNumber,
   });
 }
 
@@ -251,4 +331,28 @@ export async function sendApprovalShortlist(
   return sendMediaReviewNotice(supabase, sessionId, organizationId, APPROVAL_NOTICE, {
     nextRoundDetails: opts?.nextRoundDetails?.trim() || APPROVAL_NEXT_ROUND_PENDING,
   });
+}
+
+/**
+ * Never throws. "Send final approval" (all rounds cleared): WhatsApp only, through
+ * next_round_update_utility. There is no final-approval email, so none is sent.
+ */
+export async function sendFinalApprovalWhatsapp(
+  supabase: Db,
+  organizationId: string,
+  opts: { name: string; phone: string | null | undefined },
+): Promise<DeclineChannelOutcome> {
+  try {
+    const cfg = await loadDeliveryConfig(supabase, organizationId);
+    return await sendNoticeWhatsapp(
+      cfg,
+      opts.phone,
+      { name: opts.name?.trim() || "there", interviewTitle: "", outcome: { kind: "final_approved" } },
+      APPROVAL_NOTICE,
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Send failed";
+    log.error("final approval whatsapp failed", organizationId, msg);
+    return { status: "failed", error: msg };
+  }
 }

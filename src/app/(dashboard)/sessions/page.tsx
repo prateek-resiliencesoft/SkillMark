@@ -95,7 +95,7 @@ import { LeftFollowupAction } from "@/components/candidates/left-followup-action
 import { RoundFilterSegments } from "@/components/round-two/round-filter-segments";
 import { RoundTwoStatusBadge } from "@/components/round-two/status-badge";
 import { DecisionCell, RoundChipsCell, SESSION_ROW_ACTIONS, SessionStatusCell } from "@/components/sessions/session-table-cells";
-import { latestRoundStatus } from "@/lib/round-details";
+import { statusColumnDisplays } from "@/lib/session-status-display";
 import {
   clampRoundFilter,
   type RoundFilterValue,
@@ -877,19 +877,20 @@ export default function CandidatesPage() {
             <span className="text-muted-foreground">-</span>
           );
         }
-        // "All rounds": once a candidate has a Round 2 that is scheduled / live / ended, lead with it
-        // (the Round 1 status stays underneath) instead of showing only the older Round 1 result.
+        // Each round's actual state as peer badges (R1 Completed · R2 Scheduled, etc.).
         const latestR2 = effectiveRoundFilter !== 1 && row.type === "candidate" ? r2ByCandidateId[row.id] : undefined;
-        const leadR2 = !!latestR2 && latestRoundStatus(statusLabel(row), latestR2).round === 2;
+        const approved = getReviewOutcome(row) === "approved";
+        const { r1, r2 } = statusColumnDisplays(row.session, latestR2 ?? null, {
+          approved,
+          linkExpired: isRowLinkExpired(row),
+          includeR2: effectiveRoundFilter !== 1 && row.type === "candidate",
+        });
         return (
           <SessionStatusCell
-            r1Label={statusLabel(row)}
-            session={row.session}
-            linkExpired={isRowLinkExpired(row)}
-            r2Status={leadR2 ? latestR2!.status : null}
+            r1={r1}
+            r2={r2}
             r1Short={isZh ? "第1轮" : "R1"}
             r2Short={isZh ? "第2轮" : "R2"}
-            quitEarlyLabel={isZh ? "提前退出" : undefined}
           />
         );
       }

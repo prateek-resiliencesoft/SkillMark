@@ -177,7 +177,21 @@ export function validateCandidateForm(f: CandidateFormState): Record<string, str
   if (!f.name.trim()) err.name = "Name is required";
   if (f.email.trim() && !EMAIL_RE.test(f.email.trim())) err.email = "Invalid email";
   const ph = cleanPhone(f.phone);
-  if (ph && !/^\+\d{7,15}$/.test(ph)) err.phone = "Use + and country code, e.g. +919876543210";
+  if (ph) {
+    if (!/^\+\d{7,15}$/.test(ph)) {
+      err.phone = "Use + and country code, e.g. +919876543210";
+    } else {
+      const { code, local } = splitPhone(ph);
+      const range = nationalDigitRange(code);
+      const n = local.replace(/\D/g, "").length;
+      if (range && (n < range.min || n > range.max)) {
+        err.phone =
+          range.min === range.max
+            ? `Enter ${range.min} digits for ${code}`
+            : `Enter ${range.min}–${range.max} digits for ${code}`;
+      }
+    }
+  }
   return err;
 }
 
@@ -353,21 +367,35 @@ export function SkillChips({
   );
 }
 
-export const COUNTRY_CODES = [
-  { code: "+91", label: "IN +91" },
-  { code: "+1", label: "US/CA +1" },
-  { code: "+44", label: "UK +44" },
-  { code: "+971", label: "AE +971" },
-  { code: "+61", label: "AU +61" },
-  { code: "+65", label: "SG +65" },
-  { code: "+49", label: "DE +49" },
-  { code: "+33", label: "FR +33" },
-  { code: "+966", label: "SA +966" },
-  { code: "+974", label: "QA +974" },
-  { code: "+977", label: "NP +977" },
-  { code: "+880", label: "BD +880" },
-  { code: "+94", label: "LK +94" },
+/** Country dial codes + expected national (subscriber) digit length after the code. */
+export const COUNTRY_CODES: {
+  code: string;
+  label: string;
+  /** Exact length, or minimum when digitsMax is set. */
+  digits: number;
+  digitsMax?: number;
+}[] = [
+  { code: "+91", label: "IN +91", digits: 10 },
+  { code: "+1", label: "US/CA +1", digits: 10 },
+  { code: "+44", label: "UK +44", digits: 10 },
+  { code: "+971", label: "AE +971", digits: 9 },
+  { code: "+61", label: "AU +61", digits: 9 },
+  { code: "+65", label: "SG +65", digits: 8 },
+  { code: "+49", label: "DE +49", digits: 10, digitsMax: 12 },
+  { code: "+33", label: "FR +33", digits: 9 },
+  { code: "+966", label: "SA +966", digits: 9 },
+  { code: "+974", label: "QA +974", digits: 8 },
+  { code: "+977", label: "NP +977", digits: 10 },
+  { code: "+880", label: "BD +880", digits: 10 },
+  { code: "+94", label: "LK +94", digits: 9 },
 ];
+
+/** National digit min/max for a dial code (+91 → 10). Null for custom / unknown. */
+export function nationalDigitRange(code: string): { min: number; max: number } | null {
+  const c = COUNTRY_CODES.find((x) => x.code === code);
+  if (!c) return null;
+  return { min: c.digits, max: c.digitsMax ?? c.digits };
+}
 
 /** Split "+91 98765 43210" → { code: "+91", local: "98765 43210" }. Unknown/missing code → default +91. */
 export function splitPhone(phone: string, fallback = "+91"): { code: string; local: string } {
@@ -431,16 +459,28 @@ export function PhoneInput({
   const { code, local } = splitPhone(value);
   const [selCode, setSelCode] = useState(code);
   const effective = value.trim() ? code : selCode;
+  const range = nationalDigitRange(effective);
+  const maxLen = effective === "custom" ? 16 : (range?.max ?? 15);
+  const placeholder =
+    effective === "custom"
+      ? "+CC number"
+      : range?.min === range?.max
+        ? `${range!.min} digits`
+        : `${range!.min}–${range!.max} digits`;
   return (
-    <div className="flex gap-1.5">
+    <div className="flex min-w-0 gap-1.5">
       <Select
         value={effective}
         onValueChange={(c) => {
           setSelCode(c);
-          onChange(joinPhone(c, local));
+          const nextRange = nationalDigitRange(c);
+          const digitsOnly = local.replace(/\D/g, "");
+          const clipped =
+            nextRange && c !== "custom" ? digitsOnly.slice(0, nextRange.max) : digitsOnly;
+          onChange(joinPhone(c, clipped));
         }}
       >
-        <SelectTrigger className="h-9 w-[104px] shrink-0 text-sm" aria-label="Country code">
+        <SelectTrigger className="h-9 w-[7.25rem] shrink-0 text-sm" aria-label="Country code">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -455,10 +495,20 @@ export function PhoneInput({
       <Input
         id={id}
         inputMode="tel"
-        placeholder={effective === "custom" ? "+CC number" : "98765 43210"}
+        autoComplete="tel-national"
+        placeholder={placeholder}
         value={local}
-        onChange={(e) => onChange(joinPhone(effective, e.target.value))}
-        className={cn("h-9 text-sm", invalid && "border-destructive focus-visible:ring-destructive")}
+        maxLength={maxLen + (effective === "custom" ? 4 : 0)}
+        onChange={(e) => {
+          const raw = e.target.value;
+          if (effective === "custom") {
+            onChange(joinPhone(effective, raw));
+            return;
+          }
+          const digitsOnly = raw.replace(/\D/g, "").slice(0, maxLen);
+          onChange(joinPhone(effective, digitsOnly));
+        }}
+        className={cn("h-9 min-w-0 flex-1 text-sm", invalid && "border-destructive focus-visible:ring-destructive")}
         aria-invalid={invalid}
       />
     </div>
@@ -477,14 +527,14 @@ function FieldSection({
   className?: string;
 }) {
   return (
-    <section className={cn("rounded-xl border bg-card p-4 shadow-sm", className)}>
+    <section className={cn("min-w-0 rounded-xl border bg-card p-4 shadow-sm", className)}>
       <div className="mb-3 flex items-center gap-2">
         <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
           <Icon className="h-3.5 w-3.5" />
         </span>
         <h4 className="text-sm font-semibold">{title}</h4>
       </div>
-      <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">{children}</div>
+      <div className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">{children}</div>
     </section>
   );
 }
@@ -611,7 +661,13 @@ export function CandidateFormFields({
             />
           </div>
         </Field>
-        <Field label="Phone (WhatsApp)" htmlFor={`${idPrefix}phone`} error={errors.phone} missing={miss(!form.phone.trim())}>
+        <Field
+          label="Phone (WhatsApp)"
+          htmlFor={`${idPrefix}phone`}
+          error={errors.phone}
+          missing={miss(!form.phone.trim())}
+          className="sm:col-span-2"
+        >
           <PhoneInput
             id={`${idPrefix}phone`}
             value={form.phone}

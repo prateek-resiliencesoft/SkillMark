@@ -960,6 +960,8 @@ export const roundTwoRouter = router({
     if (round.status !== "scheduled" && round.status !== "live") {
       throw new TRPCError({ code: "BAD_REQUEST", message: "Schedule the interview before sending the link" });
     }
+    const { data: resendLink } = await ctx.supabase.from("candidate_rounds").select('"roundNumber"').eq("roundTwoId", round.id).maybeSingle();
+    const resendRoundNumber = (resendLink?.roundNumber as number | undefined) ?? 2;
     const { data: cand } = await ctx.supabase
       .from("candidates")
       .select("name, email, phone")
@@ -1005,6 +1007,7 @@ export const roundTwoRouter = router({
         durationMin: round.durationMin,
         candidateLink: link,
       }),
+      round: { roundNumber: resendRoundNumber, scheduledAt: round.scheduledAt, candidateLink: link },
     });
     return { email, whatsapp };
   }),

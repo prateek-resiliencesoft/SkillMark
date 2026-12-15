@@ -74,10 +74,8 @@ import { trpc } from "@/lib/trpc/client";
 import { StatusLegend, StatusPill } from "@/components/interview/session-status-pill";
 import { cn } from "@/lib/utils";
 import { DecisionCell, RoundChipsCell, SESSION_ROW_ACTIONS, SessionStatusCell } from "@/components/sessions/session-table-cells";
-import { formatSessionStatusLabel } from "@/lib/preflight";
-import { latestRoundStatus } from "@/lib/round-details";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { rescheduledDisplay, round2ReportDisplay } from "@/lib/session-status-display";
+import { rescheduledDisplay, round2ReportDisplay, statusColumnDisplays } from "@/lib/session-status-display";
 import {
     ArrowDown,
     ArrowUp,
@@ -1193,22 +1191,18 @@ export function CandidateManager({
                         );
                       })(),
                       status: (() => {
-                        const r1Label = formatSessionStatusLabel(row.session);
                         const r2Meta = row.type === "candidate" ? row.round2 ?? null : null;
-                        const leadR2 = !!r2Meta && latestRoundStatus(r1Label, r2Meta).round === 2;
-                        const r1 = round1For(row);
-                        const r2 = leadR2 ? round2For(row) : null;
-                        const report = leadR2 ? round2ReportDisplay(r2Meta) : null;
-                        const attempt = leadR2 ? rescheduledDisplay(r2Meta) : null;
                         const linkExpired = row.type === "candidate" && isLinkExpired({ session: row.session, expiresAt: row.expiresAt });
+                        const approved = row.type === "candidate" && row.decisionStatus === "approved";
+                        const { r1, r2 } = statusColumnDisplays(row.session, r2Meta, {
+                          approved,
+                          linkExpired,
+                          includeR2: row.type === "candidate",
+                        });
+                        const report = r2Meta ? round2ReportDisplay(r2Meta) : null;
+                        const attempt = r2Meta ? rescheduledDisplay(r2Meta) : null;
                         return (
-                          <SessionStatusCell
-                            r1Label={r1Label}
-                            session={row.session}
-                            linkExpired={linkExpired}
-                            r2Status={leadR2 ? r2Meta!.status : null}
-                            hint={r2 ? `Round 2: ${r2.hint} Round 1: ${r1.hint}` : r1.hint}
-                          >
+                          <SessionStatusCell r1={r1} r2={r2}>
                             {report || attempt ? (
                               <div className="flex flex-wrap items-center gap-1">
                                 {report ? <StatusPill status={report} className="px-1.5 py-0 text-[10px]" /> : null}
