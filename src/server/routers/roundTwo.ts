@@ -1628,6 +1628,30 @@ export const roundTwoRouter = router({
       return { roundTwoId: id, mode, ...result };
     }),
 
+  /** Manager/interviewer overrides of AI rubric marks on a ready report (cleared by Re-analyse). */
+  saveAiRubricOverrides: protectedProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        overrides: z.record(z.string().max(80), z.number().int().min(1).max(5)),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
+      if (access.role === "observer") {
+        throw new TRPCError({ code: "FORBIDDEN", message: "Observers can't change AI marks" });
+      }
+      if (access.round.status !== "ended" || access.round.reportStatus !== "ready") {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Report isn't ready to edit yet" });
+      }
+      const report = (access.round.report ?? null) as Record<string, unknown> | null;
+      if (!report) throw new TRPCError({ code: "BAD_REQUEST", message: "No report to update" });
+      const next = { ...report, aiRubricOverrides: sanitizeRubricScores(input.overrides) };
+      const { error } = await ctx.supabase.from("round_two_interviews").update({ report: next }).eq("id", input.id);
+      if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+      return { ok: true };
+    }),
+
   retryReport: protectedProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
     const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
     assertCanManage(access);

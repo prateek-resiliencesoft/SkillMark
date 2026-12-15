@@ -11,6 +11,12 @@ export const CRITERION_NOTE_MAX = 2000;
 /** Draft autosave delay after the last change. */
 export const SCORECARD_AUTOSAVE_MS = 2000;
 
+/**
+ * Weight of the panel (interviewer) mark in the combined 1–5 score.
+ * AI weight is `1 - PANEL_WEIGHT`. Change this one constant to retune.
+ */
+export const PANEL_WEIGHT = 0.5;
+
 const RUBRIC: readonly string[] = ROUND2_RUBRIC;
 const canonical = new Map(RUBRIC.map((c) => [c.toLowerCase(), c]));
 
@@ -111,6 +117,55 @@ export function buildRubricComparison(cards: readonly PanelCard[], ai: LiveScori
       delta: panelAvg != null && aiScore != null ? Math.round((panelAvg - aiScore) * 10) / 10 : null,
     };
   });
+}
+
+/** Combined 1–5 mark. Missing side → other side only. Both missing → null. */
+export function combinedMark(
+  panel: number | null | undefined,
+  ai: number | null | undefined,
+  panelWeight = PANEL_WEIGHT,
+): number | null {
+  const w = Math.min(1, Math.max(0, panelWeight));
+  if (panel != null && ai != null) return Math.round((w * panel + (1 - w) * ai) * 10) / 10;
+  if (panel != null) return panel;
+  if (ai != null) return ai;
+  return null;
+}
+
+/** Apply manager AI mark overrides onto a live rubric (does not mutate input). */
+export function applyAiRubricOverrides(
+  ai: LiveScoring | null | undefined,
+  overrides: Record<string, number> | null | undefined,
+): LiveScoring | null {
+  if (!ai) return null;
+  const clean = sanitizeRubricScores(overrides ?? {});
+  if (!Object.keys(clean).length) return ai;
+  return {
+    ...ai,
+    scores: RUBRIC.map((criterion) => {
+      const existing = ai.scores.find((s) => s.criterion.toLowerCase() === criterion.toLowerCase());
+      const override = clean[criterion];
+      if (override == null && !existing) {
+        return { criterion, score: null, reason: "" };
+      }
+      return {
+        criterion,
+        score: override ?? existing?.score ?? null,
+        reason: existing?.reason ?? (override != null ? "Manager override" : ""),
+        evidence: existing?.evidence,
+        verified: existing?.verified,
+      };
+    }),
+  };
+}
+
+/** Mean of per-criterion combined marks (null when nothing to average). */
+export function headlineCombinedMark(rows: readonly RubricComparisonRow[], panelWeight = PANEL_WEIGHT): number | null {
+  const vals = rows
+    .map((r) => combinedMark(r.panelAvg, r.ai?.score ?? null, panelWeight))
+    .filter((n): n is number => n != null);
+  if (!vals.length) return null;
+  return Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
 }
 
 /** Wording for how far the panel is from the AI on one criterion. */

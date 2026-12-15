@@ -229,12 +229,20 @@ export default function RoundTwoDetailPage() {
             <>
               {canManage && (
                 <div className="flex justify-end">
-                  <Button size="sm" variant="ghost" onClick={() => retry.mutate({ id })} disabled={retry.isLoading}>
-                    <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Regenerate report
+                  <Button size="sm" variant="outline" onClick={() => retry.mutate({ id })} disabled={retry.isLoading}>
+                    <RefreshCw className={retry.isLoading ? "mr-1.5 h-3.5 w-3.5 animate-spin" : "mr-1.5 h-3.5 w-3.5"} />
+                    Re-analyse
                   </Button>
                 </div>
               )}
-              <RoundTwoReportView report={report} />
+              <RoundTwoReportView
+                report={report}
+                roundTwoId={id}
+                canEditMarks={myRole !== "observer"}
+                myScores={(myScorecard?.scores as Record<string, number> | undefined) ?? undefined}
+                myName={(myScorecard?.userName as string | undefined) || "You"}
+                mySubmitted={!!myScorecard?.submittedAt}
+              />
             </>
           ) : round.reportStatus === "failed" ? (
             <Card>
@@ -244,7 +252,7 @@ export default function RoundTwoDetailPage() {
                 </span>
                 {canManage && (
                   <Button size="sm" variant="outline" onClick={() => retry.mutate({ id })} disabled={retry.isLoading}>
-                    <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Retry
+                    <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Re-analyse
                   </Button>
                 )}
               </CardContent>
