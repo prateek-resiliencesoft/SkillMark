@@ -173,7 +173,7 @@ export function CandidateCreateDialog({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="flex w-full flex-col overflow-y-auto code-scrollbar sm:max-w-lg md:max-w-xl"
+        className="flex h-full w-full max-w-full flex-col overflow-x-hidden overflow-y-auto code-scrollbar sm:max-w-2xl lg:max-w-3xl"
         data-tour="save-candidate"
       >
         <SheetHeader>
@@ -183,8 +183,8 @@ export function CandidateCreateDialog({
           </SheetDescription>
         </SheetHeader>
 
-        <form onSubmit={handleSubmit} className="-mt-2 flex-1 space-y-3">
-          <div>
+        <form onSubmit={handleSubmit} className="-mt-2 min-w-0 flex-1 space-y-3">
+          <div className="min-w-0">
             <CandidateFormFields form={form} setForm={setForm} errors={Object.fromEntries(Object.entries(formErrors).filter(([k]) => k !== "name"))} />
           </div>
 
