@@ -7,6 +7,7 @@ import {
   round1Display,
   round2Display,
   round2ReportDisplay,
+  statusColumnDisplays,
   STATUS_LEGEND,
   STATUS_TONE_CLASS,
 } from "@/lib/session-status-display";
@@ -73,6 +74,62 @@ describe("sessions table: Round 2 column", () => {
   });
 });
 
+describe("sessions table: Status column shows each round's actual state", () => {
+  it("R1 complete + R2 scheduled → both labels (not R2-only lead)", () => {
+    const { r1, r2 } = statusColumnDisplays(
+      { status: "COMPLETED" },
+      { status: "scheduled", reportStatus: "none", scheduledAt: "2026-12-01T06:00:00Z" },
+      { approved: true },
+      now,
+    );
+    assert.equal(r1.label, "Completed");
+    assert.equal(r2?.label, "Scheduled");
+  });
+  it("R1 complete + R2 ended → Completed + Ended", () => {
+    const { r1, r2 } = statusColumnDisplays(
+      { status: "COMPLETED" },
+      { status: "ended", reportStatus: "ready", scheduledAt: null },
+      { approved: true },
+      now,
+    );
+    assert.equal(r1.label, "Completed");
+    assert.equal(r2?.label, "Ended");
+  });
+  it("R1 in progress, no R2 → only Round 1", () => {
+    const { r1, r2 } = statusColumnDisplays(
+      { status: "IN_PROGRESS", interviewBeganAt: recent, lastActivityAt: recent },
+      null,
+      { approved: false },
+      now,
+    );
+    assert.equal(r1.label, "In progress");
+    assert.equal(r2, null);
+  });
+  it("approved but R2 not booked → Completed + Not scheduled", () => {
+    const { r1, r2 } = statusColumnDisplays({ status: "COMPLETED" }, null, { approved: true }, now);
+    assert.equal(r1.label, "Completed");
+    assert.equal(r2?.label, "Not scheduled");
+  });
+  it("R2 draft still shows (pending plan), not hidden", () => {
+    const { r2 } = statusColumnDisplays(
+      { status: "COMPLETED" },
+      { status: "draft", reportStatus: "none", scheduledAt: null },
+      { approved: true },
+      now,
+    );
+    assert.equal(r2?.label, "Draft");
+  });
+  it("quit-early R1 uses Quit early, not Completed", () => {
+    const { r1 } = statusColumnDisplays(
+      { status: "COMPLETED", endReason: "QUIT" },
+      { status: "scheduled", reportStatus: "none", scheduledAt: "2026-12-01T06:00:00Z" },
+      { approved: true },
+      now,
+    );
+    assert.equal(r1.label, "Quit early");
+  });
+});
+
 describe("sessions table: legend and wiring", () => {
   it("the legend covers the three columns and every tone has a style", () => {
     assert.deepEqual(STATUS_LEGEND.map((g) => g.column.split(" ")[0]), ["Round", "Decision", "Round"]);
@@ -89,6 +146,11 @@ describe("sessions table: legend and wiring", () => {
       assert.ok(all.includes(cell), `All Sessions uses ${cell}`);
     }
     assert.match(src, /round2Href=/);
+    // Both tables use statusColumnDisplays so each round shows its actual state.
+    assert.match(src, /statusColumnDisplays\(/);
+    assert.match(all, /statusColumnDisplays\(/);
+    assert.doesNotMatch(src, /latestRoundStatus\(/);
+    assert.doesNotMatch(all, /latestRoundStatus\(/);
     // Round 2 per candidate now arrives with each server-paged row (candidate.list → loadRoundMeta).
     const router = readFileSync("src/server/routers/candidate.ts", "utf8");
     assert.match(router, /loadRoundMeta\(/);

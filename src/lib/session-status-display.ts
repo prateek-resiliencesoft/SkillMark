@@ -99,6 +99,22 @@ export function round2Display(r2: Round2Meta | null | undefined, approved: boole
   }
 }
 
+/**
+ * Status column lines for a sessions-table row: Round 1 always, Round 2 when it
+ * exists or is expected (approved). Each line uses that round's actual state
+ * (not started / scheduled / in progress / completed / ended / …).
+ */
+export function statusColumnDisplays(
+  session: Session,
+  r2: Round2Meta | null | undefined,
+  opts: { approved?: boolean; linkExpired?: boolean; includeR2?: boolean } = {},
+  nowMs = Date.now(),
+): { r1: StatusDisplay; r2: StatusDisplay | null } {
+  const r1 = round1Display(session, { linkExpired: opts.linkExpired }, nowMs);
+  if (opts.includeR2 === false) return { r1, r2: null };
+  return { r1, r2: round2Display(r2 ?? null, !!opts.approved, nowMs) };
+}
+
 /** Round 2 report state, only once the round has ended. */
 export function round2ReportDisplay(r2: Round2Meta | null | undefined): StatusDisplay | null {
   if (!r2 || r2.status !== "ended") return null;

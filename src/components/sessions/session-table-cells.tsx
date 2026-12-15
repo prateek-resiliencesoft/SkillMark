@@ -7,10 +7,10 @@
 
 import { ExpiredBadge } from "@/components/candidates/extend-expiry-dialog";
 import { QuitEarlyBadge } from "@/components/candidates/quit-early-badge";
-import { RoundTwoStatusBadge } from "@/components/round-two/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { useOrgPermissions } from "@/hooks/use-org-permissions";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { STATUS_TONE_CLASS, type StatusDisplay } from "@/lib/session-status-display";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
 import { Eye, FileUser, Pencil } from "lucide-react";
@@ -57,52 +57,75 @@ function WithHint({ hint, children }: { hint?: string | null; children: ReactNod
   );
 }
 
+/** One round badge. Prefix (R1/R2) only when both rounds are shown. */
+function RoundStatusBadge({
+  short,
+  status,
+  prefixed,
+}: {
+  short: string;
+  status: StatusDisplay;
+  prefixed: boolean;
+}) {
+  const text = prefixed ? `${short} ${status.label}` : status.label;
+  return (
+    <Badge
+      variant="outline"
+      aria-label={`${text}: ${status.hint}`}
+      title={status.hint}
+      className={cn("whitespace-nowrap font-medium", STATUS_TONE_CLASS[status.tone])}
+    >
+      {status.tone === "live" && <span className="mr-1 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-current" />}
+      {text}
+    </Badge>
+  );
+}
+
 /**
- * Status column. With a current Round 2 (`r2Status`): "R2" + Round 2 badge, then "R1 · <label>".
- * Otherwise the Round 1 badge with Quit early / Expired tags under it. `children` go last.
+ * Status column. Prefer `r1` / `r2` (from statusColumnDisplays): peer badges for each
+ * round's actual state. Legacy `r1Label` path kept for batch tables without Round 2.
  */
 export function SessionStatusCell({
+  r1,
+  r2 = null,
   r1Label,
   session,
   linkExpired = false,
-  r2Status,
   r1Short = "R1",
   r2Short = "R2",
   quitEarlyLabel,
   hint,
   children,
 }: {
-  r1Label: string;
-  session: { status?: string | null; endReason?: string | null } | null | undefined;
+  r1?: StatusDisplay;
+  r2?: StatusDisplay | null;
+  r1Label?: string;
+  session?: { status?: string | null; endReason?: string | null } | null;
   linkExpired?: boolean;
-  r2Status?: string | null;
   r1Short?: string;
   r2Short?: string;
   quitEarlyLabel?: string;
   hint?: string | null;
   children?: ReactNode;
 }) {
-  if (r2Status) {
+  if (r1) {
+    const dual = !!r2;
     return (
       <div className="flex flex-col items-start gap-0.5">
-        <WithHint hint={hint}>
-          <span className="inline-flex items-center gap-1">
-            <span className="text-[10px] text-muted-foreground">{r2Short}</span>
-            <RoundTwoStatusBadge status={r2Status} />
-          </span>
-          <span className="text-[10px] text-muted-foreground">
-            {r1Short} · {r1Label}
-          </span>
+        <WithHint hint={hint ?? (dual ? undefined : r1.hint)}>
+          <RoundStatusBadge short={r1Short} status={r1} prefixed={dual} />
+          {r2 ? <RoundStatusBadge short={r2Short} status={r2} prefixed /> : null}
         </WithHint>
         {children}
       </div>
     );
   }
+  const label = r1Label ?? "Not started";
   return (
     <div className="flex flex-col items-start gap-0.5">
       <WithHint hint={hint}>
-        <Badge variant={getSessionBadgeVariant(r1Label)} className="whitespace-nowrap">
-          {r1Label}
+        <Badge variant={getSessionBadgeVariant(label)} className="whitespace-nowrap">
+          {label}
         </Badge>
       </WithHint>
       <QuitEarlyBadge session={session} label={quitEarlyLabel} />
