@@ -109,13 +109,12 @@ export function SessionStatusCell({
   children?: ReactNode;
 }) {
   if (r1) {
+    // Native title= on badges — no Tooltip ( /sessions has no TooltipProvider ).
     const dual = !!r2;
     return (
       <div className="flex flex-col items-start gap-0.5">
-        <WithHint hint={hint ?? (dual ? undefined : r1.hint)}>
-          <RoundStatusBadge short={r1Short} status={r1} prefixed={dual} />
-          {r2 ? <RoundStatusBadge short={r2Short} status={r2} prefixed /> : null}
-        </WithHint>
+        <RoundStatusBadge short={r1Short} status={r1} prefixed={dual} />
+        {r2 ? <RoundStatusBadge short={r2Short} status={r2} prefixed /> : null}
         {children}
       </div>
     );
