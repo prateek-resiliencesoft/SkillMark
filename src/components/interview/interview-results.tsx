@@ -58,12 +58,10 @@ import { useToast } from "@/hooks/use-toast";
 import { STRIKE_LABEL } from "@/lib/head-movement";
 import {
   APPROVAL_NEXT_ROUND_PENDING,
-  formatApprovalNextRoundDetails,
-  previewApprovalWhatsapp,
-  previewDeclineWhatsapp,
   formatDeclineDeliverySummary,
   type DeclineChannelOutcome,
 } from "@/lib/messaging/templates";
+import { declineReasonText, previewRoundOutcomeWhatsapp } from "@/lib/messaging/round-outcome-whatsapp";
 import {
   normalizeRejectTags,
   REJECT_TAG_PRESETS,
@@ -296,16 +294,21 @@ function MediaReviewActions({
   const busy = mutation.isLoading || reopen.isLoading;
   const canAiDraft = Boolean(reason.trim() || tags.length > 0);
   const who = (candidateName ?? "").trim() || "Candidate";
-  const approvalLaterPreview = previewApprovalWhatsapp(who, APPROVAL_NEXT_ROUND_PENDING);
-  const approvalRoundTwoPreview = previewApprovalWhatsapp(
-    who,
-    formatApprovalNextRoundDetails({
-      scheduledAt: null,
-      durationMin: 45,
-      candidateLink: "[Round 2 join link]",
-    }),
-  );
-  const declineWaPreview = previewDeclineWhatsapp(who, reason);
+  // WhatsApp previews: next_round_update_utility. The schedule/link version is sent once Round 2 is scheduled.
+  const approvalLaterPreview = previewRoundOutcomeWhatsapp(who, { kind: "shortlisted", roundName: "Round 1", nextRound: "Round 2" });
+  const approvalRoundTwoPreview = previewRoundOutcomeWhatsapp(who, {
+    kind: "shortlisted",
+    roundName: "Round 1",
+    nextRound: "Round 2",
+    meeting: { scheduledAt: "2026-12-15T05:30:00Z", link: "[Round 2 join link]" },
+  })
+    .replace("15 Dec 2026", "[date]")
+    .replace("11:00 AM", "[time]");
+  const declineWaPreview = previewRoundOutcomeWhatsapp(who, {
+    kind: "declined",
+    roundName: "Round 1",
+    reason: declineReasonText(reason, tags.map((t) => rejectTagLabel(t))),
+  });
   const togglePreset = (id: string) => {
     setTags((prev) =>
       prev.includes(id) ? prev.filter((t) => t !== id) : normalizeRejectTags([...prev, id]),

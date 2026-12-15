@@ -4,6 +4,7 @@ import { ManualRoundPanel } from "@/components/candidates/round-details";
 import { CopyField } from "@/components/round-two/create-round-two-sheet";
 import type { TimelineRoundData } from "@/components/rounds/pipeline/parts";
 import { DecisionActions } from "@/components/rounds/pipeline/decision-actions";
+import { FinalApprovalButton } from "@/components/rounds/final-approval-button";
 import { RoundStatusBadge } from "@/components/rounds/next-rounds-panel";
 import { useSessionRoundsCtx, type SessionRoundsState } from "@/components/session/session-rounds";
 import { Button } from "@/components/ui/button";
@@ -182,6 +183,14 @@ export function NextRoundDecision({ round }: { round: TimelineRoundData }) {
         />
       ) : (
         <p className="text-xs text-muted-foreground">Deciding needs the &quot;Manage next rounds&quot; permission.</p>
+      )}
+      {state.canManage && (
+        <FinalApprovalButton
+          roundId={round.id}
+          roundNumber={n}
+          rounds={state.rounds}
+          notifiedAt={round.decisionNotifiedAt}
+        />
       )}
       <AddNextRoundButton state={state} afterRound={n} />
     </div>

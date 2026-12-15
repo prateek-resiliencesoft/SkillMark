@@ -12,6 +12,9 @@ import { Bot, ChevronLeft, Loader2, Sparkles, Users, Video } from "lucide-react"
 import Link from "next/link";
 import { useState } from "react";
 import { DecisionActions } from "./decision-actions";
+import { FinalApprovalButton } from "@/components/rounds/final-approval-button";
+import { finalApprovalEligibility } from "@/lib/rounds/final-approval";
+
 import { StateLabel, scoreText, type PipelineCandidate } from "./parts";
 import { RoundTimeline } from "./round-timeline";
 
@@ -187,6 +190,17 @@ export function CandidatePane({
           )}
 
           {candidate.state === "in_progress" && <p className="text-sm text-muted-foreground">{candidate.label}. Nothing to do until it finishes.</p>}
+
+          {/* Final round approved: offer the final-approval message (never sent automatically). */}
+          {manage && decisionRound && data && finalApprovalEligibility(data.rounds, decisionRound.roundNumber).ok && (
+            <FinalApprovalButton
+              roundId={decisionRound.id as string}
+              roundNumber={decisionRound.roundNumber}
+              rounds={data.rounds}
+              notifiedAt={decisionRound.decisionNotifiedAt}
+              candidateName={candidate.name}
+            />
+          )}
 
           {candidate.state === "ready" && (
             <div className="space-y-3">

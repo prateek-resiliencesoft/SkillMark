@@ -14,6 +14,8 @@ import { cn } from "@/lib/utils";
 import { Bot, Loader2, Plus, Sparkles, Users, Video } from "lucide-react";
 import Link from "next/link";
 import { DecisionActions } from "@/components/rounds/pipeline/decision-actions";
+import { FinalApprovalButton } from "@/components/rounds/final-approval-button";
+
 import { DraftActions } from "@/components/session/next-round-view";
 import { useRefreshRounds } from "@/hooks/use-refresh-rounds";
 import { roundsNeedPolling } from "@/lib/rounds/session-rounds";
@@ -303,6 +305,9 @@ export function NextRoundsPanel({
                   canDecide={finished}
                   locked={decisionLockReason(rounds, r.roundNumber)}
                 />
+              )}
+              {showDecisions && canManage && r.roundNumber >= 2 && r.id && (
+                <FinalApprovalButton roundId={r.id} roundNumber={r.roundNumber} rounds={rounds} notifiedAt={r.decisionNotifiedAt} candidateName={candidateName} />
               )}
               {r.inviteUrl && r.status === "invited" && <CopyField label={`Candidate link${r.expiresAt ? ` (expires ${new Date(r.expiresAt).toLocaleDateString()})` : ""}`} value={r.inviteUrl} />}
             </li>
