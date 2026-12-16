@@ -514,7 +514,7 @@ function ManualRoundBody({
         <>
           {round?.endReason === "auto_empty" && (
             <p className="rounded-lg border border-amber-600/40 bg-amber-600/5 p-3 text-xs">
-              Closed automatically because everyone left the room. Use Reschedule to run it again; this attempt stays here as history.
+              Closed automatically because the interview panel left the room. Use Reschedule to run it again; this attempt stays here as history.
             </p>
           )}
           {reportStatus === "ready" && report ? (

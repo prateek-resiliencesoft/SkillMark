@@ -1,6 +1,6 @@
 import { speakerRoleForIdentity } from "./types";
 
-/** How long the room may stay empty before Round 2 is closed. Override with ROUND2_AUTO_CLOSE_GRACE_S. */
+/** How long the room may be without a panel member before Round 2 is closed. Override with ROUND2_AUTO_CLOSE_GRACE_S. */
 export const AUTO_CLOSE_DEFAULT_GRACE_S = 30;
 const MIN_GRACE_S = 5;
 const MAX_GRACE_S = 3600;
@@ -19,9 +19,12 @@ export function autoCloseGraceMs(raw: string | undefined | null): number | null 
   return Math.round(Math.min(MAX_GRACE_S, Math.max(MIN_GRACE_S, n)) * 1000);
 }
 
-/** The candidate and panelists in a room. The transcriber agent and any other bot are ignored. */
-export function humanIdentities(identities: string[]): string[] {
-  return identities.filter((id) => speakerRoleForIdentity(id) !== null);
+/**
+ * The panel (host, interviewers, observers) in a room. Only they keep a round open: a candidate
+ * left alone does not. The candidate, the transcriber agent and other bots are not counted.
+ */
+export function panelIdentities(identities: string[]): string[] {
+  return identities.filter((id) => speakerRoleForIdentity(id) === "interviewer");
 }
 
 export interface PresenceState {

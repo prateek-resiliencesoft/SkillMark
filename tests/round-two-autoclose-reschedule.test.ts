@@ -6,7 +6,7 @@ import {
   AUTO_CLOSE_DEFAULT_GRACE_S,
   autoCloseGraceMs,
   decidePresence,
-  humanIdentities,
+  panelIdentities,
   type PresenceState,
 } from "@/lib/round-two/auto-close";
 import {
@@ -35,9 +35,9 @@ describe("round 2 auto-close: grace and identities", () => {
   it("can be switched off", () => {
     for (const v of ["0", "off", "false", "disabled", "-3"]) assert.equal(autoCloseGraceMs(v), null, v);
   });
-  it("counts only the candidate and panel, never the transcriber or other bots", () => {
-    assert.deepEqual(humanIdentities(["cand:r1", "user:u1", "agent:r1", "egress-abc", "recorder"]), ["cand:r1", "user:u1"]);
-    assert.deepEqual(humanIdentities(["agent:r1"]), []);
+  it("counts only the panel, never the candidate, the transcriber or other bots", () => {
+    assert.deepEqual(panelIdentities(["cand:r1", "user:u1", "agent:r1", "egress-abc", "recorder"]), ["user:u1"]);
+    assert.deepEqual(panelIdentities(["cand:r1", "agent:r1"]), []);
   });
 });
 
@@ -189,8 +189,36 @@ describe("round 2 auto-close: sweep against a fake database and LiveKit", () => 
     assert.deepEqual(deleted, [ROOM]);
   });
 
-  it("a rejoin inside the grace keeps the round live", async () => {
+  it("closes once the whole panel has left, even with the candidate still there", async () => {
+    inRoom = ["cand:x", "user:u1", "user:u2"];
+    await run(0);
+    inRoom = ["cand:x", "user:u2"];
+    await run(10_000);
+    assert.equal(row().roomEmptySince, null, "one panelist is still there");
     inRoom = ["cand:x"];
+    await run(20_000);
+    assert.deepEqual(await run(50_000), [ROUND]);
+  });
+
+  it("the candidate can drop and rejoin while the panel is there", async () => {
+    inRoom = ["cand:x", "user:u1"];
+    await run(0);
+    inRoom = ["user:u1"];
+    assert.deepEqual(await run(10_000), []);
+    assert.deepEqual(await run(600_000), []);
+    assert.equal(row().status, "live");
+  });
+
+  it("a candidate alone before the panel arrives does not start the clock", async () => {
+    inRoom = ["cand:x"];
+    await run(0);
+    inRoom = [];
+    assert.deepEqual(await run(600_000), []);
+    assert.equal(row().roomSeenAt, null);
+  });
+
+  it("a rejoin inside the grace keeps the round live", async () => {
+    inRoom = ["user:u1"];
     await run(0);
     inRoom = [];
     await run(5_000);
@@ -205,7 +233,7 @@ describe("round 2 auto-close: sweep against a fake database and LiveKit", () => 
   });
 
   it("is idempotent: a second sweep and a manual end do not double-run the report", async () => {
-    inRoom = ["cand:x"];
+    inRoom = ["user:u1"];
     await run(0);
     inRoom = [];
     await run(1_000);
@@ -216,7 +244,7 @@ describe("round 2 auto-close: sweep against a fake database and LiveKit", () => 
   });
 
   it("never closes when LiveKit cannot be reached", async () => {
-    inRoom = ["cand:x"];
+    inRoom = ["user:u1"];
     await run(0);
     inRoom = "error";
     await run(1_000);
@@ -227,7 +255,7 @@ describe("round 2 auto-close: sweep against a fake database and LiveKit", () => 
 
   it("honours ROUND2_AUTO_CLOSE_GRACE_S and can be disabled", async () => {
     process.env.ROUND2_AUTO_CLOSE_GRACE_S = "60";
-    inRoom = ["cand:x"];
+    inRoom = ["user:u1"];
     await run(0);
     inRoom = [];
     await run(1_000);

@@ -1,7 +1,7 @@
 import "server-only";
 import { closeRoom, liveKitConfig, listRoomIdentitiesStrict } from "@/lib/livekit";
 import { createLogger } from "@/lib/logger";
-import { autoCloseGraceMs, decidePresence, humanIdentities, type PresenceState } from "@/lib/round-two/auto-close";
+import { autoCloseGraceMs, decidePresence, panelIdentities, type PresenceState } from "@/lib/round-two/auto-close";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { runRoundTwoReport } from "./report";
 
@@ -94,9 +94,10 @@ async function writeState(id: string, patch: Record<string, string | null>, fall
 }
 
 /**
- * One pass over every live Round 2: when no candidate or panelist is in the LiveKit room for the
- * whole grace period (default 30 s, ROUND2_AUTO_CLOSE_GRACE_S), the round is ended. Idempotent;
- * a rejoin inside the grace clears the timer. Rounds nobody ever entered are left alone.
+ * One pass over every live Round 2: when no panel member is in the LiveKit room (even if the
+ * candidate still is) for the whole grace period (default 30 s, ROUND2_AUTO_CLOSE_GRACE_S), the round is ended. Idempotent;
+ * a panel rejoin inside the grace clears the timer. Rounds no panel member ever entered are left
+ * alone. A candidate who drops out can rejoin for as long as the panel is there.
  * Returns the ids it closed.
  */
 export async function sweepRoundTwoPresence(now = Date.now(), deps: AutoCloseDeps = {}): Promise<string[]> {
@@ -110,7 +111,7 @@ export async function sweepRoundTwoPresence(now = Date.now(), deps: AutoCloseDep
     const ids = await listRoomIdentitiesStrict(r.livekitRoom);
     if (ids === null) continue; // LiveKit unreachable: never read that as "everyone left"
     const state = r.state ?? memory.get(r.id) ?? { seenAt: null, emptySince: null };
-    const action = decidePresence({ humans: humanIdentities(ids).length, state, now, graceMs });
+    const action = decidePresence({ humans: panelIdentities(ids).length, state, now, graceMs });
     if (action.type === "none") continue;
     if (action.type === "present") {
       const next = { seenAt: action.seenAt, emptySince: null };
@@ -123,10 +124,10 @@ export async function sweepRoundTwoPresence(now = Date.now(), deps: AutoCloseDep
     } else {
       // Look once more right before closing: someone may have joined since the first listing.
       const again = await listRoomIdentitiesStrict(r.livekitRoom);
-      if (again === null || humanIdentities(again).length > 0) continue;
+      if (again === null || panelIdentities(again).length > 0) continue;
       const ended = await endLiveRound(r.id, r.livekitRoom, { reason: "auto_empty", emptySince: r.state ? action.emptySince : null }, deps);
       if (ended) {
-        log.info(`Round 2 ${r.id} auto-closed: room empty for ${Math.round(graceMs / 1000)}s`);
+        log.info(`Round 2 ${r.id} auto-closed: no panel member for ${Math.round(graceMs / 1000)}s`);
         closed.push(r.id);
       }
     }

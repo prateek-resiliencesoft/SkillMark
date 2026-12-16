@@ -94,3 +94,43 @@ describe("round-outcome senders use only next_round_update_utility (source check
     assert.equal((src.match(/waTemplateName: WHATSAPP_ROUND_OUTCOME_TEMPLATE\.name/g) ?? []).length, 3);
   });
 });
+
+describe("panel invite", () => {
+  const invite = {
+    kind: "panel_invite" as const,
+    candidateName: "Asha Rao",
+    title: "Round 2 interview",
+    role: "interviewer" as const,
+    scheduledAt: "2027-01-05T05:30:00.000Z",
+    link: "https://example.test/r2/join/abc",
+    email: "panel@example.test",
+  };
+
+  it("carries the panelist's own link, the IST time and the address to sign in with", () => {
+    const [name, context] = roundOutcomeWhatsappVariables("Ravi", invite);
+    assert.equal(name, "Ravi");
+    assert.ok(context.includes("interview panel for Asha Rao (Round 2 interview) as interviewer on "), context);
+    assert.ok(context.includes("11:00"), context);
+    assert.ok(context.includes("Join here: https://example.test/r2/join/abc (sign in with panel@example.test)."), context);
+  });
+
+  it("says rescheduled, and copes without a time or candidate name", () => {
+    const text = buildRoundOutcomeContext({ ...invite, rescheduled: true, scheduledAt: null, candidateName: null });
+    assert.ok(text.includes("for a candidate (Round 2 interview) has been rescheduled (time to be shared)."), text);
+  });
+});
+
+describe("candidate reschedule notice", () => {
+  it("gives the new IST time, the note and the link, without announcing a shortlist", () => {
+    const text = buildRoundOutcomeContext({
+      kind: "candidate_rescheduled",
+      title: "Round 2 interview",
+      scheduledAt: "2027-01-05T05:30:00.000Z",
+      link: "https://example.test/r2/c/abc",
+      note: "Panel clash.",
+    });
+    assert.ok(text.includes("(Round 2 interview) has been rescheduled to "), text);
+    assert.ok(text.includes("11:00 AM IST. Note: Panel clash. Join here: https://example.test/r2/c/abc"), text);
+    assert.doesNotMatch(text, /shortlisted/i);
+  });
+});

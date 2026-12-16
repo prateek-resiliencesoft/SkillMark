@@ -1,7 +1,7 @@
 "use client";
 
 import { deliveryToast } from "@/components/messaging/delivery-toast";
-import { PanelEmailInput } from "@/components/round-two/panel-email-input";
+import { PanelAddRow, panelDeliveryLine, type PanelPerson } from "@/components/round-two/panel-add-row";
 import { ReasoningTimeline } from "@/components/ai/reasoning-timeline";
 import { DateTimePicker } from "@/components/ui/date-time-picker";
 import { zoneLabel } from "@/lib/date-time-picker";
@@ -20,15 +20,16 @@ import {
 } from "@/lib/messaging/templates";
 import type { QuestionPlanItem } from "@/lib/round-two/types";
 import { trpc } from "@/lib/trpc/client";
-import { Check, Copy, Loader2, Plus, Video, X } from "lucide-react";
+import { Check, Copy, Loader2, Video, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
-type Person = { email: string; role: "interviewer" | "observer" };
 type ScheduleResult = {
   candidateLink: string;
   candidateDelivery: { status: string; error?: string };
-  invites: { email: string; link: string; delivery: { status: string; error?: string } }[];
+  candidateWhatsapp: { status: string; error?: string };
+  candidatePhone: string | null;
+  invites: { email: string; link: string; phone: string | null; delivery: { status: string; error?: string }; whatsapp: { status: string; error?: string } }[];
 };
 
 export function CopyField({ value, label }: { value: string; label?: string }) {
@@ -98,7 +99,7 @@ export function CreateRoundTwoSheet({
   candidateName?: string | null;
   /**
    * "Approve & create Round 2": the server approves Round 1 and creates the draft in one call.
-   * No WhatsApp / email goes out; after scheduling you may send the shortlist notice yourself.
+   * Nothing goes out until scheduling, which sends the candidate their link.
    */
   approveRound1?: boolean;
   /** Open this existing manual draft instead of creating / resuming by host. */
@@ -118,9 +119,7 @@ export function CreateRoundTwoSheet({
     return toLocalInput(d);
   });
   const [durationMin, setDurationMin] = useState(45);
-  const [people, setPeople] = useState<Person[]>([]);
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState<Person["role"]>("interviewer");
+  const [people, setPeople] = useState<PanelPerson[]>([]);
   const [emailCandidate, setEmailCandidate] = useState(true);
   const [result, setResult] = useState<ScheduleResult | null>(null);
   const [approvedNow, setApprovedNow] = useState(false);
@@ -210,16 +209,6 @@ export function CreateRoundTwoSheet({
     if (loaded.durationMin) setDurationMin(loaded.durationMin);
   }, [loaded]);
 
-  const addPerson = () => {
-    const e = email.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) {
-      toast({ title: "Enter a valid email", variant: "destructive" });
-      return;
-    }
-    if (!people.some((p) => p.email === e)) setPeople([...people, { email: e, role }]);
-    setEmail("");
-  };
-
   const submit = async () => {
     if (!roundId) return;
     const clean = plan.filter((q) => q.text.trim());
@@ -265,11 +254,9 @@ export function CreateRoundTwoSheet({
           <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
             <div className="rounded-lg border border-green-600/40 bg-green-600/5 p-4 text-sm">
               {roundLabel} scheduled.{" "}
-              {result.candidateDelivery.status === "sent"
-                ? "The candidate was emailed their link."
-                : "Share the candidate link below (email was not sent" +
-                  (result.candidateDelivery.error ? `: ${result.candidateDelivery.error}` : "") +
-                  ")."}
+              {emailCandidate
+                ? `Candidate: ${panelDeliveryLine({ phone: result.candidatePhone, delivery: result.candidateDelivery, whatsapp: result.candidateWhatsapp })}.`
+                : "The candidate was not messaged; share the link below."}
             </div>
             <CopyField label="Candidate link (shown once; you can generate a new one later)" value={result.candidateLink} />
             {result.invites.length > 0 && (
@@ -278,17 +265,18 @@ export function CreateRoundTwoSheet({
                 {result.invites.map((i) => (
                   <div key={i.email} className="space-y-1">
                     <div className="text-xs text-muted-foreground">
-                      {i.email} · {i.delivery.status === "sent" ? "emailed" : "not emailed, share manually"}
+                      {i.email} · {panelDeliveryLine(i)}
                     </div>
                     <CopyField value={i.link} />
                   </div>
                 ))}
               </div>
             )}
-            {(approveRound1 || approvedNow) && sessionId && (
+            {/* Only when scheduling reached them on neither channel, so they are never told twice. */}
+            {(approveRound1 || approvedNow) && sessionId && result.candidateWhatsapp.status !== "sent" && result.candidateDelivery.status !== "sent" && (
               <div className="space-y-2 rounded-lg border p-3 text-sm">
                 <p className="text-muted-foreground">
-                  Round 1 was approved without messaging the candidate. Send the shortlist notice (WhatsApp and email) with this join link?
+                  The candidate has not been messaged yet. Send the shortlist notice (WhatsApp and email) with this join link?
                 </p>
                 <Button
                   size="sm"
@@ -355,41 +343,21 @@ export function CreateRoundTwoSheet({
               </div>
 
               <div className="space-y-2">
-                <Label className="text-xs">Panel (anyone with an email; they sign in with Google or an account)</Label>
-                <div className="flex gap-2">
-                  <PanelEmailInput
-                    organizationId={loaded?.organizationId}
-                    value={email}
-                    onChange={setEmail}
-                    onPick={(picked) => {
-                      setPeople((list) => (list.some((p) => p.email === picked) ? list : [...list, { email: picked, role }]));
-                      setEmail("");
-                    }}
-                    onSubmit={addPerson}
-                    exclude={[
-                      ...people.map((p) => p.email),
-                      // The host is on the panel already.
-                      ...(round.data?.participants ?? []).filter((p) => p.status !== "revoked").map((p) => String(p.email ?? "").toLowerCase()),
-                    ]}
-                    placeholder="Name or email"
-                  />
-                  <select
-                    value={role}
-                    onChange={(e) => setRole(e.target.value as Person["role"])}
-                    className="h-10 rounded-md border bg-background px-2 text-sm"
-                  >
-                    <option value="interviewer">Interviewer</option>
-                    <option value="observer">Observer</option>
-                  </select>
-                  <Button variant="outline" onClick={addPerson}>
-                    <Plus className="h-4 w-4" />
-                  </Button>
-                </div>
+                <Label className="text-xs">Panel (they get the link on WhatsApp and email, then sign in with that email)</Label>
+                <PanelAddRow
+                  organizationId={loaded?.organizationId}
+                  onAdd={(person) => setPeople((list) => (list.some((p) => p.email === person.email) ? list : [...list, person]))}
+                  exclude={[
+                    ...people.map((p) => p.email),
+                    // The host is on the panel already.
+                    ...(round.data?.participants ?? []).filter((p) => p.status !== "revoked").map((p) => String(p.email ?? "").toLowerCase()),
+                  ]}
+                />
                 {people.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {people.map((p) => (
                       <span key={p.email} className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs">
-                        {p.email} · {p.role}
+                        {p.email} · {p.role} · {p.phone ?? "no number, email only"}
                         <button type="button" onClick={() => setPeople(people.filter((x) => x.email !== p.email))} aria-label="Remove">
                           <X className="h-3 w-3" />
                         </button>
@@ -399,7 +367,7 @@ export function CreateRoundTwoSheet({
                 )}
                 <label className="flex items-center gap-2 text-sm">
                   <Checkbox checked={emailCandidate} onCheckedChange={(v) => setEmailCandidate(v === true)} />
-                  Email the candidate their join link
+                  Send the candidate their join link (WhatsApp and email)
                 </label>
               </div>
 

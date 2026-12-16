@@ -58,10 +58,10 @@ import { runRoundTwoReport } from "../round-two/report";
 import { canAddNextRound } from "@/lib/rounds/model";
 import { loadPriorRounds, loadTimeline } from "../rounds/timeline";
 import { approveRound1WithNextRound } from "@/lib/rounds/approve-with-next";
-import { formatApprovalNextRoundDetails } from "@/lib/messaging/templates";
-import { sendNextRoundLinkWhatsapp } from "../decline-rejection";
+import { formatApprovalNextRoundDetails, normalizeWhatsappPhone } from "@/lib/messaging/templates";
+import { sendNextRoundLinkWhatsapp, sendPanelInviteWhatsapp } from "../decline-rejection";
 import { approveRound1Silently } from "../rounds/round1-approval";
-import { hasProjectAccess, protectedProcedure, publicProcedure, router } from "../trpc";
+import { hasProjectAccess, protectedProcedure, publicProcedure, router, getOrgMembership } from "../trpc";
 
 const log = createLogger("router/roundTwo");
 
@@ -73,6 +73,14 @@ export const planItemSchema = z.object({
   followUps: z.array(z.string().max(500)).max(5).optional(),
   minutes: z.number().int().min(1).max(60).optional(),
 });
+
+const panelPersonSchema = z.object({
+  email: z.string().email(),
+  role: z.enum(["interviewer", "observer"]),
+  /** WhatsApp number with country code. Omitted: the number already on file, if any. */
+  phone: z.string().trim().max(24).optional(),
+});
+type PanelPerson = z.infer<typeof panelPersonSchema>;
 
 const candidateLink = (token: string) => `${appBaseUrl()}/r2/c/${token}`;
 const interviewerLink = (token: string) => `${appBaseUrl()}/r2/join/${token}`;
@@ -146,26 +154,89 @@ async function profileName(db: import("../context").Context["supabase"], userId:
   return (data?.name as string | null)?.trim() || fallback;
 }
 
+type PanelInvite = { email: string; link: string; phone: string | null; delivery: MailOutcome; whatsapp: MailOutcome };
+
+/** Email and WhatsApp one panel member their join link. */
+async function messagePanelist(
+  db: import("../context").Context["supabase"],
+  round: RoundRow,
+  invitedBy: string,
+  candidateName: string | null,
+  to: { email: string; role: "interviewer" | "observer"; name: string | null; phone: string | null },
+  link: string,
+  rescheduled?: { note?: string | null },
+  notify = true,
+): Promise<PanelInvite> {
+  if (!notify) {
+    const off: MailOutcome = { status: "skipped", error: "not selected" };
+    return { email: to.email, link, phone: to.phone, delivery: off, whatsapp: off };
+  }
+  const delivery = await sendRoundTwoEmail(db, round.organizationId, {
+    to: to.email,
+    subject: `${rescheduled ? "Rescheduled interview panel invite" : "Interview panel invite"}: ${candidateName ?? round.title}`,
+    lines: [
+      `${invitedBy} invited you to join a round 2 interview panel for ${candidateName ?? "a candidate"} (${round.title}).`,
+      ...(rescheduled ? ["This interview was rescheduled; use this new link."] : []),
+      scheduleLine(round.scheduledAt, round.durationMin),
+      ...(rescheduled?.note ? [`Note: ${rescheduled.note}`] : []),
+      "Sign in with Google or your ResilienceSoft Interview account using this email address to join.",
+    ],
+    ctaUrl: link,
+    ctaLabel: "Join the panel",
+  });
+  const whatsapp = await sendPanelInviteWhatsapp(db, round.organizationId, {
+    name: to.name?.trim() || "there",
+    phone: to.phone,
+    invite: {
+      kind: "panel_invite",
+      candidateName,
+      title: round.title,
+      role: to.role,
+      scheduledAt: round.scheduledAt,
+      link,
+      email: to.email,
+      rescheduled: !!rescheduled,
+      note: rescheduled?.note,
+    },
+  });
+  return { email: to.email, link, phone: to.phone, delivery, whatsapp };
+}
+
+/**
+ * Name and number of the organization member with this email. Accounts outside the organization
+ * are never looked up: inviting an address must not reveal that person's number.
+ */
+async function panelProfile(db: import("../context").Context["supabase"], organizationId: string, email: string) {
+  const none = { name: null as string | null, phone: null as string | null };
+  const { data } = await db.from("profiles").select("id, name, phone").ilike("email", email.replace(/[\\%_]/g, "\\$&")).limit(1);
+  const profile = data?.[0];
+  if (!profile || !(await getOrgMembership(db, organizationId, profile.id as string))) return none;
+  return { name: (profile.name as string | null) ?? null, phone: (profile.phone as string | null) ?? null };
+}
+
 async function inviteParticipants(
   db: import("../context").Context["supabase"],
   round: RoundRow,
   invitedBy: string,
-  people: { email: string; role: "interviewer" | "observer" }[],
+  people: PanelPerson[],
   rescheduled?: { note?: string | null },
-): Promise<{ email: string; link: string; delivery: MailOutcome }[]> {
-  const out: { email: string; link: string; delivery: MailOutcome }[] = [];
+  notify = true,
+): Promise<PanelInvite[]> {
+  const out: PanelInvite[] = [];
   const { data: candidate } = await db.from("candidates").select("name").eq("id", round.candidateId).maybeSingle();
   for (const p of people) {
     const email = p.email.trim().toLowerCase();
     const token = newRoundToken();
     const { data: existing } = await db
       .from("round_two_participants")
-      .select("id, role")
+      .select("id, role, phone")
       .eq("roundTwoId", round.id)
       .ilike("email", email)
       .maybeSingle();
     if (existing?.role === "host") continue;
-    const row = { email, role: p.role, inviteTokenHash: hashRoundToken(token), status: "invited", userId: null };
+    const profile = await panelProfile(db, round.organizationId, email);
+    const phone = normalizeWhatsappPhone(p.phone) ?? (existing?.phone as string | null | undefined) ?? normalizeWhatsappPhone(profile.phone);
+    const row = { email, role: p.role, phone, inviteTokenHash: hashRoundToken(token), status: "invited", userId: null };
     const { error } = existing
       ? await db.from("round_two_participants").update(row).eq("id", existing.id)
       : await db.from("round_two_participants").insert({ ...row, roundTwoId: round.id });
@@ -173,31 +244,84 @@ async function inviteParticipants(
       log.error("invite insert failed", round.id, error.message);
       continue;
     }
-    const link = interviewerLink(token);
-    const delivery = await sendRoundTwoEmail(db, round.organizationId, {
-      to: email,
-      subject: `${rescheduled ? "Rescheduled interview panel invite" : "Interview panel invite"}: ${candidate?.name ?? round.title}`,
-      lines: [
-        `${invitedBy} invited you to join a round 2 interview panel for ${candidate?.name ?? "a candidate"} (${round.title}).`,
-        ...(rescheduled ? ["This interview was rescheduled; use this new link."] : []),
-        scheduleLine(round.scheduledAt, round.durationMin),
-        ...(rescheduled?.note ? [`Note: ${rescheduled.note}`] : []),
-        "Sign in with Google or your ResilienceSoft Interview account using this email address to join.",
-      ],
-      ctaUrl: link,
-      ctaLabel: "Join the panel",
-    });
-    out.push({ email, link, delivery });
+    out.push(
+      await messagePanelist(db, round, invitedBy, (candidate?.name as string | null) ?? null, { email, role: p.role, name: profile.name, phone }, interviewerLink(token), rescheduled, notify),
+    );
   }
   return out;
+}
+
+/**
+ * New join link for someone already on the panel, sent again. Their account binding and status
+ * stay; the link they had before stops working (only its hash is stored, so it can't be re-sent).
+ */
+async function resendToPanelist(
+  db: import("../context").Context["supabase"],
+  round: RoundRow,
+  invitedBy: string,
+  participantId: string,
+  phoneInput: string | undefined,
+  rescheduled?: { note?: string | null },
+): Promise<PanelInvite> {
+  const { data: p } = await db
+    .from("round_two_participants")
+    .select("id, email, name, role, status, phone")
+    .eq("id", participantId)
+    .eq("roundTwoId", round.id)
+    .maybeSingle();
+  if (!p || p.status === "revoked") throw new TRPCError({ code: "NOT_FOUND", message: "That person is no longer on the panel" });
+  if (p.role === "host") throw new TRPCError({ code: "BAD_REQUEST", message: "The host already has access" });
+  const email = (p.email as string).toLowerCase();
+  const profile = await panelProfile(db, round.organizationId, email);
+  const phone = normalizeWhatsappPhone(phoneInput) ?? (p.phone as string | null) ?? normalizeWhatsappPhone(profile.phone);
+  const token = newRoundToken();
+  const { error } = await db.from("round_two_participants").update({ inviteTokenHash: hashRoundToken(token), phone }).eq("id", p.id);
+  if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+  const { data: candidate } = await db.from("candidates").select("name").eq("id", round.candidateId).maybeSingle();
+  return messagePanelist(
+    db,
+    round,
+    invitedBy,
+    (candidate?.name as string | null) ?? null,
+    { email, role: p.role === "observer" ? "observer" : "interviewer", name: (p.name as string | null) ?? profile.name, phone },
+    interviewerLink(token),
+    rescheduled,
+  );
+}
+
+/** WhatsApp the candidate their join link: the shortlist wording, or the new time after a reschedule. */
+async function sendCandidateWhatsapp(
+  db: import("../context").Context["supabase"],
+  round: RoundRow,
+  cand: { name?: unknown; phone?: unknown },
+  link: string,
+  rescheduled?: { note?: string | null },
+) {
+  const { data } = await db.from("candidate_rounds").select('"roundNumber"').eq("roundTwoId", round.id).maybeSingle();
+  return sendNextRoundLinkWhatsapp(db, round.organizationId, {
+    name: (cand.name as string | null)?.trim() || "there",
+    phone: cand.phone as string | null,
+    nextRoundDetails: formatApprovalNextRoundDetails({
+      scheduledAt: round.scheduledAt,
+      durationMin: round.durationMin,
+      candidateLink: link,
+    }),
+    round: { roundNumber: (data?.roundNumber as number | undefined) ?? 2, scheduledAt: round.scheduledAt, candidateLink: link },
+    rescheduled: rescheduled ? { title: round.title, note: rescheduled.note } : undefined,
+  });
 }
 
 type ScheduleInput = {
   title: string;
   scheduledAt: string | null;
   durationMin: number;
-  interviewers: { email: string; role: "interviewer" | "observer" }[];
+  interviewers: PanelPerson[];
+  /** Send the candidate their link (WhatsApp and email). */
   emailCandidate: boolean;
+  /** Message the panel. Default true. */
+  notifyPanel?: boolean;
+  /** These panelists were just added: a plain invite, even on a reschedule. */
+  panelIsNew?: boolean;
   /** Set when this schedules a reschedule: changes the wording of the emails. */
   rescheduled?: { note?: string | null };
 };
@@ -247,12 +371,17 @@ async function scheduleRound(ctx: RoundCtx, r: RoundRow, input: ScheduleInput) {
       round,
       hostName,
       input.interviewers.filter((p) => p.email.toLowerCase() !== ctx.user.email.toLowerCase()),
-      input.rescheduled,
+      input.panelIsNew ? undefined : input.rescheduled,
+      input.notifyPanel ?? true,
     );
 
     const link = candidateLink(token);
     let candidateDelivery: MailOutcome = { status: "skipped" };
-    const { data: cand } = await ctx.supabase.from("candidates").select("name, email").eq("id", round.candidateId).maybeSingle();
+    let candidateWhatsapp: MailOutcome = { status: "skipped" };
+    const { data: cand } = await ctx.supabase.from("candidates").select("name, email, phone").eq("id", round.candidateId).maybeSingle();
+    if (input.emailCandidate && cand) {
+      candidateWhatsapp = await sendCandidateWhatsapp(ctx.supabase, round, cand, link, input.rescheduled);
+    }
     if (input.emailCandidate && cand?.email) {
       candidateDelivery = await sendRoundTwoEmail(ctx.supabase, round.organizationId, {
         to: cand.email as string,
@@ -271,7 +400,13 @@ async function scheduleRound(ctx: RoundCtx, r: RoundRow, input: ScheduleInput) {
         ctaLabel: "Join the interview",
       });
     }
-    return { candidateLink: link, candidateDelivery, invites };
+    return {
+      candidateLink: link,
+      candidateDelivery,
+      candidateWhatsapp,
+      candidatePhone: (cand?.phone as string | null) ?? null,
+      invites,
+    };
 }
 
 type Db = import("../context").Context["supabase"];
@@ -711,7 +846,7 @@ export const roundTwoRouter = router({
       ctx.supabase.from("candidates").select('id, name, email, phone, "interviewId", "sessionId"').eq("id", r.candidateId).maybeSingle(),
       ctx.supabase
         .from("round_two_participants")
-        .select('id, "userId", email, name, role, status, "joinedAt"')
+        .select('id, "userId", email, name, role, status, "joinedAt", phone')
         .eq("roundTwoId", r.id)
         .neq("status", "revoked")
         .order("createdAt", { ascending: true }),
@@ -722,7 +857,15 @@ export const roundTwoRouter = router({
     return {
       round: publicRound(r),
       candidate,
-      participants: participants ?? [],
+      participants: await Promise.all(
+          (participants ?? []).map(async (p) => ({
+            ...p,
+            phone: !access.canManage
+              ? null
+              : ((p.phone as string | null) ??
+                normalizeWhatsappPhone((await panelProfile(ctx.supabase, access.round.organizationId, p.email as string)).phone)),
+          })),
+        ),
       myRole: access.role,
       canManage: access.canManage,
       liveKitConfigured: !!liveKitConfig(),
@@ -893,7 +1036,7 @@ export const roundTwoRouter = router({
         title: z.string().trim().min(1).max(200),
         scheduledAt: z.string().datetime().nullable(),
         durationMin: z.number().int().min(10).max(240),
-        interviewers: z.array(z.object({ email: z.string().email(), role: z.enum(["interviewer", "observer"]) })).max(15),
+        interviewers: z.array(panelPersonSchema).max(15),
         emailCandidate: z.boolean().default(true),
       }),
     )
@@ -909,7 +1052,7 @@ export const roundTwoRouter = router({
     .input(
       z.object({
         id: z.string(),
-        people: z.array(z.object({ email: z.string().email(), role: z.enum(["interviewer", "observer"]) })).min(1).max(15),
+        people: z.array(panelPersonSchema).min(1).max(15),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -918,6 +1061,17 @@ export const roundTwoRouter = router({
       if (!isOpenRound(access.round.status)) throw new TRPCError({ code: "BAD_REQUEST", message: "This interview is closed" });
       const hostName = await profileName(ctx.supabase, ctx.user.id, ctx.user.email);
       return { invites: await inviteParticipants(ctx.supabase, access.round, hostName, input.people) };
+    }),
+
+  /** Send a panel member their join link again (WhatsApp and email), optionally to a new number. */
+  resendPanelInvite: protectedProcedure
+    .input(z.object({ id: z.string(), participantId: z.string(), phone: z.string().trim().max(24).optional() }))
+    .mutation(async ({ ctx, input }) => {
+      const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
+      assertCanManage(access);
+      if (!isOpenRound(access.round.status)) throw new TRPCError({ code: "BAD_REQUEST", message: "This interview is closed" });
+      const hostName = await profileName(ctx.supabase, ctx.user.id, ctx.user.email);
+      return resendToPanelist(ctx.supabase, access.round, hostName, input.participantId, input.phone);
     }),
 
   revokeParticipant: protectedProcedure
@@ -958,8 +1112,6 @@ export const roundTwoRouter = router({
     if (round.status !== "scheduled" && round.status !== "live") {
       throw new TRPCError({ code: "BAD_REQUEST", message: "Schedule the interview before sending the link" });
     }
-    const { data: resendLink } = await ctx.supabase.from("candidate_rounds").select('"roundNumber"').eq("roundTwoId", round.id).maybeSingle();
-    const resendRoundNumber = (resendLink?.roundNumber as number | undefined) ?? 2;
     const { data: cand } = await ctx.supabase
       .from("candidates")
       .select("name, email, phone")
@@ -997,16 +1149,7 @@ export const roundTwoRouter = router({
       });
     }
 
-    const whatsapp = await sendNextRoundLinkWhatsapp(ctx.supabase, round.organizationId, {
-      name,
-      phone: cand.phone as string | null,
-      nextRoundDetails: formatApprovalNextRoundDetails({
-        scheduledAt: round.scheduledAt,
-        durationMin: round.durationMin,
-        candidateLink: link,
-      }),
-      round: { roundNumber: resendRoundNumber, scheduledAt: round.scheduledAt, candidateLink: link },
-    });
+    const whatsapp = await sendCandidateWhatsapp(ctx.supabase, round, cand, link);
     return { email, whatsapp };
   }),
 
@@ -1066,6 +1209,7 @@ export const roundTwoRouter = router({
         status: round.status,
         scheduledAt: round.scheduledAt,
         durationMin: round.durationMin,
+        serverNow: new Date().toISOString(),
         organizationName: (org?.name as string | undefined) ?? "",
         role: p.role as string,
         kind: "email" as const,
@@ -1085,6 +1229,7 @@ export const roundTwoRouter = router({
       status: byPartner.status as string,
       scheduledAt: byPartner.scheduledAt as string | null,
       durationMin: byPartner.durationMin as number,
+      serverNow: new Date().toISOString(),
       organizationName: (org?.name as string | undefined) ?? "",
       role: "interviewer",
       kind: "partner" as const,
@@ -1491,9 +1636,10 @@ export const roundTwoRouter = router({
         title: z.string().trim().min(1).max(200).optional(),
         durationMin: z.number().int().min(10).max(240).optional(),
         /** Panel for the new time. Omit to keep the previous panel. */
-        interviewers: z.array(z.object({ email: z.string().email(), role: z.enum(["interviewer", "observer"]) })).max(15).optional(),
+        interviewers: z.array(panelPersonSchema).max(15).optional(),
         note: z.string().trim().max(500).optional(),
         emailCandidate: z.boolean().default(true),
+        notifyPanel: z.boolean().default(true),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -1511,13 +1657,13 @@ export const roundTwoRouter = router({
 
       const { data: panel } = await ctx.supabase
         .from("round_two_participants")
-        .select("email, role, status")
+        .select("id, email, role, status, phone")
         .eq("roundTwoId", old.id)
         .neq("status", "revoked");
       const previousPanel = (panel ?? [])
         .filter((p) => p.role !== "host" && (p.email as string).toLowerCase() !== ctx.user.email.toLowerCase())
-        .map((p) => ({ email: (p.email as string).toLowerCase(), role: (p.role === "observer" ? "observer" : "interviewer") as "interviewer" | "observer" }));
-      const interviewers = input.interviewers ?? previousPanel;
+        .map((p) => ({ email: (p.email as string).toLowerCase(), role: (p.role === "observer" ? "observer" : "interviewer") as "interviewer" | "observer", id: p.id as string, phone: (p.phone as string | null) ?? undefined }));
+      const interviewers: PanelPerson[] = input.interviewers ?? previousPanel;
 
       if (mode === "in_place") {
         // Same round, new time and link. People already on the panel keep access and are told the new time.
@@ -1538,22 +1684,16 @@ export const roundTwoRouter = router({
           durationMin,
           interviewers: fresh,
           emailCandidate: input.emailCandidate,
+          panelIsNew: true,
           rescheduled,
         });
         const hostName = await profileName(ctx.supabase, ctx.user.id, ctx.user.email);
-        const { data: cand } = await ctx.supabase.from("candidates").select("name").eq("id", old.candidateId).maybeSingle();
-        for (const p of previousPanel.filter((x) => interviewers.some((i) => i.email.toLowerCase() === x.email))) {
-          await sendRoundTwoEmail(ctx.supabase, old.organizationId, {
-            to: p.email,
-            subject: `Interview rescheduled: ${cand?.name ?? title}`,
-            lines: [
-              `${hostName} rescheduled the round 2 interview for ${cand?.name ?? "the candidate"} (${title}).`,
-              scheduleLine(input.scheduledAt, durationMin),
-              ...(rescheduled.note ? [`Note: ${rescheduled.note}`] : []),
-            ],
-            ctaUrl: `${appBaseUrl()}/round-two/${old.id}`,
-            ctaLabel: "Open the interview",
-          });
+        const updatedRound: RoundRow = { ...old, title, durationMin, scheduledAt: input.scheduledAt };
+        // Not telling the panel: leave their links as they are.
+        for (const p of input.notifyPanel ? previousPanel : []) {
+          const kept = interviewers.find((i) => i.email.toLowerCase() === p.email);
+          if (!kept) continue;
+          result.invites.push(await resendToPanelist(ctx.supabase, updatedRound, hostName, p.id, kept.phone, rescheduled));
         }
         return { roundTwoId: old.id, mode, ...result };
       }
@@ -1621,6 +1761,7 @@ export const roundTwoRouter = router({
         durationMin,
         interviewers,
         emailCandidate: input.emailCandidate,
+        notifyPanel: input.notifyPanel,
         rescheduled,
       });
       return { roundTwoId: id, mode, ...result };

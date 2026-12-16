@@ -8,6 +8,7 @@ import { AiRunHistory } from "@/components/ai/reasoning-timeline";
 import { RoundTwoReportView } from "@/components/round-two/report-view";
 import { PanelVsAi, RoundTwoScorecard } from "@/components/round-two/scorecard-panel";
 import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dialog";
+import { ResendLinksButton } from "@/components/round-two/resend-links-dialog";
 import { SessionDeviceCard } from "@/components/session/session-device-card";
 import type { DeviceInfo } from "@/lib/device-info";
 import { RoundTwoMedia } from "@/components/round-two/round-media";
@@ -30,8 +31,8 @@ import { useToast } from "@/hooks/use-toast";
 import type { QuestionPlanItem, RoundTwoReport } from "@/lib/round-two/types";
 import { trpc } from "@/lib/trpc/client";
 import { deliveryToast } from "@/components/messaging/delivery-toast";
-import { PanelEmailInput } from "@/components/round-two/panel-email-input";
-import { ArrowLeft, Link2, Loader2, RefreshCw, Send, Sparkles, Star, UserPlus, Video, X } from "lucide-react";
+import { joinPhone, PanelAddRow, PhoneField } from "@/components/round-two/panel-add-row";
+import { ArrowLeft, Link2, Loader2, RefreshCw, Send, Sparkles, Star, Video, X } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -85,7 +86,7 @@ export default function RoundTwoDetailPage() {
   const [plan, setPlan] = useState<QuestionPlanItem[]>([]);
   const [planDirty, setPlanDirty] = useState(false);
   const [showChat, setShowChat] = useState(false);
-  const [email, setEmail] = useState("");
+  const [sendTo, setSendTo] = useState<{ id: string; code: string; number: string } | null>(null);
   const [newLink, setNewLink] = useState<string | null>(null);
   const [inviteLinks, setInviteLinks] = useState<{ email: string; link: string }[]>([]);
   const [confirm, setConfirm] = useState<"end" | "cancel" | null>(null);
@@ -106,8 +107,17 @@ export default function RoundTwoDetailPage() {
   });
   const invite = trpc.roundTwo.invite.useMutation({
     onSuccess: (r) => {
-      setEmail("");
-      setInviteLinks((l) => [...l, ...r.invites.map((i) => ({ email: i.email, link: i.link }))]);
+      r.invites.forEach((i) => toast(deliveryToast({ email: i.delivery, whatsapp: i.whatsapp })));
+      setInviteLinks((l) => [...l.filter((x) => !r.invites.some((i) => i.email === x.email)), ...r.invites.map((i) => ({ email: i.email, link: i.link }))]);
+      refresh();
+    },
+    onError: onErr,
+  });
+  const sendLink = trpc.roundTwo.resendPanelInvite.useMutation({
+    onSuccess: (i) => {
+      setSendTo(null);
+      toast(deliveryToast({ email: i.delivery, whatsapp: i.whatsapp }));
+      setInviteLinks((l) => [...l.filter((x) => x.email !== i.email), { email: i.email, link: i.link }]);
       refresh();
     },
     onError: onErr,
@@ -118,12 +128,6 @@ export default function RoundTwoDetailPage() {
     onSuccess: (r) => {
       setNewLink(r.candidateLink);
       shareLinks.mutate({ id });
-    },
-    onError: onErr,
-  });
-  const resend = trpc.roundTwo.resendCandidateLink.useMutation({
-    onSuccess: (r) => {
-      toast(deliveryToast(r));
     },
     onError: onErr,
   });
@@ -192,7 +196,7 @@ export default function RoundTwoDetailPage() {
 
       {round.status === "ended" && round.endReason === "auto_empty" && (
         <p className="rounded-lg border border-amber-600/40 bg-amber-600/5 p-3 text-sm">
-          This round was closed automatically because everyone left the room. The recording, transcript and report are being prepared from what was captured.
+          This round was closed automatically because the interview panel left the room. The recording, transcript and report are being prepared from what was captured.
         </p>
       )}
       {round.rescheduledFromId && (
@@ -374,41 +378,85 @@ export default function RoundTwoDetailPage() {
               <CardTitle className="text-base">Panel</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              {participants.map((p) => (
-                <div key={p.id} className="flex items-center gap-2 text-sm">
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate">{p.name || p.email}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {p.role} · {p.status}
+              {participants.map((p) => {
+                const manage = canManage && p.role !== "host" && open && p.status !== "revoked";
+                const sendNow = () => {
+                  if (!sendTo || sendLink.isLoading) return;
+                  const phone = joinPhone(sendTo.code, sendTo.number);
+                  if (phone === null) return toast({ title: "Check the mobile number", variant: "destructive" });
+                  sendLink.mutate({ id, participantId: sendTo.id, phone: phone || undefined });
+                };
+                return (
+                  <div key={p.id} className="space-y-2">
+                    <div className="flex items-center gap-2 text-sm">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate">{p.name || p.email}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {p.role} · {p.status}
+                        </div>
+                        {canManage && p.role !== "host" && (
+                          <div className="text-xs text-muted-foreground">{p.phone ? `WhatsApp ${p.phone}` : "No mobile number"}</div>
+                        )}
+                      </div>
+                      {manage && (
+                        <>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7"
+                            aria-label={`Send the join link to ${p.name || p.email}`}
+                            title="Send join link"
+                            aria-expanded={sendTo?.id === p.id}
+                            onClick={() =>
+                              setSendTo(
+                                sendTo?.id === p.id
+                                  ? null
+                                  : // A stored number keeps its own country code; the field accepts it as typed.
+                                    { id: p.id, code: "+91", number: p.phone?.replace(/^\+91/, "") ?? "" },
+                              )
+                            }
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => revoke.mutate({ id, participantId: p.id })} aria-label="Remove">
+                            <X className="h-3.5 w-3.5" />
+                          </Button>
+                        </>
+                      )}
                     </div>
+                    {manage && sendTo && sendTo.id === p.id && (
+                      <div className="space-y-2 rounded-lg border p-2">
+                        <div className="flex h-8">
+                          <PhoneField
+                            code={sendTo.code}
+                            number={sendTo.number}
+                            onCodeChange={(code) => setSendTo((v) => v && { ...v, code })}
+                            onNumberChange={(number) => setSendTo((v) => v && { ...v, number })}
+                            onSubmit={sendNow}
+                          />
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Sends a new join link on WhatsApp and email. Their earlier link stops working.
+                        </p>
+                        <Button size="sm" className="h-8 w-full" disabled={sendLink.isLoading} onClick={sendNow}>
+                          {sendLink.isLoading && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />}
+                          Send join link
+                        </Button>
+                      </div>
+                    )}
                   </div>
-                  {canManage && p.role !== "host" && open && (
-                    <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => revoke.mutate({ id, participantId: p.id })} aria-label="Remove">
-                      <X className="h-3.5 w-3.5" />
-                    </Button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
               {canManage && open && (
-                <div className="flex gap-1.5 pt-1">
-                  <PanelEmailInput
+                <div className="pt-1">
+                  <PanelAddRow
                     organizationId={round.organizationId}
-                    value={email}
-                    onChange={setEmail}
-                    onPick={(picked) => !invite.isLoading && invite.mutate({ id, people: [{ email: picked, role: "interviewer" }] })}
-                    onSubmit={() => !invite.isLoading && email.includes("@") && invite.mutate({ id, people: [{ email: email.trim(), role: "interviewer" }] })}
+                    onAdd={(person) => invite.mutate({ id, people: [person] })}
                     exclude={participants.filter((p) => p.status !== "revoked").map((p) => String(p.email ?? "").toLowerCase())}
-                    placeholder="Name or email"
-                    className="h-8 text-sm"
+                    withRole={false}
+                    compact
+                    disabled={invite.isLoading}
                   />
-                  <Button
-                    size="sm"
-                    className="h-8"
-                    disabled={invite.isLoading || !email.includes("@")}
-                    onClick={() => invite.mutate({ id, people: [{ email: email.trim(), role: "interviewer" }] })}
-                  >
-                    <UserPlus className="h-3.5 w-3.5" />
-                  </Button>
                 </div>
               )}
               {inviteLinks.map((l) => (
@@ -446,14 +494,14 @@ export default function RoundTwoDetailPage() {
                     {shareLinks.data || newLink ? "Refresh links" : "Show links"}
                   </Button>
                   {joinable && (
-                    <Button size="sm" variant="outline" onClick={() => resend.mutate({ id })} disabled={resend.isLoading}>
-                      {resend.isLoading ? (
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
-                      ) : (
-                        <Send className="mr-1.5 h-3.5 w-3.5" />
-                      )}
-                      Resend link to candidate
-                    </Button>
+                    <ResendLinksButton
+                      roundId={id}
+                      candidatePhone={candidate?.phone ?? null}
+                      panel={participants
+                        .filter((p) => p.role !== "host" && p.status !== "revoked")
+                        .map((p) => ({ id: p.id, name: String(p.name || p.email), phone: p.phone ?? null }))}
+                      onSent={refresh}
+                    />
                   )}
                   <Button size="sm" variant="ghost" onClick={() => rotate.mutate({ id })} disabled={rotate.isLoading}>
                     Rotate candidate link

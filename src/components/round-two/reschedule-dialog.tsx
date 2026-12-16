@@ -1,6 +1,6 @@
 "use client";
 
-import { PanelEmailInput } from "@/components/round-two/panel-email-input";
+import { PanelAddRow, panelDeliveryLine, type PanelPerson } from "@/components/round-two/panel-add-row";
 import { CopyField } from "@/components/round-two/create-round-two-sheet";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -12,17 +12,18 @@ import { useToast } from "@/hooks/use-toast";
 import { DateTimePicker } from "@/components/ui/date-time-picker";
 import { defaultRescheduleInput, IST_TIME_ZONE, canReschedule, isoToIstInput, istInputToIso, rescheduleMode } from "@/lib/round-two/reschedule";
 import { trpc } from "@/lib/trpc/client";
-import { CalendarClock, Loader2, Plus, X } from "lucide-react";
+import { CalendarClock, Loader2, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-type Person = { email: string; role: "interviewer" | "observer" };
 type Done = {
   roundTwoId: string;
   mode: "new_attempt" | "in_place";
   candidateLink: string;
   candidateDelivery: { status: string; error?: string };
-  invites: { email: string; link: string; delivery: { status: string; error?: string } }[];
+  candidateWhatsapp: { status: string; error?: string };
+  candidatePhone: string | null;
+  invites: { email: string; link: string; phone: string | null; delivery: { status: string; error?: string }; whatsapp: { status: string; error?: string } }[];
 };
 
 /** "Reschedule Round 2" for a round that is over (new attempt) or not started yet (new time). Managers only. */
@@ -73,11 +74,10 @@ export function RescheduleRoundTwoDialog({
   const q = trpc.roundTwo.get.useQuery({ id: roundId }, { enabled: open, retry: false });
   const [when, setWhen] = useState(() => defaultRescheduleInput());
   const [durationMin, setDurationMin] = useState(45);
-  const [people, setPeople] = useState<Person[]>([]);
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState<Person["role"]>("interviewer");
+  const [people, setPeople] = useState<PanelPerson[]>([]);
   const [note, setNote] = useState("");
   const [emailCandidate, setEmailCandidate] = useState(true);
+  const [notifyPanel, setNotifyPanel] = useState(true);
   const [done, setDone] = useState<Done | null>(null);
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
 
@@ -89,7 +89,7 @@ export function RescheduleRoundTwoDialog({
     setPeople(
       q.data.participants
         .filter((p) => p.role !== "host" && p.status !== "revoked")
-        .map((p) => ({ email: (p.email as string).toLowerCase(), role: p.role === "observer" ? "observer" : "interviewer" })),
+        .map((p) => ({ email: (p.email as string).toLowerCase(), role: p.role === "observer" ? "observer" : "interviewer", phone: p.phone ?? undefined })),
     );
     if (inPlace && q.data.round.scheduledAt) {
       const cur = isoToIstInput(q.data.round.scheduledAt);
@@ -108,15 +108,9 @@ export function RescheduleRoundTwoDialog({
 
   const iso = istInputToIso(when);
   const past = !!iso && Date.parse(iso) < Date.now();
-  const addPerson = () => {
-    const e = email.trim().toLowerCase();
-    if (!/^\S+@\S+\.\S+$/.test(e) || people.some((p) => p.email === e)) return;
-    setPeople([...people, { email: e, role }]);
-    setEmail("");
-  };
   const submit = () => {
     if (!iso || past) return;
-    reschedule.mutate({ id: roundId, scheduledAt: iso, durationMin, interviewers: people, note: note.trim() || undefined, emailCandidate });
+    reschedule.mutate({ id: roundId, scheduledAt: iso, durationMin, interviewers: people, note: note.trim() || undefined, emailCandidate, notifyPanel });
   };
   const close = (v: boolean) => {
     if (!v) setDone(null);
@@ -139,7 +133,9 @@ export function RescheduleRoundTwoDialog({
           <div className="space-y-4">
             <p className="text-sm">
               {done.mode === "new_attempt" ? "New Round 2 attempt created." : "Round 2 time updated."}{" "}
-              {done.candidateDelivery.status === "sent" ? "The candidate was emailed." : "The candidate was not emailed; share the link below."}
+              {emailCandidate
+                ? `Candidate: ${panelDeliveryLine({ phone: done.candidatePhone, delivery: done.candidateDelivery, whatsapp: done.candidateWhatsapp })}.`
+                : "The candidate was not messaged; share the link below."}
             </p>
             <CopyField label="New candidate link (shown once)" value={done.candidateLink} />
             {done.invites.length > 0 && (
@@ -148,7 +144,7 @@ export function RescheduleRoundTwoDialog({
                 {done.invites.map((i) => (
                   <div key={i.email} className="space-y-1">
                     <div className="text-xs text-muted-foreground">
-                      {i.email} · {i.delivery.status === "sent" ? "emailed" : "not emailed, share manually"}
+                      {i.email} · {panelDeliveryLine(i)}
                     </div>
                     <CopyField value={i.link} />
                   </div>
@@ -188,30 +184,14 @@ export function RescheduleRoundTwoDialog({
 
             <div className="space-y-2">
               <Label className="text-xs">Panel (same as before; add or remove people)</Label>
-              <div className="flex gap-2">
-                <PanelEmailInput
-                  organizationId={q.data?.round.organizationId}
-                  value={email}
-                  onChange={setEmail}
-                  onPick={(picked) => {
-                    setPeople((list) => (list.some((p) => p.email === picked) ? list : [...list, { email: picked, role }]));
-                    setEmail("");
-                  }}
-                  onSubmit={addPerson}
-                  exclude={[
-                    ...people.map((p) => p.email),
-                    ...(q.data?.participants ?? []).filter((p) => p.role === "host").map((p) => String(p.email ?? "").toLowerCase()),
-                  ]}
-                  placeholder="Name or email"
-                />
-                <select value={role} onChange={(e) => setRole(e.target.value as Person["role"])} className="h-10 rounded-md border bg-background px-2 text-sm">
-                  <option value="interviewer">Interviewer</option>
-                  <option value="observer">Observer</option>
-                </select>
-                <Button variant="outline" onClick={addPerson} aria-label="Add person">
-                  <Plus className="h-4 w-4" />
-                </Button>
-              </div>
+              <PanelAddRow
+                organizationId={q.data?.round.organizationId}
+                onAdd={(person) => setPeople((list) => (list.some((p) => p.email === person.email) ? list : [...list, person]))}
+                exclude={[
+                  ...people.map((p) => p.email),
+                  ...(q.data?.participants ?? []).filter((p) => p.role === "host").map((p) => String(p.email ?? "").toLowerCase()),
+                ]}
+              />
               {q.isLoading ? (
                 <p className="text-xs text-muted-foreground">Loading the previous panel…</p>
               ) : people.length === 0 ? (
@@ -220,7 +200,7 @@ export function RescheduleRoundTwoDialog({
                 <div className="flex flex-wrap gap-1.5">
                   {people.map((p) => (
                     <span key={p.email} className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs">
-                      {p.email} · {p.role}
+                      {p.email} · {p.role} · {p.phone ?? "no number, email only"}
                       <button type="button" onClick={() => setPeople(people.filter((x) => x.email !== p.email))} aria-label={`Remove ${p.email}`}>
                         <X className="h-3 w-3" />
                       </button>
@@ -232,12 +212,16 @@ export function RescheduleRoundTwoDialog({
             </div>
 
             <div className="space-y-1">
-              <Label className="text-xs">Note (optional, included in the emails)</Label>
+              <Label className="text-xs">Note (optional, included in the messages)</Label>
               <Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} rows={2} placeholder="Why it was rescheduled, anything to prepare" />
             </div>
             <label className="flex items-center gap-2 text-sm">
               <Checkbox checked={emailCandidate} onCheckedChange={(v) => setEmailCandidate(v === true)} />
-              Email the candidate the new link
+              Tell the candidate the new time and link (WhatsApp and email)
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox checked={notifyPanel} onCheckedChange={(v) => setNotifyPanel(v === true)} />
+              Tell the panel it has been rescheduled (WhatsApp and email)
             </label>
 
             <div className="flex justify-end gap-2">
@@ -246,7 +230,7 @@ export function RescheduleRoundTwoDialog({
               </Button>
               <Button onClick={submit} disabled={!iso || past || reschedule.isLoading || q.isLoading}>
                 {reschedule.isLoading && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-                {inPlace ? "Save new time" : "Reschedule and send invites"}
+                {inPlace ? "Save new time" : "Reschedule"}
               </Button>
             </div>
           </div>
