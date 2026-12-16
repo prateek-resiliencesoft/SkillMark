@@ -1,6 +1,7 @@
 "use client";
 
 import { ExpandableText, ScoreChip, ScoreGauge } from "@/components/report/report-visuals";
+import { EditableCombinedMarks } from "@/components/round-two/editable-combined-marks";
 import { PanelVsAi } from "@/components/round-two/scorecard-panel";
 import { RecommendationBadge } from "@/components/round-two/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -12,7 +13,7 @@ import {
   RCardTitle as CardTitle,
 } from "@/components/report/report-section";
 import { scoreColor, toBullets } from "@/lib/report-data";
-import { buildRubricComparison } from "@/lib/round-two/scorecard";
+import { applyAiRubricOverrides, buildRubricComparison } from "@/lib/round-two/scorecard";
 import type { RoundTwoReport, StyleMetrics } from "@/lib/round-two/types";
 import { cn } from "@/lib/utils";
 import {
@@ -228,7 +229,22 @@ function BreakdownPill({ label, value }: { label: string; value: number | null |
 /*  Main Round 2 Report View                                           */
 /* ------------------------------------------------------------------ */
 
-export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
+export function RoundTwoReportView({
+  report,
+  roundTwoId,
+  canEditMarks = false,
+  myScores,
+  myName,
+  mySubmitted,
+}: {
+  report: RoundTwoReport;
+  /** When set with canEditMarks, AI + interviewer marks are editable. */
+  roundTwoId?: string;
+  canEditMarks?: boolean;
+  myScores?: Record<string, number>;
+  myName?: string;
+  mySubmitted?: boolean;
+}) {
   const b = report.scoreBreakdown;
   const notes = report.basis?.notes ?? [];
   const summaryBullets = useMemo(() => toBullets(report.summary, 4), [report.summary]);
@@ -252,7 +268,7 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
     if (!hasPanelRubric) return [];
     const rows = buildRubricComparison(
       report.panel.map((p) => ({ name: p.name, scores: p.scores, criterionNotes: p.criterionNotes })),
-      report.liveRubric ?? null,
+      applyAiRubricOverrides(report.liveRubric ?? null, report.aiRubricOverrides),
     );
     return rows.map((r) => ({
       criterion: r.criterion.length > 15 ? `${r.criterion.slice(0, 14)}…` : r.criterion,
@@ -343,24 +359,26 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
         </div>
       </Card>
 
-      {/* Panel rubric (1-5) with Panel vs AI radar visualization */}
-      {hasPanelRubric && (
+      {/* Panel rubric (1-5) with Panel vs AI — editable when roundTwoId + canEditMarks */}
+      {(hasPanelRubric || (canEditMarks && roundTwoId)) && (
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Layers className="h-4 w-4 text-primary" aria-hidden />
-              Panel rubric · 1–5
+              Marks · AI vs interviewer · 1–5
             </CardTitle>
             <p className="text-xs text-muted-foreground">
-              Each panelist&apos;s marks beside the last live AI suggestion
-              {report.liveRubric?.at
-                ? ` (${new Date(report.liveRubric.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })})`
-                : ""}
-              . The AI only suggests; the panel decides.
+              {canEditMarks
+                ? "Edit AI or your marks below. Combined uses a 50/50 weight (easy to change in code)."
+                : `Each panelist’s marks beside the last live AI suggestion${
+                    report.liveRubric?.at
+                      ? ` (${new Date(report.liveRubric.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })})`
+                      : ""
+                  }.`}
             </p>
           </CardHeader>
           <CardContent className="space-y-4">
-            {showRubricRadar && (
+            {showRubricRadar && !canEditMarks && (
               <div className="h-64 w-full rounded-lg border bg-muted/20 p-2">
                 <ResponsiveContainer width="100%" height="100%">
                   <RadarChart data={rubricChartData} outerRadius="70%">
@@ -387,10 +405,23 @@ export function RoundTwoReportView({ report }: { report: RoundTwoReport }) {
                 </ResponsiveContainer>
               </div>
             )}
-            <PanelVsAi
-              cards={report.panel.map((p) => ({ name: p.name, scores: p.scores, criterionNotes: p.criterionNotes }))}
-              ai={report.liveRubric ?? null}
-            />
+            {canEditMarks && roundTwoId ? (
+              <EditableCombinedMarks
+                roundTwoId={roundTwoId}
+                cards={report.panel.map((p) => ({ name: p.name, scores: p.scores, criterionNotes: p.criterionNotes }))}
+                ai={report.liveRubric ?? null}
+                aiOverrides={report.aiRubricOverrides}
+                myScores={myScores}
+                myName={myName}
+                mySubmitted={mySubmitted}
+                canEdit
+              />
+            ) : (
+              <PanelVsAi
+                cards={report.panel.map((p) => ({ name: p.name, scores: p.scores, criterionNotes: p.criterionNotes }))}
+                ai={report.liveRubric ?? null}
+              />
+            )}
           </CardContent>
         </Card>
       )}

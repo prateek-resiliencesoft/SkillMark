@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { deliveryToast } from "@/components/messaging/delivery-toast";
 import { AiRunHistory } from "@/components/ai/reasoning-timeline";
 import { AskAiButton } from "@/components/assistant/ask-ai-button";
 import { QuitEarlyBadge } from "@/components/candidates/quit-early-badge";
@@ -58,7 +59,6 @@ import { useToast } from "@/hooks/use-toast";
 import { STRIKE_LABEL } from "@/lib/head-movement";
 import {
   APPROVAL_NEXT_ROUND_PENDING,
-  formatDeclineDeliverySummary,
   type DeclineChannelOutcome,
 } from "@/lib/messaging/templates";
 import { declineReasonText, previewRoundOutcomeWhatsapp } from "@/lib/messaging/round-outcome-whatsapp";
@@ -230,19 +230,22 @@ function MediaReviewActions({
         return;
       }
       if (data.status === "declined" || data.status === "approved") {
-        const summary = formatDeclineDeliverySummary(
-          "email" in data ? (data.email as DeclineChannelOutcome | undefined) : undefined,
-          "whatsapp" in data ? (data.whatsapp as DeclineChannelOutcome | undefined) : undefined,
+        toast(
+          deliveryToast(
+            {
+              email: "email" in data ? (data.email as DeclineChannelOutcome | undefined) : undefined,
+              whatsapp: "whatsapp" in data ? (data.whatsapp as DeclineChannelOutcome | undefined) : undefined,
+            },
+            {
+              title:
+                data.status === "declined"
+                  ? data.cleared
+                    ? "Rejected — media cleared (scores kept)"
+                    : "Rejected — media kept (scores kept)"
+                  : "Approved — media kept",
+            },
+          ),
         );
-        toast({
-          title:
-            data.status === "declined"
-              ? data.cleared
-                ? "Rejected — media cleared (scores kept)"
-                : "Rejected — media kept (scores kept)"
-              : "Approved — media kept",
-          description: summary || undefined,
-        });
         setDeclineOpen(false);
         setApproveOpen(false);
         resetDeclineForm();

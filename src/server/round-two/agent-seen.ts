@@ -48,16 +48,3 @@ export async function liveTranscriptEmptyHint(organizationId: string): Promise<s
     agentAgeMs: agentPollAgeMs(),
   });
 }
-
-/** Structured debug blob for the live room UI. */
-export async function liveTranscriptDebug(organizationId: string, roundTwoId: string) {
-  const secret = process.env.ROUND2_AGENT_SECRET?.trim() ?? "";
-  const stt = await resolveRoundTwoStt(organizationId).catch(() => []);
-  const diag = getAgentRoomDiag(roundTwoId);
-  return {
-    secretOk: secret.length >= 16,
-    agentAgeMs: agentPollAgeMs(),
-    sttProviders: stt.map((t) => `${t.provider}/${t.model}`),
-    agentAudio: diag,
-  };
-}

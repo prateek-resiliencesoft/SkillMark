@@ -13,6 +13,7 @@ const nextConfig = {
     // Starts the background report sweeper (src/instrumentation.ts).
     instrumentationHook: true,
     serverComponentsExternalPackages: [
+      "sharp",
       "pdf-parse",
       "mammoth",
       "ws",
@@ -25,6 +26,10 @@ const nextConfig = {
       "@langfuse/tracing",
       "@opentelemetry/sdk-trace-node",
     ],
+    // sharp loads libvips via dlopen; NFT often misses the .so — keep natives in the trace.
+    outputFileTracingIncludes: {
+      "/*": ["./node_modules/sharp/**/*", "./node_modules/@img/**/*"],
+    },
   },
   eslint: {
     ignoreDuringBuilds: true,

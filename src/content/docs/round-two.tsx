@@ -153,7 +153,7 @@ export const roundTwoArticles: DocArticle[] = [
           <li>The recording and snapshots, and the transcript</li>
         </ul>
         <p>
-          Scorecards submitted late trigger a refreshed report. Managers can use <strong>Regenerate report</strong> or <strong>Retry</strong> if generation failed.
+          Scorecards submitted late trigger a refreshed report. Managers can use <strong>Re-analyse</strong> to rerun the full report (clears AI mark overrides).
         </p>
         <DocCallout variant="info">
           The whiteboard is evaluated from its text and shapes. The drawing itself is not viewed by the AI.

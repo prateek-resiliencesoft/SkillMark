@@ -261,7 +261,7 @@ describe("round 2 report: ordering and wiring", () => {
   });
   it("status + retry are reachable in the UI", () => {
     const page = readFileSync("src/app/(dashboard)/round-two/[id]/page.tsx", "utf8");
-    assert.match(page, /Regenerate report/);
+    assert.match(page, /Re-analyse/);
     assert.match(page, /Report generation failed/);
     assert.match(page, /Transcribing the recording, then writing the report/);
   });

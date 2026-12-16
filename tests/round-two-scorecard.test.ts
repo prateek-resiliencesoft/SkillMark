@@ -4,10 +4,14 @@ import { describe, it } from "node:test";
 
 import {
   CRITERION_NOTE_MAX,
+  PANEL_WEIGHT,
   SCORECARD_AUTOSAVE_MS,
   agreementLabel,
+  applyAiRubricOverrides,
   buildRubricComparison,
+  combinedMark,
   draftSignature,
+  headlineCombinedMark,
   sanitizeCriterionNotes,
   sanitizeRubricScores,
   scorecardProgress,
@@ -120,6 +124,34 @@ describe("scorecard helpers", () => {
     assert.equal(agreementLabel(1), "higher");
     assert.equal(agreementLabel(-2), "lower");
   });
+
+  it("combined mark is 50/50 panel+AI by default; PANEL_WEIGHT is the dial", () => {
+    assert.equal(PANEL_WEIGHT, 0.5);
+    assert.equal(combinedMark(4, 2), 3);
+    assert.equal(combinedMark(5, 5), 5);
+    assert.equal(combinedMark(4, null), 4, "panel only when AI missing");
+    assert.equal(combinedMark(null, 3), 3, "AI only when panel missing");
+    assert.equal(combinedMark(null, null), null);
+    assert.equal(combinedMark(5, 1, 1), 5, "full panel weight");
+    assert.equal(combinedMark(5, 1, 0), 1, "full AI weight");
+  });
+
+  it("AI rubric overrides replace live AI scores for display/combined", () => {
+    const merged = applyAiRubricOverrides(ai, { "Technical depth": 5, Communication: 3 });
+    assert.equal(merged?.scores.find((s) => s.criterion === "Technical depth")?.score, 5);
+    assert.equal(merged?.scores.find((s) => s.criterion.toLowerCase() === "communication")?.score, 3);
+    assert.equal(applyAiRubricOverrides(null, { Ownership: 4 }), null);
+  });
+
+  it("headline combined averages available criterion combined marks", () => {
+    const rows = buildRubricComparison(
+      [{ name: "Asha", scores: { "Technical depth": 4, Communication: 4 } }],
+      applyAiRubricOverrides(ai, null),
+    );
+    // tech: (4+4)/2=4, comm: (4+2)/2=3 → avg 3.5
+    assert.equal(headlineCombinedMark(rows), 3.5);
+    assert.equal(headlineCombinedMark(buildRubricComparison([], null)), null);
+  });
 });
 
 describe("scorecard wiring", () => {
@@ -185,9 +217,22 @@ describe("scorecard wiring", () => {
     assert.match(rep, /\.eq\("kind", "scores"\)/);
     assert.match(rep, /liveRubric: s\.liveRubric \?\? null|report\.liveRubric|liveRubric:/);
     const view = src("src/components/round-two/report-view.tsx");
-    assert.match(view, /Panel rubric · 1–5/);
+    assert.match(view, /Marks · AI vs interviewer · 1–5/);
     assert.match(view, /Job Skills · 1–10/);
-    assert.match(view, /<PanelVsAi/);
+    assert.match(view, /<PanelVsAi|<EditableCombinedMarks/);
     assert.match(view, /Not submitted/);
+  });
+
+  it("Re-analyse + AI override mutation + editable marks on result page", () => {
+    const page = src("src/app/(dashboard)/round-two/[id]/page.tsx");
+    assert.match(page, /Re-analyse/);
+    assert.match(page, /canEditMarks=\{myRole !== "observer"\}/);
+    assert.match(page, /<EditableCombinedMarks|<RoundTwoReportView/);
+    const router = src("src/server/routers/roundTwo.ts");
+    assert.match(router, /saveAiRubricOverrides: protectedProcedure/);
+    assert.match(router, /aiRubricOverrides: sanitizeRubricScores/);
+    const edit = src("src/components/round-two/editable-combined-marks.tsx");
+    assert.match(edit, /PANEL_WEIGHT/);
+    assert.match(edit, /headlineCombinedMark/);
   });
 });

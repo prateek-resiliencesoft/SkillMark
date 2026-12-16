@@ -1,5 +1,6 @@
 "use client";
 
+import { PanelEmailInput } from "@/components/round-two/panel-email-input";
 import { CopyField } from "@/components/round-two/create-round-two-sheet";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -188,11 +189,20 @@ export function RescheduleRoundTwoDialog({
             <div className="space-y-2">
               <Label className="text-xs">Panel (same as before; add or remove people)</Label>
               <div className="flex gap-2">
-                <Input
+                <PanelEmailInput
+                  organizationId={q.data?.round.organizationId}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), addPerson())}
-                  placeholder="interviewer@company.com"
+                  onChange={setEmail}
+                  onPick={(picked) => {
+                    setPeople((list) => (list.some((p) => p.email === picked) ? list : [...list, { email: picked, role }]));
+                    setEmail("");
+                  }}
+                  onSubmit={addPerson}
+                  exclude={[
+                    ...people.map((p) => p.email),
+                    ...(q.data?.participants ?? []).filter((p) => p.role === "host").map((p) => String(p.email ?? "").toLowerCase()),
+                  ]}
+                  placeholder="Name or email"
                 />
                 <select value={role} onChange={(e) => setRole(e.target.value as Person["role"])} className="h-10 rounded-md border bg-background px-2 text-sm">
                   <option value="interviewer">Interviewer</option>

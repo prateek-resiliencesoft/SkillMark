@@ -171,6 +171,8 @@ export interface RoundTwoReport {
   }[];
   /** Last live AI rubric suggestion (1-5) at report time, shown beside the panel's marks. */
   liveRubric?: (LiveScoring & { at?: string }) | null;
+  /** Manager overrides of AI rubric marks (1–5). Cleared when the report is regenerated. */
+  aiRubricOverrides?: Record<string, number>;
   /** Quotes in the report checked against the transcript. */
   evidenceCheck?: { verified: number; unverified: number };
   /** Code written in the shared editor, reviewed like round 1's coding answers. */
