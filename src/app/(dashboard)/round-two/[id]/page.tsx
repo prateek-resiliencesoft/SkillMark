@@ -25,12 +25,12 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import type { QuestionPlanItem, RoundTwoReport } from "@/lib/round-two/types";
 import { trpc } from "@/lib/trpc/client";
-import { formatDeclineDeliverySummary } from "@/lib/messaging/templates";
+import { deliveryToast } from "@/components/messaging/delivery-toast";
+import { PanelEmailInput } from "@/components/round-two/panel-email-input";
 import { ArrowLeft, Link2, Loader2, RefreshCw, Send, Sparkles, Star, UserPlus, Video, X } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -123,12 +123,7 @@ export default function RoundTwoDetailPage() {
   });
   const resend = trpc.roundTwo.resendCandidateLink.useMutation({
     onSuccess: (r) => {
-      const failed = r.email.status === "failed" || r.whatsapp.status === "failed";
-      toast({
-        title: failed ? "Link not fully sent" : "Link resent",
-        description: formatDeclineDeliverySummary(r.email, r.whatsapp),
-        variant: failed ? "destructive" : "default",
-      });
+      toast(deliveryToast(r));
     },
     onError: onErr,
   });
@@ -396,7 +391,16 @@ export default function RoundTwoDetailPage() {
               ))}
               {canManage && open && (
                 <div className="flex gap-1.5 pt-1">
-                  <Input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="email@company.com" className="h-8 text-sm" />
+                  <PanelEmailInput
+                    organizationId={round.organizationId}
+                    value={email}
+                    onChange={setEmail}
+                    onPick={(picked) => !invite.isLoading && invite.mutate({ id, people: [{ email: picked, role: "interviewer" }] })}
+                    onSubmit={() => !invite.isLoading && email.includes("@") && invite.mutate({ id, people: [{ email: email.trim(), role: "interviewer" }] })}
+                    exclude={participants.filter((p) => p.status !== "revoked").map((p) => String(p.email ?? "").toLowerCase())}
+                    placeholder="Name or email"
+                    className="h-8 text-sm"
+                  />
                   <Button
                     size="sm"
                     className="h-8"

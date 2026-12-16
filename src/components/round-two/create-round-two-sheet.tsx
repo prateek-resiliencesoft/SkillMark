@@ -1,5 +1,7 @@
 "use client";
 
+import { deliveryToast } from "@/components/messaging/delivery-toast";
+import { PanelEmailInput } from "@/components/round-two/panel-email-input";
 import { ReasoningTimeline } from "@/components/ai/reasoning-timeline";
 import { DateTimePicker } from "@/components/ui/date-time-picker";
 import { zoneLabel } from "@/lib/date-time-picker";
@@ -14,7 +16,6 @@ import { useRefreshRounds } from "@/hooks/use-refresh-rounds";
 import { useToast } from "@/hooks/use-toast";
 import {
   formatApprovalNextRoundDetails,
-  formatDeclineDeliverySummary,
   type DeclineChannelOutcome,
 } from "@/lib/messaging/templates";
 import type { QuestionPlanItem } from "@/lib/round-two/types";
@@ -129,11 +130,12 @@ export function CreateRoundTwoSheet({
   const shortlist = trpc.session.sendApprovalShortlistNotice.useMutation({
     onSuccess: (data) => {
       setShortlistSent(true);
-      const summary = formatDeclineDeliverySummary(
-        "email" in data ? (data.email as DeclineChannelOutcome | undefined) : undefined,
-        "whatsapp" in data ? (data.whatsapp as DeclineChannelOutcome | undefined) : undefined,
+      toast(
+        deliveryToast({
+          email: "email" in data ? (data.email as DeclineChannelOutcome | undefined) : undefined,
+          whatsapp: "whatsapp" in data ? (data.whatsapp as DeclineChannelOutcome | undefined) : undefined,
+        }),
       );
-      toast({ title: "Shortlist notice sent", description: summary || undefined });
     },
     onError: (err) => toast({ title: "Couldn't send the shortlist notice", description: err.message, variant: "destructive" }),
   });
@@ -355,11 +357,21 @@ export function CreateRoundTwoSheet({
               <div className="space-y-2">
                 <Label className="text-xs">Panel (anyone with an email; they sign in with Google or an account)</Label>
                 <div className="flex gap-2">
-                  <Input
+                  <PanelEmailInput
+                    organizationId={loaded?.organizationId}
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), addPerson())}
-                    placeholder="interviewer@company.com"
+                    onChange={setEmail}
+                    onPick={(picked) => {
+                      setPeople((list) => (list.some((p) => p.email === picked) ? list : [...list, { email: picked, role }]));
+                      setEmail("");
+                    }}
+                    onSubmit={addPerson}
+                    exclude={[
+                      ...people.map((p) => p.email),
+                      // The host is on the panel already.
+                      ...(round.data?.participants ?? []).filter((p) => p.status !== "revoked").map((p) => String(p.email ?? "").toLowerCase()),
+                    ]}
+                    placeholder="Name or email"
                   />
                   <select
                     value={role}
