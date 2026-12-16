@@ -48,12 +48,47 @@ export type RoundOutcomeMessage =
       meeting?: { scheduledAt: string | null | undefined; link: string | null | undefined } | null;
     }
   | { kind: "final_approved" }
+  | {
+      /** Sent to a panel member, not the candidate: their own join link. */
+      kind: "panel_invite";
+      candidateName: string | null | undefined;
+      title: string;
+      role: "interviewer" | "observer";
+      scheduledAt: string | null | undefined;
+      link: string;
+      /** The join page asks them to sign in with this address. */
+      email: string;
+      rescheduled?: boolean;
+      note?: string | null;
+    }
+  | {
+      /** To the candidate: the new time and their new link. */
+      kind: "candidate_rescheduled";
+      title: string;
+      scheduledAt: string | null | undefined;
+      link: string;
+      note?: string | null;
+    }
   | { kind: "declined"; roundName: string; reason?: string | null };
 
 /** {{2}} for the outcome. */
 export function buildRoundOutcomeContext(m: RoundOutcomeMessage): string {
   let text: string;
-  if (m.kind === "final_approved") {
+  if (m.kind === "panel_invite") {
+    const who = sanitizeWhatsappParam(m.candidateName) || "a candidate";
+    const at = m.scheduledAt ? formatIstDateTimeParts(m.scheduledAt) : null;
+    const when = at ? `on ${at.date} at ${at.time} IST` : "(time to be shared)";
+    const intro = m.rescheduled
+      ? `The interview panel for ${who} (${sanitizeWhatsappParam(m.title)}) has been rescheduled ${when}.`
+      : `You are invited to join the interview panel for ${who} (${sanitizeWhatsappParam(m.title)}) as ${m.role} ${when}.`;
+    const note = sanitizeWhatsappParam(m.note).replace(/[.\s]+$/, "");
+    text = `${intro} ${note ? `Note: ${note}. ` : ""}Join here: ${sanitizeWhatsappParam(m.link)} (sign in with ${sanitizeWhatsappParam(m.email)}).`;
+  } else if (m.kind === "candidate_rescheduled") {
+    const at = m.scheduledAt ? formatIstDateTimeParts(m.scheduledAt) : null;
+    const when = at ? `to ${at.date} at ${at.time} IST` : "(time to be shared)";
+    const note = sanitizeWhatsappParam(m.note).replace(/[.\s]+$/, "");
+    text = `Your interview (${sanitizeWhatsappParam(m.title)}) has been rescheduled ${when}. ${note ? `Note: ${note}. ` : ""}Join here: ${sanitizeWhatsappParam(m.link)} (any earlier link no longer works).`;
+  } else if (m.kind === "final_approved") {
     text = "Congratulations! You have successfully cleared all interview rounds. Our HR team will contact you shortly with the next steps.";
   } else if (m.kind === "declined") {
     const reason = sanitizeWhatsappParam(m.reason).replace(/[.\s]+$/, "");

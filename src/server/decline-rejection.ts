@@ -276,6 +276,8 @@ export async function sendNextRoundLinkWhatsapp(
     nextRoundDetails: string;
     /** Scheduled round being re-sent (for the `next_round_update_utility` {{2}} context). */
     round?: { roundNumber: number; scheduledAt: string | null; candidateLink: string };
+    /** Say the time changed instead of announcing a shortlist. Needs `round`. */
+    rescheduled?: { title: string; note?: string | null };
   },
 ): Promise<DeclineChannelOutcome> {
   try {
@@ -287,7 +289,15 @@ export async function sendNextRoundLinkWhatsapp(
         name: opts.name?.trim() || "there",
         interviewTitle: "",
         nextRoundDetails: opts.nextRoundDetails,
-        outcome: opts.round
+        outcome: opts.round && opts.rescheduled
+          ? {
+              kind: "candidate_rescheduled",
+              title: opts.rescheduled.title,
+              note: opts.rescheduled.note,
+              scheduledAt: opts.round.scheduledAt,
+              link: opts.round.candidateLink,
+            }
+          : opts.round
           ? {
               kind: "shortlisted",
               roundName: roundLabel(opts.round.roundNumber - 1),
@@ -301,6 +311,27 @@ export async function sendNextRoundLinkWhatsapp(
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Send failed";
     log.error("next round link whatsapp failed", organizationId, msg);
+    return { status: "failed", error: msg };
+  }
+}
+
+/** Never throws. A panel member's join link, through the same approved `next_round_update_utility` template. */
+export async function sendPanelInviteWhatsapp(
+  supabase: Db,
+  organizationId: string,
+  opts: { name: string; phone: string | null | undefined; invite: Extract<RoundOutcomeMessage, { kind: "panel_invite" }> },
+): Promise<DeclineChannelOutcome> {
+  try {
+    const cfg = await loadDeliveryConfig(supabase, organizationId);
+    return await sendNoticeWhatsapp(
+      cfg,
+      opts.phone,
+      { name: opts.name, interviewTitle: "", outcome: opts.invite },
+      APPROVAL_NOTICE,
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Send failed";
+    log.error("panel invite whatsapp failed", organizationId, msg);
     return { status: "failed", error: msg };
   }
 }

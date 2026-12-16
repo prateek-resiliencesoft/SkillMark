@@ -1,6 +1,7 @@
 "use client";
 
 import { Input } from "@/components/ui/input";
+import { normalizeWhatsappPhone } from "@/lib/messaging/templates";
 import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
 import * as Popover from "@radix-ui/react-popover";
@@ -47,7 +48,7 @@ export function PanelEmailInput({
     if (!email || exclude.includes(email)) return [];
     const name = m.profile?.name?.trim() || "";
     if (query && !email.includes(query) && !name.toLowerCase().includes(query)) return [];
-    return [{ email, name, role: m.role.toLowerCase() }];
+    return [{ email, name, role: m.role.toLowerCase(), phone: normalizeWhatsappPhone(m.profile?.phone) }];
   });
   const shown = open && matches.length > 0;
 
@@ -128,6 +129,7 @@ export function PanelEmailInput({
               {m.name ? `${m.email} · ` : ""}
               {m.role}
             </div>
+            <div className="truncate text-xs text-muted-foreground">{m.phone ? `WhatsApp ${m.phone}` : "No mobile number yet"}</div>
           </div>
         ))}
       </Popover.Content>

@@ -29,11 +29,20 @@ export function CandidateWaitingRoom({
   clockOffsetMs,
   durationMin,
   onDue,
+  heading = "You're all set!",
+  message = "Your interview is scheduled. Please stay on this page. You'll be able to join the interview once your scheduled time arrives.",
+  footnote = "This page updates by itself. Meanwhile, find a quiet place with a stable connection, and keep your camera and microphone ready.",
+  children,
 }: {
   opensAt: string;
   clockOffsetMs: number;
   durationMin: number;
   onDue: () => void;
+  heading?: string;
+  message?: string;
+  footnote?: string;
+  /** Extra actions under the countdown (the panel page's sign-in buttons). */
+  children?: React.ReactNode;
 }) {
   const target = Date.parse(opensAt);
   const [now, setNow] = useState(() => Date.now() + clockOffsetMs);
@@ -59,10 +68,8 @@ export function CandidateWaitingRoom({
           <CalendarClock className="h-6 w-6" />
         </div>
         <div className="space-y-1.5">
-          <h2 className="text-lg font-semibold">You&apos;re all set!</h2>
-          <p className="text-sm text-muted-foreground">
-            Your interview is scheduled. Please stay on this page. You&apos;ll be able to join the interview once your scheduled time arrives.
-          </p>
+          <h2 className="text-lg font-semibold">{heading}</h2>
+          <p className="text-sm text-muted-foreground">{message}</p>
         </div>
         <div className="w-full rounded-xl border bg-background/60 p-4 text-sm">
           <p className="font-medium">{formatIn(opensAt, IST_TIME_ZONE)}</p>
@@ -87,9 +94,8 @@ export function CandidateWaitingRoom({
             </p>
           </div>
         )}
-        <p className="text-xs text-muted-foreground">
-          This page updates by itself. Meanwhile, find a quiet place with a stable connection, and keep your camera and microphone ready.
-        </p>
+        <p className="text-xs text-muted-foreground">{footnote}</p>
+        {children}
       </div>
     </div>
   );
