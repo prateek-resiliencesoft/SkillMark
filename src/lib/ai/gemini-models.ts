@@ -104,3 +104,19 @@ export function isModelRejection(err: unknown): boolean {
     text,
   );
 }
+
+/** Gemini 2.5+/3+ think by default and accept OpenAI-compat `reasoning_effort`. */
+export function geminiSupportsReasoningEffort(model: string): boolean {
+  return /^gemini-(2\.5|[3-9])/i.test(model.replace(/^models\//, ""));
+}
+
+/**
+ * A 400 that is plausibly the optional `reasoning_effort` field being refused
+ * (not billing / key / region) — worth one retry on the same model without it.
+ */
+export function isReasoningEffortRejection(err: unknown): boolean {
+  const e = err as { status?: number; message?: string; error?: { message?: string } } | null;
+  if (e?.status !== 400) return false;
+  const text = `${e?.error?.message ?? ""} ${e?.message ?? ""}`;
+  return !/API_KEY|api key|billing|free tier|location is not supported|FAILED_PRECONDITION|PERMISSION_DENIED/i.test(text);
+}

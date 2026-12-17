@@ -18,6 +18,11 @@ export interface GenerationParams {
   signal?: AbortSignal;
   /** SDK-level retries on 429/5xx (default 2). Set 0 when the caller fails over itself. */
   maxRetries?: number;
+  /**
+   * Ask thinking models to reason less (faster). Only Gemini 2.5+/3+ on the
+   * OpenAI-compatible provider honours it; other providers/models ignore it.
+   */
+  reasoningEffort?: "low";
 }
 
 export interface LLMResponse {
