@@ -106,7 +106,10 @@ const ACCEPT = ".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp";
 const MAX_FILES = 200;
 /** Keep modest — profile LLM + rare vision OCR compete for API budget. */
 const PARSE_CONCURRENCY = 2;
-const GENERATE_CONCURRENCY = 2;
+// Interview generation is a full structured LLM response, unlike CV parsing.
+// Running several generations together makes provider throttling much more
+// likely and turns otherwise healthy requests into 408 timeouts.
+const GENERATE_CONCURRENCY = 1;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const EMPTY_JSON_RE = /Unexpected end of JSON|end of data at line 1|Failed to execute ['"]json['"]/i;
 const GEN_TIMEOUT_MSG = "The server took too long to create this interview. Please try again.";

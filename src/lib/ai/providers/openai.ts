@@ -47,7 +47,7 @@ export class OpenAIProvider implements LLMProvider {
       temperature: params.temperature ?? 0.7,
       max_tokens: params.maxTokens ?? 2048,
       ...(params.jsonMode && { response_format: { type: "json_object" as const } }),
-    });
+    }, { signal: params.signal, maxRetries: params.maxRetries });
 
     const choice = response.choices[0];
     return {
@@ -73,7 +73,7 @@ export class OpenAIProvider implements LLMProvider {
       temperature: params.temperature ?? 0.7,
       max_tokens: params.maxTokens ?? 2048,
       stream: true,
-    });
+    }, { signal: params.signal, maxRetries: params.maxRetries });
 
     for await (const chunk of stream) {
       const content = chunk.choices[0]?.delta?.content;

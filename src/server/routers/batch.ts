@@ -17,7 +17,9 @@ import { classifyAiFailure } from "@/lib/ai/key-chain";
 import type { GeneratedInterview } from "@/lib/ai/types";
 
 /** Whole mutation must finish under proxy timeout (see api/trpc maxDuration). */
-const GENERATE_CANDIDATE_BUDGET_MS = 70_000;
+const GENERATE_CANDIDATE_BUDGET_MS = 78_000;
+/** Leave time for the database writes after the model responds. */
+const GENERATE_CANDIDATE_CALL_MS = 58_000;
 import { resolveJobRole } from "@/lib/job-role";
 import { LANGUAGES } from "@/lib/constants";
 import { cleanInterviewTitle, sanitizeContactName, spokenInterviewTitle } from "@/lib/documents/candidate-name";
@@ -357,7 +359,8 @@ export const batchRouter = router({
       const signal = budgetSignal(GENERATE_CANDIDATE_BUDGET_MS);
       let generated: GeneratedInterview | null = null;
       let lastError: unknown;
-      // Two attempts max — a third often hits the proxy empty-504 wall.
+      // Retry only a malformed model response. A second full model call after a
+      // timeout is what used to consume the request budget and surface as 408.
       for (let attempt = 0; attempt < 2 && !generated; attempt++) {
         if (signal.aborted) break;
         try {
@@ -366,9 +369,9 @@ export const batchRouter = router({
               messages,
               model: generatorModel,
               temperature: 0.6,
-              maxTokens: 8192,
+              maxTokens: 4096,
               maxRetries: 0,
-              signal: budgetSignal(Math.min(AI_CALL_TIMEOUT_MS, 35_000), signal),
+              signal: budgetSignal(Math.min(AI_CALL_TIMEOUT_MS + 18_000, GENERATE_CANDIDATE_CALL_MS), signal),
             }),
             signal,
           );
