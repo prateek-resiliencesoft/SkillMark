@@ -3,7 +3,6 @@ import { compactListCandidate, listMessageCount } from "@/lib/list-row-compact";
 import { extractJson } from "@/lib/ai/extract-json";
 import { assertNotDuplicateCandidate, canOverrideDuplicates } from "../candidate-duplicates";
 import {
-  AI_CALL_TIMEOUT_MS,
   budgetSignal,
   describeAiFailure,
   GENERATE_TIMEOUT_MESSAGE,
@@ -18,6 +17,12 @@ import type { GeneratedInterview } from "@/lib/ai/types";
 
 /** Whole mutation must finish under proxy timeout (see api/trpc maxDuration). */
 const GENERATE_CANDIDATE_BUDGET_MS = 70_000;
+/**
+ * One generation call (including key/provider failover) may use almost the whole
+ * budget. The old 35s per-call cap aborted slow generations with a 408 while
+ * ~35s of the budget was still unused.
+ */
+const GENERATE_CANDIDATE_CALL_MS = 65_000;
 import { resolveJobRole } from "@/lib/job-role";
 import { LANGUAGES } from "@/lib/constants";
 import { cleanInterviewTitle, sanitizeContactName, spokenInterviewTitle } from "@/lib/documents/candidate-name";
@@ -368,7 +373,7 @@ export const batchRouter = router({
               temperature: 0.6,
               maxTokens: 8192,
               maxRetries: 0,
-              signal: budgetSignal(Math.min(AI_CALL_TIMEOUT_MS, 35_000), signal),
+              signal: budgetSignal(GENERATE_CANDIDATE_CALL_MS, signal),
             }),
             signal,
           );
