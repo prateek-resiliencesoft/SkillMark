@@ -5,8 +5,10 @@ import { safeFetch } from "@/lib/network-security";
 import {
   geminiAcceptsTemperature,
   geminiModelChain,
+  geminiSupportsReasoningEffort,
   googleErrorStatus,
   isModelRejection,
+  isReasoningEffortRejection,
   unwrapGeminiErrorBody,
 } from "../gemini-models";
 import { normalizeTokenUsage } from "../tracing";
@@ -106,14 +108,30 @@ export class CompatibleOpenAIProvider implements LLMProvider {
     let lastErr: unknown;
     for (let i = 0; i < chain.length; i++) {
       const model = chain[i];
-      try {
-        const response = await this.client.chat.completions.create({
+      // Opt-in only (e.g. batch generation): Gemini 2.5+/3+ think by default, which is slow.
+      const effort =
+        params.reasoningEffort && this.isGemini && geminiSupportsReasoningEffort(model)
+          ? params.reasoningEffort
+          : undefined;
+      const create = (withEffort: boolean) =>
+        this.client.chat.completions.create({
           model,
           messages: this.toOpenAIMessages(params.messages),
           ...this.temperatureFor(model, params.temperature),
           max_tokens: params.maxTokens ?? 2048,
           ...(params.jsonMode && { response_format: { type: "json_object" as const } }),
+          ...(withEffort && effort && { reasoning_effort: effort }),
         }, { signal: params.signal, maxRetries: params.maxRetries });
+      try {
+        let response: Awaited<ReturnType<typeof create>>;
+        try {
+          response = await create(!!effort);
+        } catch (err) {
+          // Never let the optional speed hint break a call: retry this model once without it.
+          if (!effort || params.signal?.aborted || !isReasoningEffortRejection(err)) throw err;
+          log.warn(`${this.name} rejected reasoning_effort for "${model}" (${describeApiError(err)}) — retrying without it`);
+          response = await create(false);
+        }
         if (i > 0) log.warn(`${this.name}: "${chain[0]}" was rejected; served by fallback model "${model}"`);
         const choice = response.choices[0];
         return {

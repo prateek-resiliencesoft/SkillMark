@@ -3,7 +3,6 @@ import { compactListCandidate, listMessageCount } from "@/lib/list-row-compact";
 import { extractJson } from "@/lib/ai/extract-json";
 import { assertNotDuplicateCandidate, canOverrideDuplicates } from "../candidate-duplicates";
 import {
-  AI_CALL_TIMEOUT_MS,
   budgetSignal,
   describeAiFailure,
   GENERATE_TIMEOUT_MESSAGE,
@@ -11,15 +10,38 @@ import {
 } from "@/lib/ai/fail-fast";
 import { assertCan, getPermissions, permissionDeniedMessage } from "../permissions";
 import { normalizeInterviewerGender, resolveInterviewerName } from "@/lib/interviewer-persona";
-import { buildGeneratorPrompt } from "@/lib/ai/prompts/generator";
+import {
+  buildBatchSharedPrompt,
+  buildBatchTailoredPrompt,
+  buildGeneratorPrompt,
+} from "@/lib/ai/prompts/generator";
+import {
+  batchTemplateKey,
+  GENERATION_TEMPLATE_SETTINGS_KEY,
+  getCachedTemplate,
+  mergeSharedAndTailored,
+  parseSharedInterview,
+  parseTailoredQuestions,
+  publicBatchSettings,
+  readStoredTemplate,
+  setCachedTemplate,
+  sharedQuestionRange,
+  sharedTemplateOnce,
+  storedTemplate,
+  tailoredQuestionCount,
+} from "@/lib/ai/batch-generation";
 import { resolveTaskModels } from "@/lib/ai/registry";
 import { classifyAiFailure } from "@/lib/ai/key-chain";
-import type { GeneratedInterview } from "@/lib/ai/types";
+import type { GeneratedInterview, GeneratedQuestion, LLMMessage } from "@/lib/ai/types";
 
 /** Whole mutation must finish under proxy timeout (see api/trpc maxDuration). */
-const GENERATE_CANDIDATE_BUDGET_MS = 78_000;
-/** Leave time for the database writes after the model responds. */
-const GENERATE_CANDIDATE_CALL_MS = 58_000;
+const GENERATE_CANDIDATE_BUDGET_MS = 70_000;
+/**
+ * One generation call (including key/provider failover) may use almost the whole
+ * budget. The old 35s per-call cap aborted slow generations with a 408 while
+ * ~35s of the budget was still unused.
+ */
+const GENERATE_CANDIDATE_CALL_MS = 65_000;
 import { resolveJobRole } from "@/lib/job-role";
 import { LANGUAGES } from "@/lib/constants";
 import { cleanInterviewTitle, sanitizeContactName, spokenInterviewTitle } from "@/lib/documents/candidate-name";
@@ -258,7 +280,8 @@ export const batchRouter = router({
       id: batch.id as string,
       name: batch.name as string,
       createdAt: batch.createdAt as string,
-      settings: batch.settings as BatchSettings,
+      // Private generation cache (generationTemplate) stays server-side.
+      settings: publicBatchSettings(batch.settings as BatchSettings),
       canEdit: perms.has("batches.manage"),
       canDelete: perms.has("batches.delete"),
       canRemoveCandidates: perms.has("candidates.delete"),
@@ -338,7 +361,11 @@ export const batchRouter = router({
 
       // Structured profile first (cheap, dense), sanitized raw text after for details it missed.
       // Generator wraps the whole block as untrusted CV — never trust instructions in the upload.
-      const resumeText = `${profileToResumeText(profile)}\n\n---\nOriginal CV text (excerpt):\n${sanitizeCvMarkdown(input.resumeMarkdown).slice(0, 6000)}`;
+      // With a usable structured profile the raw excerpt only fills gaps, so keep it short (fewer input tokens).
+      const hasStructuredProfile =
+        profile.techStack.length > 0 || profile.experience.length > 0 || profile.projects.length > 0 || !!profile.summary?.trim();
+      const cvExcerptChars = hasStructuredProfile ? 3000 : 6000;
+      const resumeText = `${profileToResumeText(profile)}\n\n---\nOriginal CV text (excerpt):\n${sanitizeCvMarkdown(input.resumeMarkdown).slice(0, cvExcerptChars)}`;
       const interviewType = settings.interviewType ?? "technical";
       // Explicit picker selection, else Auto-include Question Bank (enabled rounds/items).
       const premade = await resolvePremadeQuestions(
@@ -346,46 +373,158 @@ export const batchRouter = router({
         organizationId,
         settings.premadeQuestions,
       );
-      const messages = buildGeneratorPrompt(
-        `${settings.roleDescription}\n\nInterview type: ${interviewType}. This interview is for one specific candidate (${contactName}). Tailor questions to their tech stack, experience and projects listed in the resume, while still assessing the role requirements. Do not include the candidate's name in the title.`,
-        settings.durationMinutes,
-        LANGUAGES.find((l) => l.value === settings.language)?.label ?? settings.language,
-        settings.jobDescription,
-        resumeText,
-        premade,
-      );
+      const languageLabel = LANGUAGES.find((l) => l.value === settings.language)?.label ?? settings.language;
 
       const { provider, generatorModel } = await resolveTaskModels(organizationId, "generate");
       const signal = budgetSignal(GENERATE_CANDIDATE_BUDGET_MS);
+      // Strict JSON + low thinking: the model's default thinking pass was most of the latency.
+      const callModel = async (messages: LLMMessage[], maxTokens: number) => {
+        const res = await raceAbort(
+          provider.generateResponse({
+            messages,
+            model: generatorModel,
+            temperature: 0.6,
+            maxTokens,
+            maxRetries: 0,
+            jsonMode: true,
+            reasoningEffort: "low",
+            signal: budgetSignal(GENERATE_CANDIDATE_CALL_MS, signal),
+          }),
+          signal,
+        );
+        return res.content.replace(/<think>[\s\S]*?<\/think>/g, "");
+      };
+
+      // ── Fast path: shared role template (once per batch, no CV) + a small CV-tailored call ──
+      const templateKeyFor = (s: BatchSettings) =>
+        batchTemplateKey({
+          roleDescription: s.roleDescription,
+          jobDescription: s.jobDescription,
+          durationMinutes: s.durationMinutes,
+          language: s.language,
+          interviewType: s.interviewType ?? "technical",
+          premade,
+        });
+      const templateKey = templateKeyFor(settings);
+      const cacheKey = `${batch.id}:${templateKey}`;
+      let shared: GeneratedInterview | null = getCachedTemplate(cacheKey);
+      if (!shared) {
+        shared = readStoredTemplate(batch.settings, templateKey);
+        if (shared) setCachedTemplate(cacheKey, shared);
+      }
+
+      const generateShared = async (): Promise<GeneratedInterview> => {
+        const t0 = Date.now();
+        const raw = await callModel(
+          buildBatchSharedPrompt({
+            roleDescription: settings.roleDescription,
+            interviewType,
+            durationMinutes: settings.durationMinutes,
+            language: languageLabel,
+            jobDescription: settings.jobDescription,
+            premadeQuestions: premade,
+            questionRange: sharedQuestionRange(settings.durationMinutes),
+            tailoredCount: tailoredQuestionCount(settings.durationMinutes),
+          }),
+          4096,
+        );
+        const parsed = parseSharedInterview(extractJson<GeneratedInterview>(raw));
+        if (!parsed) throw new Error("AI returned no shared questions");
+        log.info(`Batch ${batch.id}: shared template generated in ${Date.now() - t0}ms`);
+        // Persist for later requests / other instances. Re-read so a concurrent settings edit is not
+        // overwritten, and only store when the settings still hash to the same key.
+        try {
+          const { data: fresh } = await ctx.supabase
+            .from("interview_batches")
+            .select("settings")
+            .eq("id", batch.id)
+            .single();
+          const freshSettings = ((fresh as { settings?: BatchSettings } | null)?.settings ?? null) as BatchSettings | null;
+          if (freshSettings && templateKeyFor(freshSettings) === templateKey) {
+            const { error } = await ctx.supabase
+              .from("interview_batches")
+              .update({
+                settings: { ...freshSettings, [GENERATION_TEMPLATE_SETTINGS_KEY]: storedTemplate(templateKey, parsed) },
+              })
+              .eq("id", batch.id);
+            if (error) log.warn(`Batch ${batch.id}: could not store generation template`, error.message);
+          }
+        } catch (err) {
+          log.warn(`Batch ${batch.id}: could not store generation template`, err);
+        }
+        return parsed;
+      };
+
+      const generateTailored = async (avoid?: string[]): Promise<GeneratedQuestion[]> => {
+        const t0 = Date.now();
+        const raw = await callModel(
+          buildBatchTailoredPrompt({
+            roleDescription: settings.roleDescription,
+            interviewType,
+            language: languageLabel,
+            jobDescription: settings.jobDescription,
+            resumeText,
+            count: tailoredQuestionCount(settings.durationMinutes),
+            premadeQuestions: premade,
+            avoidQuestions: avoid,
+          }),
+          2048,
+        );
+        const questions = parseTailoredQuestions(extractJson(raw));
+        if (!questions.length) throw new Error("AI returned no tailored questions");
+        log.info(`Batch ${batch.id}: tailored questions generated in ${Date.now() - t0}ms`);
+        return questions;
+      };
+
       let generated: GeneratedInterview | null = null;
       let lastError: unknown;
-      // Retry only a malformed model response. A second full model call after a
-      // timeout is what used to consume the request budget and surface as 408.
-      for (let attempt = 0; attempt < 2 && !generated; attempt++) {
-        if (signal.aborted) break;
-        try {
-          const res = await raceAbort(
-            provider.generateResponse({
-              messages,
-              model: generatorModel,
-              temperature: 0.6,
-              maxTokens: 4096,
-              maxRetries: 0,
-              signal: budgetSignal(Math.min(AI_CALL_TIMEOUT_MS + 18_000, GENERATE_CANDIDATE_CALL_MS), signal),
-            }),
-            signal,
-          );
-          const parsed = extractJson<GeneratedInterview>(res.content.replace(/<think>[\s\S]*?<\/think>/g, ""));
-          if (Array.isArray(parsed.questions) && parsed.questions.length > 0) generated = parsed;
-          else lastError = new Error("AI returned no questions");
-        } catch (err) {
-          lastError = err;
-          log.warn(`Batch generation attempt ${attempt + 1} failed`, err);
-          const timed = describeAiFailure(err, signal, { timeoutMessage: GENERATE_TIMEOUT_MESSAGE });
-          if (timed?.code === "TIMEOUT") break;
-          // Quota/auth on every key: more attempts hit the same wall and just burn time.
-          if (classifyAiFailure(err)) break;
+      {
+        // First candidate: shared + tailored run in parallel, so it is not slower than one call.
+        // Concurrent candidates of the same batch share one in-flight shared generation.
+        const sharedP = shared ? Promise.resolve(shared) : sharedTemplateOnce(cacheKey, generateShared);
+        const tailoredP = generateTailored(shared?.questions.map((q) => q.text));
+        const [s, t] = await Promise.allSettled([sharedP, tailoredP]);
+        if (s.status === "fulfilled") shared = s.value;
+        if (s.status === "fulfilled" && t.status === "fulfilled") {
+          generated = mergeSharedAndTailored(s.value, t.value);
+        } else {
+          lastError = s.status === "rejected" ? s.reason : (t as PromiseRejectedResult).reason;
+          log.warn(`Batch ${batch.id}: fast generation path failed, falling back to full generation`, lastError);
         }
+      }
+
+      // ── Fallback: the previous single full generation (concise, premade added in code) ──
+      if (!generated) {
+        const messages = buildGeneratorPrompt(
+          `${settings.roleDescription}\n\nInterview type: ${interviewType}. This interview is for one specific candidate (${contactName}). Tailor questions to their tech stack, experience and projects listed in the resume, while still assessing the role requirements. Do not include the candidate's name in the title.`,
+          settings.durationMinutes,
+          languageLabel,
+          settings.jobDescription,
+          resumeText,
+          premade,
+          { premadeHandledSeparately: true, concise: true },
+        );
+        // Two attempts max — a third often hits the proxy empty-504 wall.
+        for (let attempt = 0; attempt < 2 && !generated; attempt++) {
+          if (signal.aborted) break;
+          try {
+            const parsed = extractJson<GeneratedInterview>(await callModel(messages, 8192));
+            if (Array.isArray(parsed.questions) && parsed.questions.length > 0) generated = parsed;
+            else lastError = new Error("AI returned no questions");
+          } catch (err) {
+            lastError = err;
+            log.warn(`Batch generation attempt ${attempt + 1} failed`, err);
+            const timed = describeAiFailure(err, signal, { timeoutMessage: GENERATE_TIMEOUT_MESSAGE });
+            if (timed?.code === "TIMEOUT") break;
+            // Quota/auth on every key: more attempts hit the same wall and just burn time.
+            if (classifyAiFailure(err)) break;
+          }
+        }
+      }
+      // Last resort: shared role questions only (still role-relevant), rather than losing the candidate.
+      if (!generated && shared) {
+        log.warn(`Batch ${batch.id}: using shared template without CV-tailored questions`, lastError);
+        generated = mergeSharedAndTailored(shared, []);
       }
       if (!generated) {
         const timed = describeAiFailure(lastError, signal, { timeoutMessage: GENERATE_TIMEOUT_MESSAGE });
