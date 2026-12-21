@@ -64,7 +64,6 @@ import { formatApprovalNextRoundDetails, normalizeWhatsappPhone } from "@/lib/me
 import { sendNextRoundLinkWhatsapp, sendPanelInviteWhatsapp } from "../decline-rejection";
 import { approveRound1Silently } from "../rounds/round1-approval";
 import { hasProjectAccess, protectedProcedure, publicProcedure, router, getOrgMembership } from "../trpc";
-import { normalizeTranscriptLanguageMode } from "@/lib/transcript/stt-engines";
 import { randomUUID } from "node:crypto";
 import { signPanelGuestSession } from "@/lib/panel-guest-session";
 

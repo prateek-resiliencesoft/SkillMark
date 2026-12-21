@@ -78,7 +78,6 @@ export function PanelSidebar({
   plan,
   round1,
   myRole,
-  canManage,
   live,
   myScorecard,
   candidateId,
@@ -88,7 +87,6 @@ export function PanelSidebar({
   plan: QuestionPlanItem[];
   round1: Round1Context;
   myRole: string;
-  canManage: boolean;
   live: LiveData | undefined;
   myScorecard: Record<string, unknown> | null;
   candidateId?: string | null;
@@ -213,7 +211,7 @@ export function PanelSidebar({
             />
           )}
           {tab === "plan" && <PlanTab roundTwoId={roundTwoId} plan={plan} covered={live?.coveredQuestionIds ?? []} />}
-          {tab === "transcript" && <TranscriptTab roundTwoId={roundTwoId} live={live} canManage={canManage} />}
+          {tab === "transcript" && <TranscriptTab live={live} />}
           {tab === "chat" && <PanelEntryTab roundTwoId={roundTwoId} live={live} kind="chat" />}
           {tab === "round1" && <Round1Tab ctx={round1} />}
           {tab === "cv" && (
