@@ -9,7 +9,7 @@ import { PanelSidebar, ScorecardTab } from "@/components/round-two/room/panel-si
 import { RoomControls } from "@/components/round-two/room/controls";
 import { RoomShareLinks } from "@/components/round-two/room/share-links";
 import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dialog";
-import { VideoStage } from "@/components/round-two/room/stage";
+import { FloatingVideoStage, VideoStage } from "@/components/round-two/room/stage";
 import { FillResizableSplit } from "@/components/ui/resizable-split";
 import {
   AlertDialog,
@@ -329,16 +329,18 @@ function PanelRoom({ id }: { id: string }) {
               </div>
             )}
 
-            <VideoStage
-              className={st.coding || st.whiteboard ? "min-h-[140px] flex-[0.5]" : "min-h-[200px] flex-1"}
-            />
+            {st.coding || st.whiteboard ? (
+              <FloatingVideoStage />
+            ) : (
+              <VideoStage className="min-h-[200px] flex-1" />
+            )}
             <BoardSurfaces
               state={st}
               writer={false}
               onClose={canControl ? () => endTask.mutate({ id }) : undefined}
               remoteCoding={boards.remoteCoding}
               remoteWhiteboard={boards.remoteWhiteboard}
-              className="min-h-[180px] flex-1"
+              className="min-h-[240px] flex-1"
             />
             {boards.history.length > 0 && (
               <div className="flex shrink-0 items-start gap-2">
