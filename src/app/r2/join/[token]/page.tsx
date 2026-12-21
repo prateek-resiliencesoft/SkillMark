@@ -5,73 +5,70 @@ import { Button } from "@/components/ui/button";
 import { trpc } from "@/lib/trpc/client";
 import { Loader2, Video } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
+import { PANEL_GUEST_COOKIE } from "@/lib/panel-guest-session";
 
-/** Interviewer invite landing: sign in (Google or account), then bind the invite and enter the room. */
+/** Panel invite landing: enter a display name and join directly as a temporary guest. */
 export default function RoundTwoInvitePage() {
   const { token } = useParams<{ token: string }>();
   const router = useRouter();
   // Re-checked so an early start or a new time reaches a panelist who is waiting.
   const info = trpc.roundTwo.inviteInfo.useQuery({ token }, { retry: false, refetchOnWindowFocus: false, refetchInterval: 30_000 });
-  const accept = trpc.roundTwo.acceptInvite.useMutation();
-  const tried = useRef(false);
-  const signedIn = info.data?.signedInEmail;
-
-  useEffect(() => {
-    if (signedIn && !tried.current) {
-      tried.current = true;
-      accept.mutate({ token });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedIn, token]);
+  const guestJoin = trpc.roundTwo.guestJoin.useMutation();
+  const [name, setName] = useState("");
 
   // Before the start time, show the countdown; the room opens by itself when it is due.
   const startsAt = info.data?.status === "scheduled" ? info.data.scheduledAt : null;
   const clockOffsetMs = info.data ? Date.parse(info.data.serverNow) - info.dataUpdatedAt : 0;
   const early = !!startsAt && Date.parse(startsAt) > Date.now() + clockOffsetMs;
-  const roomId = accept.data?.roundTwoId;
+  const roomId = guestJoin.data?.roundTwoId;
 
   useEffect(() => {
     if (roomId && !early) router.replace(`/r2/${roomId}/room`);
   }, [roomId, early, router]);
 
-  const next = `/r2/join/${token}`;
   const when = info.data?.scheduledAt
     ? new Date(info.data.scheduledAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
     : null;
 
-  const actions = info.data && (signedIn ? (
-              accept.error ? (
-                <div className="space-y-3">
-                  <p className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{accept.error.message}</p>
-                  <Button variant="outline" className="w-full" asChild>
-                    <a href={`/login?add=1&next=${encodeURIComponent(next)}`}>Use a different account</a>
-                  </Button>
-                </div>
-              ) : (
-                <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin" /> Joining as {signedIn}…
-                </div>
-              )
-            ) : (
-              <div className="space-y-3">
-                <p className="text-sm text-muted-foreground">
-                  {info.data.kind === "partner" || !info.data.emailHint
-                    ? "Sign in with Google or your ResilienceSoft Interview account to join the panel."
-                    : (
-                      <>
-                        Sign in with the invited address <strong>{info.data.emailHint}</strong> to join.
-                      </>
-                    )}
-                </p>
-                <Button className="w-full" asChild>
-                  <a href={`/api/auth/google/start?next=${encodeURIComponent(next)}`}>Continue with Google</a>
-                </Button>
-                <Button variant="outline" className="w-full" asChild>
-                  <a href={`/login?next=${encodeURIComponent(next)}`}>Sign in with email</a>
-                </Button>
-              </div>
-            ));
+  const joinDirectly = () => {
+    const displayName = name.trim();
+    if (!displayName) return;
+    guestJoin.mutate(
+      { token, name: displayName },
+      {
+        onSuccess: (result) => {
+          document.cookie = `${PANEL_GUEST_COOKIE}=${encodeURIComponent(result.guestSession)}; Path=/; Max-Age=28800; SameSite=Lax${window.location.protocol === "https:" ? "; Secure" : ""}`;
+        },
+      },
+    );
+  };
+
+  const actions = info.data && (
+    <form
+      className="space-y-3 text-left"
+      onSubmit={(event) => {
+        event.preventDefault();
+        joinDirectly();
+      }}
+    >
+      <p className="text-sm text-muted-foreground">Enter the name you want other interview participants to see.</p>
+      <input
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        placeholder="Your name"
+        autoComplete="name"
+        autoFocus
+        maxLength={120}
+        className="h-10 w-full rounded-md border bg-background px-3 text-sm outline-none ring-offset-background focus-visible:ring-2 focus-visible:ring-ring"
+      />
+      {guestJoin.error && <p className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{guestJoin.error.message}</p>}
+      <Button className="w-full" type="submit" disabled={!name.trim() || guestJoin.isLoading}>
+        {guestJoin.isLoading ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Joining…</> : "Join interview"}
+      </Button>
+      <p className="text-center text-xs text-muted-foreground">No email or Google sign-in required.</p>
+    </form>
+  );
 
   if (info.data && startsAt && early) {
     return (
@@ -86,7 +83,7 @@ export default function RoundTwoInvitePage() {
           footnote="Keep this page open. The interview room opens by itself at the scheduled time."
         >
           <div className="w-full">
-            {roomId ? <p className="text-sm text-muted-foreground">Signed in as {signedIn}. Nothing else to do.</p> : actions}
+            {roomId ? <p className="text-sm text-muted-foreground">Joining the interview…</p> : actions}
           </div>
         </CandidateWaitingRoom>
       </div>

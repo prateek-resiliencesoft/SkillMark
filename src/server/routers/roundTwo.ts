@@ -62,6 +62,8 @@ import { formatApprovalNextRoundDetails, normalizeWhatsappPhone } from "@/lib/me
 import { sendNextRoundLinkWhatsapp, sendPanelInviteWhatsapp } from "../decline-rejection";
 import { approveRound1Silently } from "../rounds/round1-approval";
 import { hasProjectAccess, protectedProcedure, publicProcedure, router, getOrgMembership } from "../trpc";
+import { randomUUID } from "node:crypto";
+import { signPanelGuestSession } from "@/lib/panel-guest-session";
 
 const log = createLogger("router/roundTwo");
 
@@ -1238,6 +1240,46 @@ export const roundTwoRouter = router({
     };
   }),
 
+  /** Join a panel invite as a temporary guest. No email account or Google sign-in is needed. */
+  guestJoin: publicProcedure
+    .input(z.object({ token: z.string().min(10).max(200), name: z.string().trim().min(1).max(120) }))
+    .mutation(async ({ ctx, input }) => {
+      const hash = hashRoundToken(input.token);
+      const { data: p } = await ctx.supabase
+        .from("round_two_participants")
+        .select('id, "roundTwoId", "userId", role, status, name, round:round_two_interviews!inner(id, status, "scheduledAt")')
+        .eq("inviteTokenHash", hash)
+        .maybeSingle();
+      if (!p || p.status === "revoked") {
+        throw new TRPCError({ code: "NOT_FOUND", message: "This invite is no longer valid" });
+      }
+      const round = p.round as unknown as { id: string; status: string; scheduledAt: string | null };
+      if (!isOpenRound(round.status) || round.status === "draft") {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "This interview is no longer open" });
+      }
+      if (round.scheduledAt && Date.parse(round.scheduledAt) > Date.now()) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "The interview has not started yet" });
+      }
+
+      const userId = (p.userId as string | null) || randomUUID();
+      const name = input.name.trim();
+      const { error } = await ctx.supabase
+        .from("round_two_participants")
+        .update({ userId, name, status: p.status === "joined" ? "joined" : "accepted" })
+        .eq("id", p.id);
+      if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+
+      return {
+        roundTwoId: p.roundTwoId as string,
+        guestSession: await signPanelGuestSession({
+          userId,
+          roundTwoId: p.roundTwoId as string,
+          participantId: p.id as string,
+          name,
+        }),
+      };
+    }),
+
   /** Bind an interviewer invite to the signed-in account (email must match, unless partner link). */
   acceptInvite: protectedProcedure.input(z.object({ token: z.string().min(10).max(200) })).mutation(async ({ ctx, input }) => {
     const hash = hashRoundToken(input.token);
@@ -1317,7 +1359,8 @@ export const roundTwoRouter = router({
       throw new TRPCError({ code: "BAD_REQUEST", message: "The interview hasn't started yet" });
     }
     await ensureRoom(r.livekitRoom);
-    const name = await profileName(ctx.supabase, ctx.user.id, ctx.user.email);
+    const guestName = typeof ctx.user.user_metadata?.name === "string" ? ctx.user.user_metadata.name.trim() : "";
+    const name = access.participant?.name?.trim() || guestName || await profileName(ctx.supabase, ctx.user.id, ctx.user.email);
     const token = await mintRoomToken({
       room: r.livekitRoom,
       identity: userIdentity(ctx.user.id),
