@@ -1,6 +1,5 @@
 "use client";
 
-import { CandidateWaitingRoom } from "@/components/round-two/candidate-waiting-room";
 import { Button } from "@/components/ui/button";
 import { trpc } from "@/lib/trpc/client";
 import { Loader2, Video } from "lucide-react";
@@ -17,15 +16,11 @@ export default function RoundTwoInvitePage() {
   const guestJoin = trpc.roundTwo.guestJoin.useMutation();
   const [name, setName] = useState("");
 
-  // Before the start time, show the countdown; the room opens by itself when it is due.
-  const startsAt = info.data?.status === "scheduled" ? info.data.scheduledAt : null;
-  const clockOffsetMs = info.data ? Date.parse(info.data.serverNow) - info.dataUpdatedAt : 0;
-  const early = !!startsAt && Date.parse(startsAt) > Date.now() + clockOffsetMs;
   const roomId = guestJoin.data?.roundTwoId;
 
   useEffect(() => {
-    if (roomId && !early) router.replace(`/r2/${roomId}/room`);
-  }, [roomId, early, router]);
+    if (roomId) router.replace(`/r2/${roomId}/room`);
+  }, [roomId, router]);
 
   const when = info.data?.scheduledAt
     ? new Date(info.data.scheduledAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
@@ -69,26 +64,6 @@ export default function RoundTwoInvitePage() {
       <p className="text-center text-xs text-muted-foreground">No email or Google sign-in required.</p>
     </form>
   );
-
-  if (info.data && startsAt && early) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-muted/30 p-6">
-        <CandidateWaitingRoom
-          opensAt={startsAt}
-          clockOffsetMs={clockOffsetMs}
-          durationMin={info.data.durationMin}
-          onDue={() => void info.refetch()}
-          heading="You're on the interview panel"
-          message={`${info.data.organizationName ? `${info.data.organizationName} · ` : ""}${info.data.title}`}
-          footnote="Keep this page open. The interview room opens by itself at the scheduled time."
-        >
-          <div className="w-full">
-            {roomId ? <p className="text-sm text-muted-foreground">Joining the interview…</p> : actions}
-          </div>
-        </CandidateWaitingRoom>
-      </div>
-    );
-  }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-muted/30 p-6">
