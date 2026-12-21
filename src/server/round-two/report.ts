@@ -39,7 +39,7 @@ import {
 } from "@/lib/round-two/report-extras";
 import { reportLanguageInstruction } from "@/lib/ai/prompts/summary";
 import { sessionInterviewLanguage } from "@/lib/interview-language";
-import { verifyReportEvidence } from "./checks";
+import { verifyLiveScoring, verifyReportEvidence } from "./checks";
 import { round1ContextPrompt } from "./context";
 import { sendRoundTwoEmail } from "./email";
 import { prepareRoundTwoMedia, roundTwoMediaStats, type RoundMediaRow } from "./media";
@@ -380,8 +380,9 @@ function buildGraph() {
       s.snippets.length ? `Coding tasks (reviewed separately; use them as evidence for skills):\n${s.snippets.map((x) => `- ${x.label} (${x.submitted ? "submitted" : "not submitted"})`).join("\n")}` : "",
       s.panel.length ? `Panel scorecards:\n${JSON.stringify(s.panel)}` : "",
       `Round 2 transcript:\n${clip(s.transcript, 40_000) || "(none)"}`,
-      `Return VALID JSON ONLY:
+      `Return VALID JSON ONLY. For rubricScores, give a 1-5 mark whenever the candidate gave any relevant evidence; use null only when the transcript contains no evidence for that criterion:
 {"criteriaEvaluations": [{"name": "exact criterion name", "score": 1-10 or null, "reasoning": "brief, evidence-based"}],
+ "rubricScores": [{"criterion": "Technical depth|Problem solving|Communication|Ownership|Culture fit", "score": 1-5 or null, "reason": "brief evidence-based reason", "evidence": "short verbatim quote from Candidate lines or empty string"}],
  "themes": string[] (max 6),
  "sentiment": {"overall": "positive"|"neutral"|"negative", "details": string},
  "keyInsights": string[] (max 6),
@@ -402,11 +403,17 @@ function buildGraph() {
         signal: ctx.signal ?? AbortSignal.timeout(150_000),
       });
       const base = s.report as RoundTwoReport;
+      const fallbackRubric = normalizeLiveScoring({
+        scores: data.rubricScores,
+        confidence: s.basis?.candidateWords ? Math.min(1, s.basis.candidateWords / 500) : 0,
+        summary: "Final rubric generated from the completed interview transcript.",
+      });
+      const finalRubric = s.liveRubric ?? (s.candidateText.trim() ? { ...verifyLiveScoring(fallbackRubric, s.candidateText), at: new Date().toISOString() } : null);
       const criteriaEvaluations = normalizeCriteriaEvaluations(data.criteriaEvaluations, s.criteria);
       const extras = normalizeInsights(data, s.candidateText);
       const whiteboardEvaluations = normalizeWhiteboardEvaluations(data.whiteboardEvaluations, s.whiteboards);
       ctx.note(`${criteriaEvaluations.length} of ${s.criteria.length} skill(s) scored · ${extras.themes?.length ?? 0} theme(s) · ${extras.keyInsights?.length ?? 0} insight(s) · ${whiteboardEvaluations.length} whiteboard review(s)`);
-      return { report: { ...base, ...extras, criteriaEvaluations, whiteboardEvaluations } };
+      return { report: { ...base, ...extras, criteriaEvaluations, whiteboardEvaluations, liveRubric: finalRubric } };
     } catch (err) {
       ctx.note(`Skill scores and themes failed (${clip(err instanceof Error ? err.message : String(err), 160)}); continuing without them`);
       return {};
