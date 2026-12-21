@@ -232,6 +232,7 @@ function PanelRoom({ id }: { id: string }) {
   }, [refreshLive]);
   useDataChannel(DATA_TOPICS.transcript, onServerBump);
   useDataChannel(DATA_TOPICS.copilot, onServerBump);
+  useDataChannel(DATA_TOPICS.chat, onServerBump);
 
   const admit = trpc.roundTwo.admitCandidate.useMutation({
     onSuccess: () => {

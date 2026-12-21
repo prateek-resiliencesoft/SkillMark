@@ -32,6 +32,7 @@ import {
   Loader2,
   Lock,
   MessageSquareText,
+  MessagesSquare,
   NotebookPen,
   RefreshCw,
   Scale,
@@ -47,6 +48,7 @@ const TABS: { id: string; label: string; icon: ElementType; group: "assist" | "b
   { id: "round1", label: "Round 1", icon: ClipboardList, group: "brief" },
   { id: "cv", label: "CV", icon: FileText, group: "brief" },
   { id: "transcript", label: "Transcript", icon: MessageSquareText, group: "live" },
+  { id: "chat", label: "Chat", icon: MessagesSquare, group: "live" },
   { id: "notes", label: "Notes", icon: NotebookPen, group: "live" },
   { id: "compare", label: "Compare", icon: Scale, group: "live" },
   { id: "score", label: "Score", icon: Star, group: "decide" },
@@ -76,6 +78,7 @@ export function PanelSidebar({
   plan,
   round1,
   myRole,
+  canManage,
   live,
   myScorecard,
   candidateId,
@@ -85,6 +88,7 @@ export function PanelSidebar({
   plan: QuestionPlanItem[];
   round1: Round1Context;
   myRole: string;
+  canManage: boolean;
   live: LiveData | undefined;
   myScorecard: Record<string, unknown> | null;
   candidateId?: string | null;
@@ -93,12 +97,29 @@ export function PanelSidebar({
   const [tab, setTab] = useState<TabId>("copilot");
   const lastFlagCount = useRef(0);
   const [newFlags, setNewFlags] = useState(0);
+  const chatCount = useMemo(
+    () => (live?.notes ?? []).filter((n) => n.kind === "chat").length,
+    [live?.notes],
+  );
+  const lastChatCount = useRef<number | null>(null);
+  const [newChats, setNewChats] = useState(0);
 
   useEffect(() => {
     const n = live?.flags.length ?? 0;
     if (n > lastFlagCount.current && tab !== "copilot" && tab !== "compare") setNewFlags(n - lastFlagCount.current);
     lastFlagCount.current = n;
   }, [live?.flags.length, tab]);
+
+  useEffect(() => {
+    if (lastChatCount.current === null) {
+      lastChatCount.current = chatCount;
+      return;
+    }
+    if (chatCount > lastChatCount.current && tab !== "chat") {
+      setNewChats((prev) => prev + (chatCount - lastChatCount.current!));
+    }
+    lastChatCount.current = chatCount;
+  }, [chatCount, tab]);
 
   const visibleTabs = TABS.filter((t) => t.id !== "score" || myRole !== "observer");
   const canScore = myRole !== "observer";
@@ -128,6 +149,7 @@ export function PanelSidebar({
               onClick={() => {
                 setTab(t.id);
                 if (t.id === "copilot" || t.id === "compare") setNewFlags(0);
+                if (t.id === "chat") setNewChats(0);
               }}
               className={cn(
                 "relative flex h-10 w-10 flex-col items-center justify-center rounded-lg transition-colors",
@@ -142,6 +164,14 @@ export function PanelSidebar({
               </span>
               {t.id === "copilot" && newFlags > 0 && (
                 <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-amber-500" aria-hidden />
+              )}
+              {t.id === "chat" && newChats > 0 && (
+                <span
+                  className="absolute -right-0.5 -top-0.5 rounded-full bg-primary px-1 text-[8px] font-semibold leading-[14px] text-primary-foreground"
+                  aria-label={`${newChats} unread panel chat message${newChats === 1 ? "" : "s"}`}
+                >
+                  {newChats > 9 ? "9+" : newChats}
+                </span>
               )}
               {t.id === "score" && scoreNeedsWork && (
                 <span
@@ -165,7 +195,8 @@ export function PanelSidebar({
               {active.id === "round1" && "AI interview summary & claims"}
               {active.id === "cv" && "Resume on file"}
               {active.id === "transcript" && "What was said (both sides)"}
-              {active.id === "notes" && "Panel notes & private chat"}
+              {active.id === "chat" && "Private panel chat · candidate never sees it"}
+              {active.id === "notes" && "Timestamped panel notes"}
               {active.id === "compare" && "Round 1 ↔ Round 2 signals"}
               {active.id === "score" && "Your marks beside the AI analysis · goes into the report"}
             </p>
@@ -182,13 +213,14 @@ export function PanelSidebar({
             />
           )}
           {tab === "plan" && <PlanTab roundTwoId={roundTwoId} plan={plan} covered={live?.coveredQuestionIds ?? []} />}
-          {tab === "transcript" && <TranscriptTab live={live} />}
+          {tab === "transcript" && <TranscriptTab roundTwoId={roundTwoId} live={live} canManage={canManage} />}
+          {tab === "chat" && <PanelEntryTab roundTwoId={roundTwoId} live={live} kind="chat" />}
           {tab === "round1" && <Round1Tab ctx={round1} />}
           {tab === "cv" && (
             <CvTab ctx={round1} candidateId={candidateId} candidateName={candidateName} />
           )}
           {tab === "compare" && <CompareTab live={live} />}
-          {tab === "notes" && <NotesTab roundTwoId={roundTwoId} live={live} />}
+          {tab === "notes" && <PanelEntryTab roundTwoId={roundTwoId} live={live} kind="note" />}
           {tab === "score" && (
             <ScorecardTab
               roundTwoId={roundTwoId}
@@ -814,43 +846,40 @@ function CompareTab({ live }: { live: LiveData | undefined }) {
   );
 }
 
-function NotesTab({ roundTwoId, live }: { roundTwoId: string; live: LiveData | undefined }) {
+function PanelEntryTab({
+  roundTwoId,
+  live,
+  kind,
+}: {
+  roundTwoId: string;
+  live: LiveData | undefined;
+  kind: "note" | "chat";
+}) {
   const utils = trpc.useUtils();
   const { toast } = useToast();
   const [body, setBody] = useState("");
   const [isPrivate, setPrivate] = useState(false);
-  const [kind, setKind] = useState<"note" | "chat">("note");
+  const bottomRef = useRef<HTMLDivElement | null>(null);
   const add = trpc.roundTwo.addNote.useMutation({
     onSuccess: () => {
       setBody("");
       void utils.roundTwo.live.invalidate({ id: roundTwoId });
     },
-    onError: (err) => toast({ title: "Couldn't save", description: err.message, variant: "destructive" }),
+    onError: (err) => toast({ title: kind === "chat" ? "Couldn't send" : "Couldn't save", description: err.message, variant: "destructive" }),
   });
   const items = (live?.notes ?? []).filter((n) => n.kind === kind);
+  useEffect(() => {
+    if (kind === "chat") bottomRef.current?.scrollIntoView({ block: "end" });
+  }, [kind, items.length]);
+
   return (
     <div className="flex h-full flex-col gap-3">
-      <div className="flex gap-1 rounded-lg bg-muted/40 p-0.5">
-        {(["note", "chat"] as const).map((k) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => setKind(k)}
-            className={cn(
-              "flex-1 rounded-md px-2 py-1.5 text-xs transition-colors",
-              kind === k ? "bg-background font-semibold shadow-sm" : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {k === "note" ? "Notes" : "Panel chat"}
-          </button>
-        ))}
-      </div>
       <div className="flex-1 space-y-2">
         {items.length === 0 && (
           <p className="rounded-xl border border-dashed p-4 text-center text-xs text-muted-foreground">
             {kind === "note"
               ? "Timestamped notes feed the copilot and final report."
-              : "Private panel chat — candidate never sees it."}
+              : "Chat privately with other interviewers during the call. Candidate never sees this."}
           </p>
         )}
         {items.map((n) => (
@@ -871,6 +900,7 @@ function NotesTab({ roundTwoId, live }: { roundTwoId: string; live: LiveData | u
             <p className="whitespace-pre-wrap leading-relaxed">{n.body as string}</p>
           </div>
         ))}
+        <div ref={bottomRef} />
       </div>
       <div className="sticky bottom-0 space-y-1.5 border-t bg-card/95 pt-2 backdrop-blur supports-[backdrop-filter]:bg-card/80">
         <Textarea
@@ -882,7 +912,7 @@ function NotesTab({ roundTwoId, live }: { roundTwoId: string; live: LiveData | u
               add.mutate({
                 id: roundTwoId,
                 body: body.trim(),
-                visibility: isPrivate ? "private" : "shared",
+                visibility: kind === "chat" ? "shared" : isPrivate ? "private" : "shared",
                 kind,
               });
             }
@@ -892,7 +922,7 @@ function NotesTab({ roundTwoId, live }: { roundTwoId: string; live: LiveData | u
           placeholder={
             kind === "note"
               ? "Observation, e.g. 'Hesitated on scaling'"
-              : "Message the panel"
+              : "Message the panel…"
           }
         />
         <div className="flex items-center justify-between">
@@ -901,7 +931,7 @@ function NotesTab({ roundTwoId, live }: { roundTwoId: string; live: LiveData | u
               <Checkbox checked={isPrivate} onCheckedChange={(v) => setPrivate(v === true)} /> Private
             </label>
           ) : (
-            <span />
+            <span className="text-[11px] text-muted-foreground">Panel only</span>
           )}
           <Button
             size="sm"
@@ -910,7 +940,7 @@ function NotesTab({ roundTwoId, live }: { roundTwoId: string; live: LiveData | u
               add.mutate({
                 id: roundTwoId,
                 body: body.trim(),
-                visibility: isPrivate ? "private" : "shared",
+                visibility: kind === "chat" ? "shared" : isPrivate ? "private" : "shared",
                 kind,
               })
             }

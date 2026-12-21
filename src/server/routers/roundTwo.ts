@@ -3,13 +3,15 @@ import { loadRoundMeta } from "../session-list-scan";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { createLogger } from "@/lib/logger";
-import { admitParticipant, closeRoom, ensureRoom, liveKitConfig, mintRoomToken, removeParticipant } from "@/lib/livekit";
+import { admitParticipant, closeRoom, ensureRoom, listRoomIdentities, liveKitConfig, mintRoomToken, removeParticipant, sendToIdentities } from "@/lib/livekit";
 import { canControlBoards, checkSnapshot, normalizeTask } from "@/lib/round-two/boards";
 import { deriveMaxRound } from "@/lib/round-two/round-filter";
 import { rescheduleMode } from "@/lib/round-two/reschedule";
 import {
+  DATA_TOPICS,
   QUESTION_CATEGORIES,
   RECOMMENDATIONS,
+  USER_IDENTITY_PREFIX,
   candidateIdentity,
   compareStyle,
   computeStyleMetrics,
@@ -62,6 +64,7 @@ import { formatApprovalNextRoundDetails, normalizeWhatsappPhone } from "@/lib/me
 import { sendNextRoundLinkWhatsapp, sendPanelInviteWhatsapp } from "../decline-rejection";
 import { approveRound1Silently } from "../rounds/round1-approval";
 import { hasProjectAccess, protectedProcedure, publicProcedure, router, getOrgMembership } from "../trpc";
+import { normalizeTranscriptLanguageMode } from "@/lib/transcript/stt-engines";
 import { randomUUID } from "node:crypto";
 import { signPanelGuestSession } from "@/lib/panel-guest-session";
 
@@ -1446,17 +1449,28 @@ export const roundTwoRouter = router({
     .mutation(async ({ ctx, input }) => {
       const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
       const r = access.round;
+      const guestName = typeof ctx.user.user_metadata?.name === "string" ? ctx.user.user_metadata.name.trim() : "";
+      const authorName =
+        guestName || access.participant?.name?.trim() || (await profileName(ctx.supabase, ctx.user.id, ctx.user.email));
       const offsetMs = r.startedAt ? Math.max(0, Date.now() - new Date(r.startedAt).getTime()) : null;
       const { error } = await ctx.supabase.from("round_two_notes").insert({
         roundTwoId: r.id,
         authorUserId: ctx.user.id,
-        authorName: await profileName(ctx.supabase, ctx.user.id, ctx.user.email),
+        authorName,
         body: input.body,
         visibility: input.kind === "chat" ? "shared" : input.visibility,
         kind: input.kind,
         offsetMs,
       });
       if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+      if (input.kind === "chat") {
+        const panel = (await listRoomIdentities(r.livekitRoom).catch(() => [])).filter((i) =>
+          i.startsWith(USER_IDENTITY_PREFIX),
+        );
+        if (panel.length > 0) {
+          await sendToIdentities(r.livekitRoom, panel, DATA_TOPICS.chat, { roundTwoId: r.id }).catch(() => undefined);
+        }
+      }
       return { ok: true };
     }),
 
@@ -1465,8 +1479,12 @@ export const roundTwoRouter = router({
     .input(z.object({ id: z.string(), text: z.string().trim().max(2000).optional() }))
     .mutation(async ({ ctx, input }) => {
       const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
-      if (access.round.status !== "live") throw new TRPCError({ code: "BAD_REQUEST", message: "Interview is not live" });
-      const by = await profileName(ctx.supabase, ctx.user.id, ctx.user.email);
+      if (access.round.status !== "live" && access.round.status !== "scheduled") {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Interview is not active" });
+      }
+      const guestName = typeof ctx.user.user_metadata?.name === "string" ? ctx.user.user_metadata.name.trim() : "";
+      const by =
+        guestName || access.participant?.name?.trim() || (await profileName(ctx.supabase, ctx.user.id, ctx.user.email));
       const out = await runCopilot(access.round.id, input.text ? "ask" : "manual", input.text ? { text: input.text, by } : undefined);
       if (!out.ok) {
         throw new TRPCError({ code: out.reason === "busy" ? "TOO_MANY_REQUESTS" : "BAD_REQUEST", message: out.message });

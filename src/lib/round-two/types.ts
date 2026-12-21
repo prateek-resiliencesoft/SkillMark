@@ -232,6 +232,7 @@ export function speakerRoleForIdentity(identity: string): "candidate" | "intervi
 export const DATA_TOPICS = {
   transcript: "r2.transcript",
   copilot: "r2.copilot",
+  chat: "r2.chat",
   admit: "r2.admit",
   /** Server → everyone: which boards are open + the coding task (set by host/interviewers via tRPC). */
   board: "r2.board",

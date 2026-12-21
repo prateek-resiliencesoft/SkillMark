@@ -177,11 +177,11 @@ function buildGraph() {
       const { data } = await callJson<Record<string, unknown>>({
         organizationId: s.organizationId,
         task: "round2_live",
-        maxTokens: 1200,
+        maxTokens: 4096,
         temperature: 0.3,
         system: SYSTEM,
         messages: [{ role: "user", content: user }],
-        signal: ctx.signal ?? AbortSignal.timeout(20_000),
+        signal: ctx.signal ?? AbortSignal.timeout(35_000),
       });
       if (typeof data.reasoning === "string") ctx.think(clip(data.reasoning, 1500));
       const result = normalizeCopilot(data, s.plan.map((q) => q.id));
@@ -208,8 +208,8 @@ function buildGraph() {
     .addConditionalEdges(
       "load",
       (s: S) => {
-        // No live lines yet: skip LLM (avoids timeout noise). Ask with a question may still use round-1 context.
-        if (!s.segments.length && (s.trigger === "turn" || s.trigger === "manual")) return END;
+        // Skip automatic turn triggers before any speech arrives; manual Refresh and Ask can still use plan + round-1 context.
+        if (!s.segments.length && s.trigger === "turn") return END;
         // One LLM hop: suggest already sees interviewer + candidate transcript and round 1 context.
         return "suggest";
       },
@@ -236,7 +236,9 @@ export async function runCopilot(
       .select('id, "organizationId", status, "livekitRoom", "questionPlan", "round1Context", "liveSummary", "coveredQuestionIds", "aiTokensUsed", "hostUserId"')
       .eq("id", roundTwoId)
       .maybeSingle();
-    if (!round || round.status !== "live") return { ok: false, reason: "not_live", message: "Interview is not live." };
+    if (!round || (round.status !== "live" && round.status !== "scheduled")) {
+      return { ok: false, reason: "not_live", message: "Interview is not active." };
+    }
     if ((round.aiTokensUsed as number) >= TOKEN_BUDGET) {
       log.warn("AI budget reached", roundTwoId);
       const message = "This interview has used its AI budget (ROUND2_AI_TOKEN_BUDGET).";
