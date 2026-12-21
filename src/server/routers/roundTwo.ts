@@ -1250,31 +1250,73 @@ export const roundTwoRouter = router({
         .select('id, "roundTwoId", "userId", role, status, name, round:round_two_interviews!inner(id, status, "scheduledAt")')
         .eq("inviteTokenHash", hash)
         .maybeSingle();
-      if (!p || p.status === "revoked") {
-        throw new TRPCError({ code: "NOT_FOUND", message: "This invite is no longer valid" });
+      if (p) {
+        if (p.status === "revoked") {
+          throw new TRPCError({ code: "NOT_FOUND", message: "This invite is no longer valid" });
+        }
+        const round = p.round as unknown as { id: string; status: string; scheduledAt: string | null };
+        if (!isOpenRound(round.status) || round.status === "draft") {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "This interview is no longer open" });
+        }
+        if (round.scheduledAt && Date.parse(round.scheduledAt) > Date.now()) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "The interview has not started yet" });
+        }
+
+        const userId = (p.userId as string | null) || randomUUID();
+        const name = input.name.trim();
+        const { error } = await ctx.supabase
+          .from("round_two_participants")
+          .update({ userId, name, status: p.status === "joined" ? "joined" : "accepted" })
+          .eq("id", p.id);
+        if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+
+        return {
+          roundTwoId: p.roundTwoId as string,
+          guestSession: await signPanelGuestSession({
+            userId,
+            roundTwoId: p.roundTwoId as string,
+            participantId: p.id as string,
+            name,
+          }),
+        };
       }
-      const round = p.round as unknown as { id: string; status: string; scheduledAt: string | null };
-      if (!isOpenRound(round.status) || round.status === "draft") {
-        throw new TRPCError({ code: "BAD_REQUEST", message: "This interview is no longer open" });
+
+      const { data: round } = await ctx.supabase
+        .from("round_two_interviews")
+        .select('id, status, "scheduledAt"')
+        .eq("partnerInviteTokenHash", hash)
+        .maybeSingle();
+      if (!round || !isOpenRound(String(round.status)) || round.status === "draft") {
+        throw new TRPCError({ code: "NOT_FOUND", message: "This invite is no longer valid" });
       }
       if (round.scheduledAt && Date.parse(round.scheduledAt) > Date.now()) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "The interview has not started yet" });
       }
 
-      const userId = (p.userId as string | null) || randomUUID();
+      const userId = randomUUID();
       const name = input.name.trim();
-      const { error } = await ctx.supabase
+      const { data: created, error } = await ctx.supabase
         .from("round_two_participants")
-        .update({ userId, name, status: p.status === "joined" ? "joined" : "accepted" })
-        .eq("id", p.id);
-      if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+        .insert({
+          roundTwoId: round.id,
+          userId,
+          email: `panelist+${userId}@guest.invalid`,
+          name,
+          role: "interviewer",
+          status: "accepted",
+        })
+        .select("id")
+        .single();
+      if (error || !created) {
+        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error?.message ?? "Could not join interview" });
+      }
 
       return {
-        roundTwoId: p.roundTwoId as string,
+        roundTwoId: round.id as string,
         guestSession: await signPanelGuestSession({
           userId,
-          roundTwoId: p.roundTwoId as string,
-          participantId: p.id as string,
+          roundTwoId: round.id as string,
+          participantId: created.id as string,
           name,
         }),
       };
