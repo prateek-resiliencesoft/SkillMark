@@ -23,6 +23,7 @@ import {
   type RoledSegment,
 } from "@/lib/round-two/transcript-sources";
 import { DATA_TOPICS, USER_IDENTITY_PREFIX } from "@/lib/round-two/types";
+import { panelSpeakerLabel } from "@/lib/round-two/speaker-names";
 import { listObjectKeys, readFile } from "@/lib/storage";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { decodeToWav, ffmpegAvailable } from "@/lib/transcript/mic-runs-server";
@@ -324,7 +325,14 @@ async function transcribeLivePart(input: LivePartSttInput): Promise<void> {
   const partStartEpoch = partEndEpoch - durationMs;
   const speakerRole = track === "cand" ? ("candidate" as const) : ("interviewer" as const);
   const participantId = `part:${track}:${runId}:${seq}`;
-  const speakerName = track === "cand" ? "Candidate" : "Interviewer";
+  let speakerName = "Candidate";
+  if (track !== "cand") {
+    const { data: parts } = await supabaseAdmin
+      .from("round_two_participants")
+      .select('"userId", name, email, role, status')
+      .eq("roundTwoId", round.id);
+    speakerName = panelSpeakerLabel(parts ?? [], participantId, null);
+  }
 
   const rows = res.clips
     .map((c) => {

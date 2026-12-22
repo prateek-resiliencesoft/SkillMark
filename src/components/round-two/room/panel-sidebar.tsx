@@ -24,7 +24,6 @@ import type { inferRouterOutputs } from "@trpc/server";
 import { cn } from "@/lib/utils";
 import {
   AlertTriangle,
-  CheckCircle2,
   ClipboardList,
   FileText,
   Gauge,
@@ -40,7 +39,7 @@ import {
   Sparkles,
   Star,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ElementType } from "react";
+import { useEffect, useMemo, useRef, useState, type ElementType, type ReactNode } from "react";
 
 const TABS: { id: string; label: string; icon: ElementType; group: "assist" | "brief" | "live" | "decide" }[] = [
   { id: "copilot", label: "Copilot", icon: Sparkles, group: "assist" },
@@ -200,7 +199,7 @@ export function PanelSidebar({
             </p>
           </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        <div className={cn("min-h-0 flex-1", tab === "copilot" ? "flex flex-col" : "overflow-y-auto p-3")}>
           {tab === "copilot" && (
             <CopilotTab
               roundTwoId={roundTwoId}
@@ -215,7 +214,7 @@ export function PanelSidebar({
           {tab === "chat" && <PanelEntryTab roundTwoId={roundTwoId} live={live} kind="chat" />}
           {tab === "round1" && <Round1Tab ctx={round1} />}
           {tab === "cv" && (
-            <CvTab ctx={round1} candidateId={candidateId} candidateName={candidateName} />
+            <CvTab roundTwoId={roundTwoId} ctx={round1} candidateId={candidateId} candidateName={candidateName} />
           )}
           {tab === "compare" && <CompareTab live={live} />}
           {tab === "notes" && <PanelEntryTab roundTwoId={roundTwoId} live={live} kind="note" />}
@@ -233,6 +232,8 @@ export function PanelSidebar({
   );
 }
 
+type CopilotChatItem = LiveData["copilotChat"][number];
+
 function CopilotTab({
   roundTwoId,
   live,
@@ -249,233 +250,266 @@ function CopilotTab({
   const { toast } = useToast();
   const utils = trpc.useUtils();
   const [ask, setAsk] = useState("");
+  /** The question being answered, shown in the chat straight away. */
+  const [pending, setPending] = useState<string | null>(null);
   const mutation = trpc.roundTwo.askCopilot.useMutation({
-    onSuccess: () => {
-      setAsk("");
-      void utils.roundTwo.live.invalidate({ id: roundTwoId });
+    // Wait for the refetch so the answer is on screen before the pending bubble goes.
+    onSuccess: () => utils.roundTwo.live.invalidate({ id: roundTwoId }),
+    onError: (err, vars) => {
+      if (vars.text) setAsk((v) => v || vars.text!);
+      toast({ title: "Copilot", description: err.message, variant: "destructive" });
     },
-    onError: (err) => toast({ title: "Copilot", description: err.message, variant: "destructive" }),
+    onSettled: () => setPending(null),
   });
+  const send = (text?: string) => {
+    if (mutation.isLoading) return;
+    if (text) {
+      setPending(text);
+      setAsk("");
+    }
+    mutation.mutate({ id: roundTwoId, text });
+  };
+
   const latest = live?.copilot[0];
-  const earlier = live?.copilot.slice(1, 6) ?? [];
-  const heard = live?.transcript.length ?? 0;
-  const candidateLines = live?.transcript.filter((t) => t.speakerRole === "candidate").length ?? 0;
+  const chat: CopilotChatItem[] = live?.copilotChat ?? [];
+  // The newest automatic run (not an answer to a question) sits at the end of the chat.
+  const auto = latest && !latest.ask ? latest : null;
   const planText = useMemo(() => new Map(plan.map((q) => [q.id, q.text])), [plan]);
   const recentFlags = (live?.flags ?? []).slice(0, 6);
+  const heard = live?.transcript.length ?? 0;
+
+  const scroller = useRef<HTMLDivElement>(null);
+  /** Follow new messages only while the reader is at the bottom (not while re-reading old ones). */
+  const stick = useRef(true);
+  useEffect(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [chat.length, auto?.id, pending]);
 
   return (
-    <div className="space-y-4">
-      <div className="sticky top-0 z-[1] -mx-3 space-y-2 border-b bg-card/95 px-3 pb-3 backdrop-blur supports-[backdrop-filter]:bg-card/80">
-        <div className="flex gap-2">
-          <Textarea
-            value={ask}
-            onChange={(e) => setAsk(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                mutation.mutate({ id: roundTwoId, text: ask.trim() || undefined });
-              }
-            }}
-            rows={2}
-            className="min-h-[2.75rem] text-sm"
-            placeholder="Ask AI, e.g. 'How do I test their migration claim?'"
-          />
-          <Button
-            size="icon"
-            className="h-10 w-10 shrink-0"
-            onClick={() => mutation.mutate({ id: roundTwoId, text: ask.trim() || undefined })}
-            disabled={mutation.isLoading}
-            aria-label={ask.trim() ? "Ask copilot" : "Refresh suggestions"}
-            title={ask.trim() ? "Ask" : "Refresh"}
-          >
-            {mutation.isLoading ? (
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-            ) : ask.trim() ? (
-              <Send className="h-4 w-4" aria-hidden />
-            ) : (
-              <Sparkles className="h-4 w-4" aria-hidden />
-            )}
-          </Button>
-        </div>
-        {live?.liveSummary ? (
-          <div className="rounded-lg border bg-muted/40 px-2.5 py-2">
-            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-              Live summary
-            </div>
-            <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground/90">{live.liveSummary}</p>
-          </div>
-        ) : null}
-      </div>
-
-      {onOpenScore && (
-        <button
-          type="button"
-          onClick={onOpenScore}
-          className="flex w-full items-center gap-2.5 rounded-xl border bg-card p-2.5 text-left text-xs shadow-sm transition-colors hover:bg-muted/60"
-        >
-          <Star className="h-4 w-4 shrink-0 text-primary" aria-hidden />
-          <span className="min-w-0 flex-1">
-            <span className="block font-semibold">Mark the candidate with the AI analysis</span>
-            <span className="text-muted-foreground">
-              {scoreProgress
-                ? `${scoreProgress.scored}/${scoreProgress.total} criteria marked${scoreProgress.hasRecommendation ? "" : " · no recommendation yet"}`
-                : "Your scorecard is submitted · open to review"}
-            </span>
-          </span>
-          <span className="text-primary">Open Score →</span>
-        </button>
-      )}
-
-      {live?.aiError && (
-        <div className="flex gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-          <div>
-            <div className="font-semibold">
-              {live.aiError.stage === "scoring" ? "Live scoring" : "Copilot"} couldn&apos;t run
-            </div>
-            <div>{live.aiError.message}</div>
-          </div>
-        </div>
-      )}
-
-      {mutation.isLoading && (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> Analysing…
-        </div>
-      )}
-
-      {latest ? (
-        <div className="space-y-4">
-          {latest.ask && (
-            <p className="text-xs text-muted-foreground">
-              {latest.ask.by} asked: “{latest.ask.text}”
-            </p>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <details className="shrink-0 border-b text-xs">
+        <summary className="cursor-pointer px-3 py-2 font-medium text-muted-foreground">
+          Summary, scores &amp; signals{recentFlags.length ? ` · ${recentFlags.length}` : ""}
+        </summary>
+        <div className="max-h-[35vh] space-y-3 overflow-y-auto px-3 pb-3">
+          {live?.liveSummary ? (
+            <p className="whitespace-pre-wrap rounded-lg border bg-muted/40 p-2.5 leading-relaxed">{live.liveSummary}</p>
+          ) : null}
+          {onOpenScore && (
+            <button
+              type="button"
+              onClick={onOpenScore}
+              className="flex w-full items-center gap-2.5 rounded-xl border bg-card p-2.5 text-left shadow-sm transition-colors hover:bg-muted/60"
+            >
+              <Star className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+              <span className="min-w-0 flex-1">
+                <span className="block font-semibold">Mark the candidate with the AI analysis</span>
+                <span className="text-muted-foreground">
+                  {scoreProgress
+                    ? `${scoreProgress.scored}/${scoreProgress.total} criteria marked${scoreProgress.hasRecommendation ? "" : " · no recommendation yet"}`
+                    : "Your scorecard is submitted · open to review"}
+                </span>
+              </span>
+              <span className="text-primary">Open Score →</span>
+            </button>
           )}
-
-          {latest.answerCheck && (
-            <section className="space-y-2.5 rounded-xl border border-primary/25 bg-primary/[0.04] p-3">
-              <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <ListChecks className="h-3.5 w-3.5 text-primary" aria-hidden />
-                How they answered
-              </div>
-              <div className="space-y-2 text-xs leading-relaxed">
-                <p>
-                  <span className="font-medium text-muted-foreground">You asked </span>
-                  {latest.answerCheck.question}
-                </p>
-                <p>
-                  <span className="font-medium text-muted-foreground">They replied </span>
-                  {latest.answerCheck.answerSummary}
-                </p>
-              </div>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {latest.answerCheck.keyPoints.length > 0 && (
-                  <div className="rounded-lg bg-background/80 p-2 ring-1 ring-border/60">
-                    <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                      <CheckCircle2 className="h-3 w-3" aria-hidden /> Covered
-                    </div>
-                    <ul className="space-y-0.5 text-xs text-muted-foreground">
-                      {latest.answerCheck.keyPoints.map((p, i) => (
-                        <li key={i}>• {p}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {latest.answerCheck.gaps.length > 0 && (
-                  <div className="rounded-lg bg-background/80 p-2 ring-1 ring-border/60">
-                    <div className="mb-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-                      Still missing
-                    </div>
-                    <ul className="space-y-0.5 text-xs text-muted-foreground">
-                      {latest.answerCheck.gaps.map((p, i) => (
-                        <li key={i}>• {p}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
-
-          <section className="space-y-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-              Say next
-            </div>
-            {latest.suggestions.map((s, i) => (
-              <div
-                key={i}
-                className={cn(
-                  "rounded-xl border bg-background p-3 shadow-sm",
-                  i === 0 && "border-primary/40 ring-1 ring-primary/15",
-                )}
-              >
-                <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                  {i === 0 && (
-                    <span className="rounded bg-primary px-1.5 py-0.5 text-[10px] font-semibold uppercase text-primary-foreground">
-                      next
-                    </span>
-                  )}
-                  <span
-                    className={cn(
-                      "rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase",
-                      SUGGESTION_STYLE[s.type],
-                    )}
-                  >
-                    {s.type.replace("_", " ")}
-                  </span>
-                </div>
-                <p className="text-sm font-medium leading-snug">{s.question}</p>
-                {s.reason && <p className="mt-1 text-xs text-muted-foreground">{s.reason}</p>}
-                {s.planId && planText.get(s.planId) && (
-                  <p className="mt-1.5 truncate text-[10px] text-muted-foreground">
-                    From plan: {planText.get(s.planId)}
-                  </p>
-                )}
-              </div>
-            ))}
-          </section>
-          {!!latest.steps?.length && (
-            <ReasoningTimeline steps={latest.steps} title="How the copilot got here" collapsible defaultOpen={false} />
-          )}
-        </div>
-      ) : (
-        <div className="rounded-xl border border-dashed p-5 text-center text-sm text-muted-foreground">
-          {!heard
-            ? "Waiting for live transcript. If people are talking and Transcript stays empty, the transcription agent isn’t receiving audio."
-            : !candidateLines
-              ? "Admit the candidate, then wait for their first answer — or press sparkle to refresh."
-              : "Analysing the latest answers… press sparkle to refresh."}
-        </div>
-      )}
-
-      <LiveScoresCard roundTwoId={roundTwoId} live={live} />
-
-      {recentFlags.length > 0 && (
-        <section className="space-y-1.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-            Signals
-          </div>
+          <LiveScoresCard roundTwoId={roundTwoId} live={live} />
           {recentFlags.map((f, i) => (
             <FlagCard key={i} flag={f} />
           ))}
-        </section>
-      )}
+        </div>
+      </details>
 
-      {earlier.length > 0 && (
-        <details className="text-xs">
-          <summary className="cursor-pointer text-muted-foreground">Earlier suggestions</summary>
-          <ul className="mt-1.5 space-y-1">
-            {earlier.flatMap((e) =>
-              e.suggestions.map((s, i) => (
-                <li key={`${e.id}-${i}`} className="text-muted-foreground">
-                  • {s.question}
-                </li>
-              )),
+      <div
+        ref={scroller}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3"
+        aria-live="polite"
+      >
+        {!chat.length && !auto && !pending && (
+          <div className="rounded-xl border border-dashed p-5 text-center text-sm text-muted-foreground">
+            {heard
+              ? "Ask anything about this candidate, or press the sparkle button for next questions."
+              : "Ask anything about this candidate. Suggestions also appear here once the live transcript starts."}
+          </div>
+        )}
+
+        {chat.map((m) => (
+          <div key={m.id} className="space-y-2">
+            {m.ask && <AskBubble text={m.ask.text} by={m.ask.by} />}
+            <AiBubble>
+              {m.answer ? (
+                <p className="whitespace-pre-wrap text-sm leading-relaxed">{m.answer}</p>
+              ) : (
+                <SuggestionList suggestions={m.suggestions} planText={planText} />
+              )}
+              {m.answer && m.suggestions.length > 0 && (
+                <details className="mt-2 text-xs">
+                  <summary className="cursor-pointer text-muted-foreground">
+                    Suggested questions ({m.suggestions.length})
+                  </summary>
+                  <div className="mt-2">
+                    <SuggestionList suggestions={m.suggestions} planText={planText} />
+                  </div>
+                </details>
+              )}
+            </AiBubble>
+          </div>
+        ))}
+
+        {auto && (
+          <AiBubble>
+            {auto.answerCheck && (
+              <div className="mb-3 space-y-1.5 text-xs leading-relaxed">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <ListChecks className="h-3.5 w-3.5 text-primary" aria-hidden />
+                  How they answered
+                </div>
+                <p>
+                  <span className="font-medium text-muted-foreground">You asked </span>
+                  {auto.answerCheck.question}
+                </p>
+                <p>
+                  <span className="font-medium text-muted-foreground">They replied </span>
+                  {auto.answerCheck.answerSummary}
+                </p>
+                {auto.answerCheck.keyPoints.length > 0 && (
+                  <p>
+                    <span className="font-medium text-emerald-700 dark:text-emerald-400">Covered: </span>
+                    {auto.answerCheck.keyPoints.join(" · ")}
+                  </p>
+                )}
+                {auto.answerCheck.gaps.length > 0 && (
+                  <p>
+                    <span className="font-medium text-amber-700 dark:text-amber-400">Still missing: </span>
+                    {auto.answerCheck.gaps.join(" · ")}
+                  </p>
+                )}
+              </div>
             )}
-          </ul>
-        </details>
-      )}
+            <SuggestionList suggestions={auto.suggestions} planText={planText} />
+            {!!auto.steps?.length && (
+              <div className="mt-2">
+                <ReasoningTimeline steps={auto.steps} title="How the copilot got here" collapsible defaultOpen={false} />
+              </div>
+            )}
+          </AiBubble>
+        )}
+
+        {pending && <AskBubble text={pending} />}
+        {mutation.isLoading && (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> Thinking…
+          </div>
+        )}
+
+        {live?.aiError && !mutation.isLoading && (
+          <div className="flex gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+            <div>
+              <div className="font-semibold">
+                {live.aiError.stage === "scoring" ? "Live scoring" : "Copilot"} couldn&apos;t run
+              </div>
+              <div>{live.aiError.message}</div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-end gap-2 border-t p-3">
+        <Button
+          size="icon"
+          variant="outline"
+          className="h-10 w-10 shrink-0"
+          onClick={() => {
+            stick.current = true;
+            send();
+          }}
+          disabled={mutation.isLoading}
+          aria-label="Suggest next questions"
+          title="Suggest next questions"
+        >
+          <Sparkles className="h-4 w-4" aria-hidden />
+        </Button>
+        <Textarea
+          value={ask}
+          onChange={(e) => setAsk(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              if (ask.trim()) {
+                stick.current = true;
+                send(ask.trim());
+              }
+            }
+          }}
+          rows={1}
+          className="max-h-32 min-h-[2.5rem] text-sm"
+          placeholder="Ask AI…"
+        />
+        <Button
+          size="icon"
+          className="h-10 w-10 shrink-0"
+          onClick={() => {
+            stick.current = true;
+            send(ask.trim());
+          }}
+          disabled={mutation.isLoading || !ask.trim()}
+          aria-label="Ask copilot"
+          title="Ask"
+        >
+          <Send className="h-4 w-4" aria-hidden />
+        </Button>
+      </div>
     </div>
+  );
+}
+
+/** A panelist's question, on the right. */
+function AskBubble({ text, by }: { text: string; by?: string }) {
+  return (
+    <div className="flex flex-col items-end">
+      {by && <span className="mb-0.5 text-[10px] text-muted-foreground">{by}</span>}
+      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-sm bg-primary px-3 py-2 text-sm text-primary-foreground">
+        {text}
+      </div>
+    </div>
+  );
+}
+
+/** The copilot's reply, on the left. */
+function AiBubble({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex items-start gap-2">
+      <Sparkles className="mt-2 h-4 w-4 shrink-0 text-primary" aria-label="Copilot" />
+      <div className="min-w-0 max-w-[92%] break-words rounded-2xl rounded-tl-sm border bg-background p-3 shadow-sm">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function SuggestionList({ suggestions, planText }: { suggestions: CopilotSuggestion[]; planText: Map<string, string> }) {
+  if (!suggestions.length) return <p className="text-xs text-muted-foreground">No new questions to suggest.</p>;
+  return (
+    <ol className="space-y-2.5">
+      {suggestions.map((s, i) => (
+        <li key={i}>
+          <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase", SUGGESTION_STYLE[s.type])}>
+            {s.type.replace("_", " ")}
+          </span>
+          <p className="mt-1 text-sm font-medium leading-snug">{s.question}</p>
+          {s.reason && <p className="mt-0.5 text-xs text-muted-foreground">{s.reason}</p>}
+          {s.planId && planText.get(s.planId) && (
+            <p className="mt-0.5 truncate text-[10px] text-muted-foreground">From plan: {planText.get(s.planId)}</p>
+          )}
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -655,7 +689,7 @@ function TranscriptTab({ live }: { live: LiveData | undefined }) {
           >
             <div className="mb-0.5 flex items-baseline gap-1.5">
               <span className={cn("text-xs font-semibold", isCandidate ? "text-primary" : "text-foreground")}>
-                {isCandidate ? "Candidate" : (s.speakerName as string) || "Interviewer"}
+                {isCandidate ? "Candidate" : (s.speakerName as string) || "Panelist"}
               </span>
               <span className="text-[10px] tabular-nums text-muted-foreground">
                 {formatOffset(s.startMs as number)}
@@ -746,15 +780,17 @@ function Round1Tab({ ctx }: { ctx: Round1Context }) {
 }
 
 function CvTab({
+  roundTwoId,
   ctx,
   candidateId,
   candidateName,
 }: {
+  roundTwoId: string;
   ctx: Round1Context;
   candidateId?: string | null;
   candidateName?: string | null;
 }) {
-  // Same viewer as session "Show CV" (PDF / image / markdown via resumeAccess).
+  // Same viewer as session "Show CV" (PDF / image / markdown via roundTwo.candidateCv so outside panelists can view it too).
   if (candidateId) {
     return (
       <div className="-m-3 flex h-[min(70vh,720px)] min-h-[320px] flex-col overflow-hidden">
@@ -775,6 +811,7 @@ function CvTab({
             key={candidateId}
             candidateId={candidateId}
             candidateName={candidateName}
+            roundTwoId={roundTwoId}
             showClose={false}
           />
         </div>
@@ -856,7 +893,7 @@ function PanelEntryTab({
   const utils = trpc.useUtils();
   const { toast } = useToast();
   const [body, setBody] = useState("");
-  const [isPrivate, setPrivate] = useState(false);
+  const [noteScope, setNoteScope] = useState<"private" | "shared">("private");
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const add = trpc.roundTwo.addNote.useMutation({
     onSuccess: () => {
@@ -865,18 +902,56 @@ function PanelEntryTab({
     },
     onError: (err) => toast({ title: kind === "chat" ? "Couldn't send" : "Couldn't save", description: err.message, variant: "destructive" }),
   });
-  const items = (live?.notes ?? []).filter((n) => n.kind === kind);
+  const items = (live?.notes ?? []).filter(
+    (n) => n.kind === kind && (kind === "chat" || (n.visibility ?? "shared") === noteScope),
+  );
   useEffect(() => {
     if (kind === "chat") bottomRef.current?.scrollIntoView({ block: "end" });
   }, [kind, items.length]);
 
+  const submit = () => {
+    if (!body.trim() || add.isLoading) return;
+    add.mutate({
+      id: roundTwoId,
+      body: body.trim(),
+      visibility: kind === "chat" ? "shared" : noteScope,
+      kind,
+    });
+  };
+
   return (
     <div className="flex h-full flex-col gap-3">
+      {kind === "note" && (
+        <div className="flex gap-1 rounded-lg bg-muted p-1" role="tablist" aria-label="Note scope">
+          {(
+            [
+              ["private", "My notes"],
+              ["shared", "Shared notes"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={noteScope === value}
+              onClick={() => setNoteScope(value)}
+              className={cn(
+                "flex-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors",
+                noteScope === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="flex-1 space-y-2">
         {items.length === 0 && (
           <p className="rounded-xl border border-dashed p-4 text-center text-xs text-muted-foreground">
             {kind === "note"
-              ? "Timestamped notes feed the copilot and final report."
+              ? noteScope === "private"
+                ? "Your private notes. Only you can see these."
+                : "Shared panel notes feed the copilot and final report."
               : "Chat privately with other interviewers during the call. Candidate never sees this."}
           </p>
         )}
@@ -907,42 +982,24 @@ function PanelEntryTab({
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && body.trim()) {
               e.preventDefault();
-              add.mutate({
-                id: roundTwoId,
-                body: body.trim(),
-                visibility: kind === "chat" ? "shared" : isPrivate ? "private" : "shared",
-                kind,
-              });
+              submit();
             }
           }}
           rows={2}
           className="text-sm"
           placeholder={
             kind === "note"
-              ? "Observation, e.g. 'Hesitated on scaling'"
+              ? noteScope === "private"
+                ? "Private note (only visible to you)…"
+                : "Shared observation, e.g. 'Hesitated on scaling'…"
               : "Message the panel…"
           }
         />
         <div className="flex items-center justify-between">
-          {kind === "note" ? (
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Checkbox checked={isPrivate} onCheckedChange={(v) => setPrivate(v === true)} /> Private
-            </label>
-          ) : (
-            <span className="text-[11px] text-muted-foreground">Panel only</span>
-          )}
-          <Button
-            size="sm"
-            disabled={!body.trim() || add.isLoading}
-            onClick={() =>
-              add.mutate({
-                id: roundTwoId,
-                body: body.trim(),
-                visibility: kind === "chat" ? "shared" : isPrivate ? "private" : "shared",
-                kind,
-              })
-            }
-          >
+          <span className="text-[11px] text-muted-foreground">
+            {kind === "note" ? (noteScope === "private" ? "Only you" : "Visible to panel & report") : "Panel only"}
+          </span>
+          <Button size="sm" disabled={!body.trim() || add.isLoading} onClick={submit}>
             {kind === "note" ? "Add note" : "Send"}
           </Button>
         </div>

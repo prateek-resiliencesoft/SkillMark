@@ -11,10 +11,19 @@ import {
   isReasoningEffortRejection,
   unwrapGeminiErrorBody,
 } from "../gemini-models";
+import { isQuotaError } from "../key-chain";
 import { normalizeTokenUsage } from "../tracing";
 import type { GenerationParams, LLMMessage, LLMProvider, LLMResponse } from "../types";
 
 const log = createLogger("ai/compatible");
+
+/**
+ * Gemini counts quota per Google project AND per model, so a full model says nothing about the next one.
+ * Full (key, model) pairs are remembered in memory and tried last until their cooldown ends.
+ */
+const quotaCooldown = new Map<string, number>();
+const DEFAULT_COOLDOWN_MS = 60_000;
+const MAX_COOLDOWN_MS = 30 * 60_000;
 
 /**
  * fetch for the OpenAI SDK: Gemini's compat endpoint returns errors as a JSON
@@ -84,7 +93,26 @@ export class CompatibleOpenAIProvider implements LLMProvider {
 
   /** Gemini: retired ids mapped to their replacement, then the fallback models. Others: just the model. */
   private modelChain(model: string): string[] {
-    return this.isGemini ? geminiModelChain(model) : [model];
+    if (!this.isGemini) return [model];
+    const now = Date.now();
+    const full = (m: string) => Number((quotaCooldown.get(this.cooldownKey(m)) ?? 0) > now);
+    return geminiModelChain(model).sort((a, b) => full(a) - full(b));
+  }
+
+  private cooldownKey(model: string): string {
+    return `${this.client.apiKey}\n${model}`;
+  }
+
+  /** Records a quota hit; true when another model on this key is worth trying. */
+  private noteQuota(err: unknown, model: string): boolean {
+    if (!this.isGemini || !isQuotaError(err)) return false;
+    const e = err as { error?: { message?: string }; message?: string };
+    const detail = `${e?.error?.message ?? ""} ${e?.message ?? ""}`;
+    const wait = /per[\s_-]*day|PerDay|daily/i.test(detail)
+      ? MAX_COOLDOWN_MS
+      : (providerRetryAfterMs(err, detail) ?? DEFAULT_COOLDOWN_MS);
+    quotaCooldown.set(this.cooldownKey(model), Date.now() + Math.min(wait, MAX_COOLDOWN_MS));
+    return true;
   }
 
   private temperatureFor(model: string, requested?: number): { temperature?: number } {
@@ -121,7 +149,8 @@ export class CompatibleOpenAIProvider implements LLMProvider {
           max_tokens: params.maxTokens ?? 2048,
           ...(params.jsonMode && { response_format: { type: "json_object" as const } }),
           ...(withEffort && effort && { reasoning_effort: effort }),
-        }, { signal: params.signal, maxRetries: params.maxRetries });
+        // With another model still to try, don't let the SDK sleep on a 429.
+        }, { signal: params.signal, maxRetries: params.maxRetries ?? (this.isGemini && i < chain.length - 1 ? 0 : undefined) });
       try {
         let response: Awaited<ReturnType<typeof create>>;
         try {
@@ -132,7 +161,7 @@ export class CompatibleOpenAIProvider implements LLMProvider {
           log.warn(`${this.name} rejected reasoning_effort for "${model}" (${describeApiError(err)}) — retrying without it`);
           response = await create(false);
         }
-        if (i > 0) log.warn(`${this.name}: "${chain[0]}" was rejected; served by fallback model "${model}"`);
+        if (i > 0) log.warn(`${this.name}: "${chain[0]}" was unavailable; served by fallback model "${model}"`);
         const choice = response.choices[0];
         return {
           content: choice.message.content ?? "",
@@ -148,7 +177,8 @@ export class CompatibleOpenAIProvider implements LLMProvider {
         };
       } catch (err) {
         lastErr = err;
-        if (params.signal?.aborted || i === chain.length - 1 || !isModelRejection(err)) break;
+        const full = this.noteQuota(err, model);
+        if (params.signal?.aborted || i === chain.length - 1 || !(full || isModelRejection(err))) break;
         log.warn(`${this.name} rejected model "${model}" (${describeApiError(err)}) — trying "${chain[i + 1]}"`);
       }
     }
@@ -179,7 +209,8 @@ export class CompatibleOpenAIProvider implements LLMProvider {
         return;
       } catch (err) {
         lastErr = err;
-        if (yielded || i === chain.length - 1 || !isModelRejection(err)) break;
+        const full = this.noteQuota(err, model);
+        if (yielded || i === chain.length - 1 || !(full || isModelRejection(err))) break;
         log.warn(`${this.name} rejected model "${model}" (${describeApiError(err)}) — trying "${chain[i + 1]}"`);
       }
     }

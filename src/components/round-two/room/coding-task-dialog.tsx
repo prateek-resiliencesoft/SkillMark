@@ -9,7 +9,7 @@ import { CODE_LANGUAGES } from "@/lib/code-languages";
 import type { BoardKind, CodingTask } from "@/lib/round-two/boards";
 import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
-import { Loader2, Sparkles } from "lucide-react";
+import { BookmarkPlus, Loader2, Sparkles, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 const SELECT = "h-9 rounded-md border bg-background px-2 text-sm";
@@ -56,15 +56,27 @@ export function CodingTaskDialog({
   const [aiTask, setAiTask] = useState<CodingTask | null>(null);
   const generate = trpc.roundTwo.generateCodingTask.useMutation({ onSuccess: (t) => setAiTask(t) });
 
+  const utils = trpc.useUtils();
+  const saved = trpc.roundTwo.savedTasks.useQuery({ id: roundTwoId }, { enabled: open, refetchInterval: 10_000 });
+  const refreshSaved = () => utils.roundTwo.savedTasks.invalidate({ id: roundTwoId });
+  const save = trpc.roundTwo.saveTask.useMutation({ onSuccess: refreshSaved });
+  const remove = trpc.roundTwo.removeSavedTask.useMutation({ onSuccess: refreshSaved });
+  const [savedId, setSavedId] = useState<string | null>(null);
+  const savedList = saved.data?.filter((s) => s.task.kind === kind) ?? [];
+  const savedTask = savedList.find((s) => s.savedId === savedId)?.task ?? null;
+
   const bankTask = bank.data?.find((t) => t.id === picked) ?? null;
   const typedTask: CodingTask | null = prompt.trim()
     ? { id: `typed-${Date.now().toString(36)}`, kind, source: "typed", title: title.trim() || prompt.trim().split("\n")[0].slice(0, 80), prompt: prompt.trim(), language, starter: starter.trim() ? starter : null }
     : null;
-  const chosen = tab === "bank" ? bankTask : tab === "typed" ? typedTask : aiTask;
+  const draft = tab === "bank" ? bankTask : tab === "typed" ? typedTask : aiTask;
+  // A saved question picked from the side list wins until the panel touches the tabs again.
+  const chosen = savedTask ?? draft;
+  const isSaved = !!draft && savedList.some((s) => s.task.prompt === draft.prompt);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-h-[90vh] max-w-4xl overflow-auto">
         <DialogHeader>
           <DialogTitle>{drawing ? "Give a drawing task" : "Give a coding task"}</DialogTitle>
           <DialogDescription>
@@ -73,7 +85,8 @@ export function CodingTaskDialog({
               : "The editor opens on the candidate's screen with your question. They write the code and submit; you follow live."}
           </DialogDescription>
         </DialogHeader>
-        <Tabs value={tab} onValueChange={setTab}>
+        <div className="grid min-w-0 gap-4 md:grid-cols-[minmax(0,1fr)_16rem]">
+        <Tabs className="min-w-0" value={tab} onValueChange={(v) => { setTab(v); setSavedId(null); }} onPointerDownCapture={() => setSavedId(null)}>
           {!drawing && (
             <TabsList>
               <TabsTrigger value="bank">Question bank</TabsTrigger>
@@ -127,9 +140,33 @@ export function CodingTaskDialog({
             )}
           </TabsContent>
         </Tabs>
+          <aside className="min-w-0 space-y-2 border-t pt-3 md:border-l md:border-t-0 md:pl-4 md:pt-0">
+            <div className="text-sm font-medium">Saved for later ({savedList.length})</div>
+            {saved.error && <p className="text-xs text-destructive">{saved.error.message}</p>}
+            {saved.data && !savedList.length && <p className="text-xs text-muted-foreground">Questions you save for this interview show here.</p>}
+            <div className="max-h-[50vh] space-y-2 overflow-auto">
+              {savedList.map((s) => (
+                <div key={s.savedId} className={cn("flex items-start gap-1 rounded-lg border p-2", savedId === s.savedId ? "border-primary bg-primary/5" : "hover:bg-muted/50")}>
+                  <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setSavedId(savedId === s.savedId ? null : s.savedId)}>
+                    <div className="text-sm font-medium">{s.task.title}</div>
+                    <div className={cn("whitespace-pre-wrap text-xs text-muted-foreground", savedId !== s.savedId && "line-clamp-2")}>{s.task.prompt}</div>
+                  </button>
+                  <button type="button" aria-label={`Remove ${s.task.title}`} className="shrink-0 p-1 text-muted-foreground hover:text-destructive" onClick={() => remove.mutate({ id: roundTwoId, savedId: s.savedId })}>
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </aside>
+        </div>
+        {(save.error || remove.error) && <p className="text-sm text-destructive">{(save.error ?? remove.error)?.message}</p>}
         <DialogFooter className="gap-2 sm:gap-0">
           <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
+          </Button>
+          <Button type="button" variant="secondary" disabled={!draft || isSaved || !!savedTask || save.isLoading} onClick={() => draft && save.mutate({ id: roundTwoId, task: draft })}>
+            <BookmarkPlus className="mr-1.5 h-4 w-4" />
+            {isSaved ? "Saved" : "Save for later"}
           </Button>
           <Button type="button" disabled={!chosen || busy} onClick={() => {
               if (!chosen) return;
@@ -139,6 +176,7 @@ export function CodingTaskDialog({
               setPrompt("");
               setStarter("");
               setAiTask(null);
+              setSavedId(null);
             }}
           >
             {busy ? "Sending…" : "Send to candidate"}

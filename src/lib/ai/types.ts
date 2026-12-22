@@ -19,6 +19,11 @@ export interface GenerationParams {
   /** SDK-level retries on 429/5xx (default 2). Set 0 when the caller fails over itself. */
   maxRetries?: number;
   /**
+   * Time limit for ONE provider/key in the failover chain, so a slow one can't use up the
+   * whole `signal` deadline before a backup is tried. Not applied to the last entry.
+   */
+  attemptTimeoutMs?: number;
+  /**
    * Ask thinking models to reason less (faster). Only Gemini 2.5+/3+ on the
    * OpenAI-compatible provider honours it; other providers/models ignore it.
    */

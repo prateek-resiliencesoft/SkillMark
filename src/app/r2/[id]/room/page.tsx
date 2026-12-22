@@ -214,6 +214,7 @@ function PanelRoom({ id }: { id: string }) {
   );
   const remotes = useRemoteParticipants();
   const [confirmEnd, setConfirmEnd] = useState(false);
+  const [boardHidden, setBoardHidden] = useState(false);
   const liveBumpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refreshLive = useCallback(() => {
@@ -268,6 +269,10 @@ function PanelRoom({ id }: { id: string }) {
     seenStatus.current = taskKey;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [taskKey]);
+  const activeTaskId = boards.state.task?.id ?? null;
+  useEffect(() => {
+    setBoardHidden(false);
+  }, [activeTaskId]);
   const askShare = trpc.roundTwo.askToShare.useMutation({
     onSuccess: () => toast({ title: "Asked the candidate to share their screen" }),
     onError: (err) => toast({ title: "Couldn't ask", description: err.message, variant: "destructive" }),
@@ -283,6 +288,8 @@ function PanelRoom({ id }: { id: string }) {
   const inLobby = !!candidateP && candidateP.permissions?.canSubscribe === false;
   const canControl = canControlBoards(myRole);
   const st = boards.state;
+  const boardActive = st.coding || st.whiteboard;
+  const showBoard = boardActive && !boardHidden;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -329,19 +336,21 @@ function PanelRoom({ id }: { id: string }) {
               </div>
             )}
 
-            {st.coding || st.whiteboard ? (
+            {showBoard ? (
               <FloatingVideoStage />
             ) : (
               <VideoStage className="min-h-[200px] flex-1" />
             )}
-            <BoardSurfaces
-              state={st}
-              writer={false}
-              onClose={canControl ? () => endTask.mutate({ id }) : undefined}
-              remoteCoding={boards.remoteCoding}
-              remoteWhiteboard={boards.remoteWhiteboard}
-              className="min-h-[240px] flex-1"
-            />
+            {showBoard && (
+              <BoardSurfaces
+                state={st}
+                writer={false}
+                onClose={() => setBoardHidden(true)}
+                remoteCoding={boards.remoteCoding}
+                remoteWhiteboard={boards.remoteWhiteboard}
+                className="min-h-[240px] flex-1"
+              />
+            )}
             {boards.history.length > 0 && (
               <div className="flex shrink-0 items-start gap-2">
                 <TaskHistory
@@ -355,15 +364,21 @@ function PanelRoom({ id }: { id: string }) {
               </div>
             )}
             <div className="flex shrink-0 flex-wrap items-center justify-center gap-2">
-              {canControl && (
+              {canControl ? (
                 <TaskToolbar
                   state={st}
                   busy={give.isLoading || endTask.isLoading}
+                  boardHidden={boardHidden}
+                  onReopenBoard={() => setBoardHidden(false)}
                   onGive={(kind) => setTaskDialog(kind)}
                   onEnd={() => endTask.mutate({ id })}
                   onAskShare={candidateP && !inLobby ? () => askShare.mutate({ id }) : undefined}
                 />
-              )}
+              ) : boardActive && boardHidden && st.task ? (
+                <Button type="button" size="sm" variant="default" className="h-10" onClick={() => setBoardHidden(false)}>
+                  {st.task.kind === "coding" ? "Open coding" : "Open whiteboard"}
+                </Button>
+              ) : null}
               <RoomControls guardScreenShare canScreenShare={canControl} onLeave={() => void room.disconnect()} />
             </div>
           </div>

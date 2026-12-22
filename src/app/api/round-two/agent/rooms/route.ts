@@ -36,7 +36,7 @@ export async function GET(req: Request) {
   markAgentPoll();
   const { data } = await supabaseAdmin
     .from("round_two_interviews")
-    .select('id, "livekitRoom", "organizationId", "sourceSessionId"')
+    .select('id, "livekitRoom", "organizationId", "sourceSessionId", "transcriptLanguage"')
     .eq("status", "live")
     .limit(50);
   const sttByOrg = new Map<string, ReturnType<typeof resolveRoundTwoStt>>();
@@ -45,16 +45,16 @@ export async function GET(req: Request) {
     return sttByOrg.get(orgId)!;
   };
   // Gemini takes language hints (Hindi / Indian English) from the round 1 interview.
-  const withLanguages = async (list: Awaited<ReturnType<typeof resolveRoundTwoStt>>, sourceSessionId: string | null) => {
+  const withLanguages = async (list: Awaited<ReturnType<typeof resolveRoundTwoStt>>, sourceSessionId: string | null, transcriptLanguage: string | null) => {
     if (!list.some((t) => t.provider === "gemini")) return list;
-    const languages = await roundTwoSttLanguages({ sourceSessionId });
+    const languages = await roundTwoSttLanguages({ sourceSessionId, transcriptLanguage });
     return list.map((t) => (t.provider === "gemini" ? { ...t, languages } : t));
   };
   const rooms = await Promise.all(
     (data ?? []).map(async (r) => ({
       roundTwoId: r.id as string,
       room: r.livekitRoom as string,
-      stt: await withLanguages(await sttFor(r.organizationId as string), r.sourceSessionId as string | null),
+      stt: await withLanguages(await sttFor(r.organizationId as string), r.sourceSessionId as string | null, r.transcriptLanguage as string | null),
       token: await mintRoomToken({
         room: r.livekitRoom as string,
         identity: agentIdentity(r.id as string),

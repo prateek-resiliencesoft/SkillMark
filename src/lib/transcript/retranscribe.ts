@@ -513,7 +513,7 @@ async function retranscribeInner(sessionId: string, opts: { source: string; auto
   }
 
   const interviewerLines = assistant.map((m) => m.content);
-  const languages = sttLanguagesFor(s.interview.language);
+  const languages = sttLanguagesFor(s.interview.language, null, "hinglish");
   const extra = await loadVocabularySources(sessionId, organizationId);
   const questionTexts = (s.interview.questions ?? [])
     .slice()

@@ -303,6 +303,8 @@ export async function generateCodingTask(opts: {
   round1: Round1Context;
   hint: string;
   language: string;
+  /** Titles already saved for this interview. */
+  avoid?: string[];
 }): Promise<{ task: CodingTask | null; tokens: number }> {
   const id = normalizeLanguage(opts.language);
   const label = getLanguage(id)?.label ?? id;
@@ -310,17 +312,21 @@ export async function generateCodingTask(opts: {
     round1ContextPrompt(opts.round1),
     `Language: ${label} (id "${id}") — the starter code must be in this language.`,
     opts.hint.trim() ? `The panel asks for: ${clip(opts.hint, 600)}` : "Pick a task that fits the role and the candidate's level.",
+    opts.avoid?.length ? `Write a different task from these already saved: ${clip(opts.avoid.join("; "), 1_000)}` : "",
   ]
     .filter(Boolean)
     .join("\n\n");
   const { data, tokens } = await callJson<Record<string, unknown>>({
     organizationId: opts.organizationId,
     task: "generate",
-    maxTokens: 1500,
+    maxTokens: 4096,
     temperature: 0.6,
+    reasoningEffort: "low",
     system: GENERATE_SYSTEM,
     messages: [{ role: "user", content: user }],
-    signal: AbortSignal.timeout(45_000),
+    signal: AbortSignal.timeout(60_000),
+    maxRetries: 0,
+    attemptTimeoutMs: 25_000,
   });
   return { task: taskFromGenerated(data, id), tokens };
 }

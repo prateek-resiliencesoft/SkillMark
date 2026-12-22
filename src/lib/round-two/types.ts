@@ -108,6 +108,8 @@ export interface CopilotFlag {
 }
 
 export interface CopilotResult {
+  /** Direct reply to a panelist's question (only on "ask" runs). */
+  answer?: string;
   suggestions: CopilotSuggestion[];
   coveredQuestionIds: string[];
   liveSummary: string;
@@ -134,6 +136,49 @@ export interface TranscriptSegment {
   endMs?: number;
 }
 
+export type QuestionSource = "generated" | "unplanned";
+export type QaQuestionType = "technical" | "hr" | "behavioral" | "follow_up";
+export type QaAnswerStatus = "answered" | "partial" | "unanswered";
+export type QaConfidence = "high" | "medium" | "low";
+
+export interface RoundTwoReportQuestion {
+  id?: string;
+  question: string;
+  answerSummary: string;
+  score: number;
+  evidence?: string;
+  evidenceVerified?: boolean;
+  /** Round 1 parity (per-question highlights / improvements). */
+  highlights?: string[];
+  improvements?: string[];
+  /** Actual Q&A intelligence fields. */
+  askedBy?: string;
+  questionType?: QaQuestionType;
+  source?: QuestionSource;
+  linkedPlanId?: string | null;
+  answerStatus?: QaAnswerStatus;
+  confidence?: QaConfidence;
+  speakerUncertain?: boolean;
+  candidateAnswer?: string;
+  excluded?: boolean;
+}
+
+export interface PlannedQuestionTrack {
+  planId: string;
+  text: string;
+  status: "asked" | "asked_differently" | "not_asked";
+  matchedQuestionId?: string | null;
+}
+
+export interface QaOverview {
+  totalActual: number;
+  answered: number;
+  partial: number;
+  unanswered: number;
+  plannedAsked: number;
+  plannedTotal: number;
+}
+
 export interface RoundTwoReport {
   summary: string;
   recommendation: Recommendation;
@@ -141,16 +186,9 @@ export interface RoundTwoReport {
   overallScore: number;
   strengths: string[];
   concerns: string[];
-  questions: {
-    question: string;
-    answerSummary: string;
-    score: number;
-    evidence?: string;
-    evidenceVerified?: boolean;
-    /** Round 1 parity (per-question highlights / improvements). */
-    highlights?: string[];
-    improvements?: string[];
-  }[];
+  questions: RoundTwoReportQuestion[];
+  plannedQuestionTracking?: PlannedQuestionTrack[];
+  qaOverview?: QaOverview;
   round1Comparison: {
     consistency: "consistent" | "mixed" | "inconsistent" | "unknown";
     notes: string[];
@@ -349,7 +387,7 @@ export interface RoundTwoAiError {
 export function describeAiError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err ?? "error");
   if (/No LLM provider configured/i.test(msg)) return "No AI provider is configured. Add a key in Settings → AI.";
-  if (/quota|rate.?limit|429|exhausted/i.test(msg)) return "The AI provider is out of quota or rate-limited. Add a backup provider in Settings → AI.";
+  if (/quota|rate.?limit|429|exhausted/i.test(msg)) return "All AI keys are out of quota. Keys from one Google project share a limit: add another provider or enable billing in Settings → AI.";
   if (/401|403|api key|unauthori[sz]ed|permission/i.test(msg)) return "The AI provider rejected the API key. Check Settings → AI.";
   if (/abort|timeout|timed out/i.test(msg)) return "The AI took too long to answer. It will retry after the next answer.";
   return msg.length > 200 ? `${msg.slice(0, 200)}…` : msg;
@@ -450,6 +488,7 @@ export function normalizeCopilot(raw: unknown, planIds: string[]): CopilotResult
     ? o.coveredQuestionIds.map((x) => str(x, 40)).filter((x) => ids.has(x))
     : [];
   return {
+    ...(str(o.answer, 4000) && { answer: str(o.answer, 4000) }),
     suggestions,
     flags,
     coveredQuestionIds: covered,

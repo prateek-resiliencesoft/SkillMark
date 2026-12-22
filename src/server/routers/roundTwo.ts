@@ -4,7 +4,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { createLogger } from "@/lib/logger";
 import { admitParticipant, closeRoom, ensureRoom, listRoomIdentities, liveKitConfig, mintRoomToken, removeParticipant, sendToIdentities } from "@/lib/livekit";
-import { canControlBoards, checkSnapshot, normalizeTask } from "@/lib/round-two/boards";
+import { TASK_PROMPT_MAX, TASK_STARTER_MAX, canControlBoards, checkSnapshot, normalizeTask } from "@/lib/round-two/boards";
 import { deriveMaxRound } from "@/lib/round-two/round-filter";
 import { rescheduleMode } from "@/lib/round-two/reschedule";
 import {
@@ -18,10 +18,13 @@ import {
   normalizePlan,
   userIdentity,
   type CopilotResult,
+  describeAiError,
   type LiveScoring,
   type RoundTwoAiError,
   type Round1Context,
 } from "@/lib/round-two/types";
+import { panelSpeakerLabel } from "@/lib/round-two/speaker-names";
+import { computePlannedTracking, computeQaOverview, normalizeActualQuestions } from "@/lib/round-two/actual-qa";
 import { getSessionOverallScore, type SessionScoreInsights } from "@/lib/session-score";
 import { appBaseUrl } from "../batch-access";
 import {
@@ -64,6 +67,9 @@ import { formatApprovalNextRoundDetails, normalizeWhatsappPhone } from "@/lib/me
 import { sendNextRoundLinkWhatsapp, sendPanelInviteWhatsapp } from "../decline-rejection";
 import { approveRound1Silently } from "../rounds/round1-approval";
 import { hasProjectAccess, protectedProcedure, publicProcedure, router, getOrgMembership } from "../trpc";
+import { supabaseAdmin } from "@/lib/supabase/admin";
+import { pathBelongsToOrganization } from "@/lib/tenant-storage";
+import { FILES_BUCKET, signApplicationCv } from "../integrations/applications";
 import { randomUUID } from "node:crypto";
 import { signPanelGuestSession } from "@/lib/panel-guest-session";
 
@@ -441,6 +447,11 @@ async function onlyRoundTwoAttempts<T extends AttemptRow>(db: Db, candidateId: s
     }
   }
   return rows.filter((r) => !later.has(r.id));
+}
+
+function describeCodingTaskError(err: unknown): string {
+  const reason = describeAiError(err);
+  return /took too long/.test(reason) ? "it took too long to answer. Try again or type one." : reason;
 }
 
 export const roundTwoRouter = router({
@@ -846,7 +857,7 @@ export const roundTwoRouter = router({
   get: protectedProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
     const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
     const r = access.round;
-    const [{ data: candidate }, { data: participants }, { data: cards }] = await Promise.all([
+    const [{ data: candidateRow }, { data: participants }, { data: cards }] = await Promise.all([
       ctx.supabase.from("candidates").select('id, name, email, phone, "interviewId", "sessionId"').eq("id", r.candidateId).maybeSingle(),
       ctx.supabase
         .from("round_two_participants")
@@ -856,6 +867,30 @@ export const roundTwoRouter = router({
         .order("createdAt", { ascending: true }),
       ctx.supabase.from("round_two_scorecards").select("*").eq("roundTwoId", r.id),
     ]);
+    const fallbackCandidate =
+      !candidateRow && r.candidateId
+        ? (await supabaseAdmin.from("candidates").select("id, name").eq("id", r.candidateId).maybeSingle()).data
+        : null;
+    const candidate = (
+      candidateRow ??
+      (fallbackCandidate
+        ? {
+            id: fallbackCandidate.id as string,
+            name: (fallbackCandidate.name as string | null) ?? null,
+            email: null,
+            phone: null,
+            interviewId: null,
+            sessionId: null,
+          }
+        : null)
+    ) as {
+      id: string;
+      name: string | null;
+      email: string | null;
+      phone: string | null;
+      interviewId: string | null;
+      sessionId: string | null;
+    } | null;
     const mine = (cards ?? []).find((c) => c.userId === ctx.user.id) ?? null;
     const canSeeOthers = access.canManage && r.status === "ended" ? true : !!mine?.submittedAt;
     return {
@@ -891,18 +926,81 @@ export const roundTwoRouter = router({
     }
   }),
 
+  /** Candidate's CV for any panelist on this Round 2 (including external/guest panelists). */
+  candidateCv: protectedProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
+    const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
+    const r = access.round;
+    if (!r.candidateId) throw new TRPCError({ code: "NOT_FOUND", message: "No candidate linked to this round" });
+    const { data: c } = await supabaseAdmin
+      .from("candidates")
+      .select("id, profile, name")
+      .eq("id", r.candidateId)
+      .maybeSingle();
+    if (!c) throw new TRPCError({ code: "NOT_FOUND", message: "Candidate not found" });
+
+    const { data: appRows } = await supabaseAdmin
+      .from("applications")
+      .select("files")
+      .eq("candidateId", r.candidateId)
+      .order("createdAt", { ascending: false })
+      .limit(1);
+    const app = Array.isArray(appRows) ? appRows[0] : appRows;
+    if (app?.files) {
+      const signed = await signApplicationCv(
+        app.files as Record<string, { name: string; size: number; type: string; path: string }[]>,
+        r.organizationId,
+      );
+      if (signed) return { ...signed, markdown: null as string | null };
+    }
+
+    const profile = (c.profile ?? null) as {
+      cvPath?: string;
+      cvType?: string;
+      fileName?: string;
+      resumeMarkdown?: string;
+    } | null;
+
+    if (profile?.cvPath && pathBelongsToOrganization(profile.cvPath, r.organizationId)) {
+      const { data, error } = await supabaseAdmin.storage.from(FILES_BUCKET).createSignedUrl(profile.cvPath, 3600);
+      if (!error && data?.signedUrl) {
+        return {
+          name: profile.fileName || "resume",
+          url: data.signedUrl,
+          type: profile.cvType || "application/octet-stream",
+          markdown: null as string | null,
+        };
+      }
+    }
+
+    const markdown = profile?.resumeMarkdown?.trim() || (r.round1Context as { resumeMarkdown?: string } | null)?.resumeMarkdown?.trim();
+    if (markdown) {
+      return {
+        name: profile?.fileName || `${c.name || "candidate"}-resume.md`,
+        url: null as string | null,
+        type: "text/markdown",
+        markdown,
+      };
+    }
+
+    throw new TRPCError({ code: "NOT_FOUND", message: "No resume on file for this candidate" });
+  }),
+
   /** Live panel feed: transcript, latest copilot output, notes, style signals. */
   live: protectedProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
     const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
     const r = access.round;
-    const [{ data: segs }, { data: events }, { data: notes }, { data: aiMeta }] = await Promise.all([
+    const [{ data: segs }, { data: parts }, { data: events }, { data: notes }, { data: aiMeta }, { data: asks }] = await Promise.all([
       ctx.supabase
         .from("round_two_transcript")
-        .select('id, "speakerRole", "speakerName", text, "startMs", "endMs"')
+        .select('id, "speakerRole", "speakerName", "participantId", text, "startMs", "endMs"')
         .eq("roundTwoId", r.id)
         .order("startMs", { ascending: false })
         // Live UI: keep the payload small. Ended: the whole transcript (read-only view in the report).
         .limit(r.status === "ended" ? 3000 : 120),
+      ctx.supabase
+        .from("round_two_participants")
+        .select('"userId", name, email, role, status')
+        .eq("roundTwoId", r.id),
       ctx.supabase
         .from("round_two_ai_events")
         .select("id, kind, trigger, payload, \"createdAt\"")
@@ -924,9 +1022,26 @@ export const roundTwoRouter = router({
         .in("kind", ["scores", "error"])
         .order("createdAt", { ascending: false })
         .limit(10),
+      // Panel questions and answers: kept apart so automatic runs never push them out of the chat.
+      ctx.supabase
+        .from("round_two_ai_events")
+        .select("id, kind, trigger, payload, \"createdAt\"")
+        .eq("roundTwoId", r.id)
+        .eq("kind", "suggestions")
+        .eq("trigger", "ask")
+        .order("createdAt", { ascending: false })
+        .limit(100),
     ]);
     // Speech-time order (rows arrive out of order from the agent and the per-track part STT).
-    const transcript = [...(segs ?? [])].sort(compareBySpeechTime);
+    const transcript = [...(segs ?? [])]
+      .map((s) => ({
+        ...s,
+        speakerName:
+          s.speakerRole === "candidate"
+            ? "Candidate"
+            : panelSpeakerLabel(parts ?? [], s.participantId as string | null, s.speakerName as string | null),
+      }))
+      .sort(compareBySpeechTime);
     const notesAsc = [...(notes ?? [])].reverse();
     const latestScores = (aiMeta ?? []).find((e) => e.kind === "scores");
     const latestSuggestionAt = (events ?? [])[0]?.createdAt as string | undefined;
@@ -963,6 +1078,12 @@ export const roundTwoRouter = router({
       transcriptEmptyHint:
         r.status === "live" && transcript.length === 0 ? await liveTranscriptEmptyHint(r.organizationId) : null,
       copilot,
+      copilotChat: (asks ?? [])
+        .map((e) => {
+          const p = e.payload as CopilotResult & { ask?: { text: string; by: string } | null };
+          return { id: e.id as string, createdAt: e.createdAt as string, ask: p.ask ?? null, answer: p.answer ?? null, suggestions: p.suggestions ?? [] };
+        })
+        .reverse(),
       flags: copilot.flatMap((c) => c.flags ?? []),
       liveScores: latestScores ? { ...(latestScores.payload as LiveScoring), at: latestScores.createdAt as string } : null,
       liveScoringEnabled: liveScoringEnabled(),
@@ -1629,6 +1750,63 @@ export const roundTwoRouter = router({
     }
   }),
 
+  /** Questions the panel saved for later in this interview, oldest first. */
+  savedTasks: protectedProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
+    const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
+    if (!canControlBoards(access.role)) throw new TRPCError({ code: "FORBIDDEN", message: "Observers can't see saved questions" });
+    const { data, error } = await ctx.supabase
+      .from("round_two_saved_tasks")
+      .select("id, task")
+      .eq("roundTwoId", access.round.id)
+      .order("createdAt", { ascending: true })
+      .limit(50);
+    if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+    return (data ?? []).flatMap((row) => {
+      const task = normalizeTask(row.task);
+      return task ? [{ savedId: row.id as string, task }] : [];
+    });
+  }),
+
+  saveTask: protectedProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        task: z.object({
+          kind: z.enum(["coding", "whiteboard"]).default("coding"),
+          source: z.enum(["bank", "typed", "ai"]),
+          title: z.string().max(200).optional(),
+          prompt: z.string().min(1).max(TASK_PROMPT_MAX),
+          language: z.string().max(32).optional(),
+          starter: z.string().max(TASK_STARTER_MAX).nullish(),
+        }),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
+      if (!canControlBoards(access.role)) throw new TRPCError({ code: "FORBIDDEN", message: "Observers can't save questions" });
+      const task = normalizeTask(input.task);
+      if (!task) throw new TRPCError({ code: "BAD_REQUEST", message: "Write the question first" });
+      const { error } = await ctx.supabase
+        .from("round_two_saved_tasks")
+        .insert({ roundTwoId: access.round.id, task, createdBy: ctx.user.id });
+      if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+      return { ok: true };
+    }),
+
+  removeSavedTask: protectedProcedure
+    .input(z.object({ id: z.string(), savedId: z.string().uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
+      if (!canControlBoards(access.role)) throw new TRPCError({ code: "FORBIDDEN", message: "Observers can't remove saved questions" });
+      const { error } = await ctx.supabase
+        .from("round_two_saved_tasks")
+        .delete()
+        .eq("id", input.savedId)
+        .eq("roundTwoId", access.round.id);
+      if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+      return { ok: true };
+    }),
+
   /** AI-written coding task (org question-generation routing). Not shown to the candidate until the panel uses it. */
   generateCodingTask: protectedProcedure
     .input(z.object({ id: z.string(), hint: z.string().max(600).default(""), language: z.string().max(32).default("python") }))
@@ -1636,6 +1814,7 @@ export const roundTwoRouter = router({
       const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
       if (!canControlBoards(access.role)) throw new TRPCError({ code: "FORBIDDEN", message: "Observers can't generate coding tasks" });
       const r = access.round;
+      const { data: saved } = await ctx.supabase.from("round_two_saved_tasks").select("task").eq("roundTwoId", r.id).limit(20);
       let out: Awaited<ReturnType<typeof generateCodingTask>>;
       try {
         out = await generateCodingTask({
@@ -1643,10 +1822,11 @@ export const roundTwoRouter = router({
           round1: (r.round1Context ?? {}) as Round1Context,
           hint: input.hint,
           language: input.language,
+          avoid: (saved ?? []).flatMap((row) => normalizeTask(row.task)?.title ?? []),
         });
       } catch (err) {
         log.warn("coding task generation failed", r.id, err instanceof Error ? err.message : err);
-        throw new TRPCError({ code: "BAD_REQUEST", message: "The AI could not write a task right now. Try again or type one." });
+        throw new TRPCError({ code: "BAD_REQUEST", message: `The AI could not write a task: ${describeCodingTaskError(err)}` });
       }
       if (out.tokens) {
         await ctx.supabase
@@ -1895,4 +2075,63 @@ export const roundTwoRouter = router({
     void runRoundTwoReport(input.id);
     return { ok: true };
   }),
+
+  /** Save human-corrected Actual Q&A records and optionally regenerate scores from them. */
+  updateActualQuestions: protectedProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        regenerate: z.boolean().default(true),
+        questions: z
+          .array(
+            z.object({
+              id: z.string().optional(),
+              question: z.string().trim().min(1).max(2000),
+              askedBy: z.string().trim().max(120).optional(),
+              questionType: z.enum(["technical", "hr", "behavioral", "follow_up"]).optional(),
+              source: z.enum(["generated", "unplanned"]).optional(),
+              linkedPlanId: z.string().nullable().optional(),
+              candidateAnswer: z.string().max(10000).optional(),
+              answerSummary: z.string().max(5000).optional(),
+              answerStatus: z.enum(["answered", "partial", "unanswered"]).optional(),
+              confidence: z.enum(["high", "medium", "low"]).optional(),
+              speakerUncertain: z.boolean().optional(),
+              excluded: z.boolean().optional(),
+              score: z.number().min(0).max(10).optional(),
+              evidence: z.string().max(2000).optional(),
+              highlights: z.array(z.string()).max(3).optional(),
+              improvements: z.array(z.string()).max(3).optional(),
+            }),
+          )
+          .max(40),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
+      assertCanManage(access);
+      if (access.round.status !== "ended") throw new TRPCError({ code: "BAD_REQUEST", message: "Interview hasn't ended" });
+      const currentReport = (access.round.report ?? {}) as Record<string, unknown>;
+      const plan = normalizePlan(access.round.questionPlan);
+      const normalized = normalizeActualQuestions(input.questions, plan);
+      const plannedQuestionTracking = computePlannedTracking(plan, normalized);
+      const qaOverview = computeQaOverview(normalized, plannedQuestionTracking);
+      const nextReport = {
+        ...currentReport,
+        questions: normalized,
+        plannedQuestionTracking,
+        qaOverview,
+      };
+      await ctx.supabase
+        .from("round_two_interviews")
+        .update({
+          report: nextReport,
+          ...(input.regenerate ? { reportStatus: "pending", reportAttempts: 0 } : {}),
+          updatedAt: new Date().toISOString(),
+        })
+        .eq("id", input.id);
+      if (input.regenerate) {
+        void runRoundTwoReport(input.id, { preserveQa: true });
+      }
+      return { ok: true, qaOverview };
+    }),
 });

@@ -409,6 +409,14 @@ export class FailoverProvider implements LLMProvider {
       params.signal?.throwIfAborted(); // budget spent: don't start another key
       const e = this.chain[i];
       this.last = e;
+      // Per-attempt limit only while a backup remains; the last entry gets the rest of the deadline.
+      const attemptTimeout =
+        params.attemptTimeoutMs && i < this.chain.length - 1 ? AbortSignal.timeout(params.attemptTimeoutMs) : null;
+      const signal = attemptTimeout
+        ? params.signal
+          ? AbortSignal.any([params.signal, attemptTimeout])
+          : attemptTimeout
+        : params.signal;
       try {
         const model = this.modelForEntry(i, params.model);
         const res = await tracedGenerate(
@@ -421,7 +429,7 @@ export class FailoverProvider implements LLMProvider {
             attempt: i + 1,
           },
           params,
-          () => e.provider.generateResponse({ ...params, model }),
+          () => e.provider.generateResponse({ ...params, signal, model }),
         );
         this.served = { provider: e.provider.id, source: e.source, keyIndex: e.keyIndex, failover: i > 0 };
         const usedModel = res.model || model;
@@ -443,7 +451,7 @@ export class FailoverProvider implements LLMProvider {
         if (params.signal?.aborted) throw err;
         sawQuota ||= isQuotaError(err);
         onlyQuotaOrAuth &&= isQuotaError(err) || isAuthError(err);
-        if (!shouldFailover(err)) throw err;
+        if (!attemptTimeout?.aborted && !shouldFailover(err)) throw err;
         if (i === this.chain.length - 1) throw this.allFailed(err, sawQuota, onlyQuotaOrAuth);
         log.warn(
           `${e.provider.id} (${e.source} key #${e.keyIndex + 1}) failed (${(err as { status?: number })?.status ?? "err"}): ${failureText(err)} — trying next`,
