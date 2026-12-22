@@ -18,6 +18,7 @@ import {
   normalizePlan,
   userIdentity,
   type CopilotResult,
+  describeAiError,
   type LiveScoring,
   type RoundTwoAiError,
   type Round1Context,
@@ -446,6 +447,11 @@ async function onlyRoundTwoAttempts<T extends AttemptRow>(db: Db, candidateId: s
     }
   }
   return rows.filter((r) => !later.has(r.id));
+}
+
+function describeCodingTaskError(err: unknown): string {
+  const reason = describeAiError(err);
+  return /took too long/.test(reason) ? "it took too long to answer. Try again or type one." : reason;
 }
 
 export const roundTwoRouter = router({
@@ -983,7 +989,7 @@ export const roundTwoRouter = router({
   live: protectedProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
     const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
     const r = access.round;
-    const [{ data: segs }, { data: parts }, { data: events }, { data: notes }, { data: aiMeta }] = await Promise.all([
+    const [{ data: segs }, { data: parts }, { data: events }, { data: notes }, { data: aiMeta }, { data: asks }] = await Promise.all([
       ctx.supabase
         .from("round_two_transcript")
         .select('id, "speakerRole", "speakerName", "participantId", text, "startMs", "endMs"')
@@ -1016,6 +1022,15 @@ export const roundTwoRouter = router({
         .in("kind", ["scores", "error"])
         .order("createdAt", { ascending: false })
         .limit(10),
+      // Panel questions and answers: kept apart so automatic runs never push them out of the chat.
+      ctx.supabase
+        .from("round_two_ai_events")
+        .select("id, kind, trigger, payload, \"createdAt\"")
+        .eq("roundTwoId", r.id)
+        .eq("kind", "suggestions")
+        .eq("trigger", "ask")
+        .order("createdAt", { ascending: false })
+        .limit(100),
     ]);
     // Speech-time order (rows arrive out of order from the agent and the per-track part STT).
     const transcript = [...(segs ?? [])]
@@ -1063,6 +1078,12 @@ export const roundTwoRouter = router({
       transcriptEmptyHint:
         r.status === "live" && transcript.length === 0 ? await liveTranscriptEmptyHint(r.organizationId) : null,
       copilot,
+      copilotChat: (asks ?? [])
+        .map((e) => {
+          const p = e.payload as CopilotResult & { ask?: { text: string; by: string } | null };
+          return { id: e.id as string, createdAt: e.createdAt as string, ask: p.ask ?? null, answer: p.answer ?? null, suggestions: p.suggestions ?? [] };
+        })
+        .reverse(),
       flags: copilot.flatMap((c) => c.flags ?? []),
       liveScores: latestScores ? { ...(latestScores.payload as LiveScoring), at: latestScores.createdAt as string } : null,
       liveScoringEnabled: liveScoringEnabled(),
@@ -1746,7 +1767,7 @@ export const roundTwoRouter = router({
         });
       } catch (err) {
         log.warn("coding task generation failed", r.id, err instanceof Error ? err.message : err);
-        throw new TRPCError({ code: "BAD_REQUEST", message: "The AI could not write a task right now. Try again or type one." });
+        throw new TRPCError({ code: "BAD_REQUEST", message: `The AI could not write a task: ${describeCodingTaskError(err)}` });
       }
       if (out.tokens) {
         await ctx.supabase

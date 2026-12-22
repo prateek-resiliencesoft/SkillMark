@@ -316,12 +316,14 @@ export async function generateCodingTask(opts: {
   const { data, tokens } = await callJson<Record<string, unknown>>({
     organizationId: opts.organizationId,
     task: "generate",
-    maxTokens: 1500,
+    maxTokens: 4096,
     temperature: 0.6,
     reasoningEffort: "low",
     system: GENERATE_SYSTEM,
     messages: [{ role: "user", content: user }],
     signal: AbortSignal.timeout(60_000),
+    maxRetries: 0,
+    attemptTimeoutMs: 25_000,
   });
   return { task: taskFromGenerated(data, id), tokens };
 }

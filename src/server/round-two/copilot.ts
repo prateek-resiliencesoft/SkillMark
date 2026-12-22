@@ -25,8 +25,8 @@ const log = createLogger("round-two/copilot");
 
 /** Total LLM tokens one round 2 may spend on live copilot calls. */
 const TOKEN_BUDGET = Number(process.env.ROUND2_AI_TOKEN_BUDGET) || 250_000;
-/** Minimum gap between automatic (turn-triggered) runs per room. Keep short so the panel feels live. */
-const MIN_TURN_GAP_MS = Number(process.env.ROUND2_COPILOT_MIN_GAP_MS) || 3_000;
+/** Minimum gap between automatic (turn-triggered) runs per room; free AI quotas are small. Ask / Refresh are not limited. */
+const MIN_TURN_GAP_MS = Number(process.env.ROUND2_COPILOT_MIN_GAP_MS) || 30_000;
 /** Wait for the speaker to finish before kicking the model. */
 const TURN_DEBOUNCE_MS = Number(process.env.ROUND2_COPILOT_DEBOUNCE_MS) || 800;
 type Trigger = "turn" | "manual" | "ask";
@@ -49,7 +49,8 @@ state.budgetNoted ??= new Set();
 const SYSTEM = `You are a silent side-by-side copilot for a human interview panel in a live round 2.
 The candidate cannot see you. Listen to BOTH interviewer and candidate lines in the transcript.
 Produce JSON:
-{"reasoning": string (2-4 short "- " bullets: what you heard and why these suggestions),
+{"answer": string? (ONLY when an interviewer asks you a question: reply to that question directly and helpfully, like a chat assistant; plain text, short paragraphs or "- " bullets, <= 200 words; omit otherwise),
+ "reasoning": string (2-4 short "- " bullets: what you heard and why these suggestions),
  "answerCheck": {
    "question": string (latest interviewer question — paraphrase cleanly),
    "answerSummary": string (1-3 sentences: how the candidate replied — substance, clarity, confidence),
@@ -89,6 +90,8 @@ const State = Annotation.Root({
   /** Latest code in the shared editor (empty when no coding task ran). */
   codeText: Annotation<string>(),
   priorClaims: Annotation<GroundedClaim[]>(),
+  /** Earlier panel questions and the copilot's replies, oldest first. */
+  priorChat: Annotation<string[]>(),
   /** Questions the copilot already suggested in earlier runs (never offer them again). */
   priorSuggestions: Annotation<string[]>(),
   newText: Annotation<string>(),
@@ -135,6 +138,12 @@ function buildGraph() {
         .map((x) => (typeof x?.question === "string" ? x.question : ""))
         .filter(Boolean),
     );
+    const priorChat = (events ?? [])
+      .map((e) => e.payload as { ask?: { text: string; by: string } | null; answer?: string })
+      .filter((p) => p?.ask)
+      .slice(0, 5)
+      .reverse()
+      .map((p) => `${p.ask!.by}: ${clip(p.ask!.text, 300)}\nYou: ${clip(p.answer, 600) || "(no reply)"}`);
     const notesText = (notes ?? [])
       .reverse()
       .map((n) => `${n.authorName || "Panel"}: ${clip(n.body as string, 500)}`)
@@ -147,6 +156,7 @@ function buildGraph() {
       notesText,
       priorClaims,
       priorSuggestions,
+      priorChat,
       newText: fresh.map((x) => x.text).join("\n"),
       newUpTo: fresh.length ? fresh[fresh.length - 1].startMs : minedUpTo,
     };
@@ -169,6 +179,7 @@ function buildGraph() {
           ? `Questions you already suggested earlier (do NOT suggest these or close rephrasings again; move on to something new):\n${[...new Set(s.priorSuggestions)].slice(0, 20).map((q) => `- ${clip(q, 200)}`).join("\n")}`
           : "",
         `Live transcript (latest last):\n${clip(transcript, 14_000) || "(nothing said yet)"}`,
+        s.ask && s.priorChat.length ? `Your earlier chat with the panel:\n${s.priorChat.join("\n")}` : "",
         s.ask ? `The interviewer ${s.ask.by} asks you: ${s.ask.text}` : "Suggest what to ask next.",
       ]
         .filter(Boolean)
@@ -183,6 +194,8 @@ function buildGraph() {
         system: SYSTEM,
         messages: [{ role: "user", content: user }],
         signal: ctx.signal ?? AbortSignal.timeout(45_000),
+        maxRetries: 0,
+        attemptTimeoutMs: 18_000,
       });
       if (typeof data.reasoning === "string") ctx.think(clip(data.reasoning, 1500));
       const result = normalizeCopilot(data, s.plan.map((q) => q.id));
@@ -229,8 +242,13 @@ export async function runCopilot(
   trigger: Trigger,
   ask?: { text: string; by: string },
 ): Promise<CopilotOutcome> {
-  if (state.running.has(roundTwoId)) return { ok: false, reason: "busy", message: "The copilot is already working on the last answer." };
-  state.running.add(roundTwoId);
+  // A panelist's question must not be refused because an automatic run is in progress.
+  const runKey = trigger === "ask" ? `${roundTwoId}:ask` : roundTwoId;
+  if (state.running.has(runKey)) {
+    const message = trigger === "ask" ? "The copilot is still answering the last question." : "The copilot is already working on the last answer.";
+    return { ok: false, reason: "busy", message };
+  }
+  state.running.add(runKey);
   try {
     const { data: round } = await supabaseAdmin
       .from("round_two_interviews")
@@ -271,6 +289,7 @@ export async function runCopilot(
         codeText: await latestCodeContext(roundTwoId).catch(() => ""),
         priorClaims: [],
         priorSuggestions: [],
+        priorChat: [],
         newText: "",
         newUpTo: -1,
         claims: [],
@@ -310,7 +329,7 @@ export async function runCopilot(
     return { ok: false, reason: "error", message: await recordAiError(roundTwoId, "copilot", err, trigger) };
   } finally {
     state.lastRun.set(roundTwoId, Date.now());
-    state.running.delete(roundTwoId);
+    state.running.delete(runKey);
   }
 }
 

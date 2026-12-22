@@ -22,6 +22,8 @@ export async function callJson<T = Record<string, unknown>>(opts: {
   temperature?: number;
   reasoningEffort?: "low";
   signal?: AbortSignal;
+  maxRetries?: number;
+  attemptTimeoutMs?: number;
 }): Promise<JsonCallResult<T>> {
   const provider = await resolveProvider({
     organizationId: opts.organizationId,
@@ -36,6 +38,8 @@ export async function callJson<T = Record<string, unknown>>(opts: {
     reasoningEffort: opts.reasoningEffort,
     jsonMode: true,
     signal: opts.signal,
+    maxRetries: opts.maxRetries,
+    attemptTimeoutMs: opts.attemptTimeoutMs,
   });
   return { data: extractJson<T>(res.content), tokens: res.usage?.totalTokens ?? 0, raw: res.content };
 }
