@@ -215,7 +215,7 @@ export function PanelSidebar({
           {tab === "chat" && <PanelEntryTab roundTwoId={roundTwoId} live={live} kind="chat" />}
           {tab === "round1" && <Round1Tab ctx={round1} />}
           {tab === "cv" && (
-            <CvTab ctx={round1} candidateId={candidateId} candidateName={candidateName} />
+            <CvTab roundTwoId={roundTwoId} ctx={round1} candidateId={candidateId} candidateName={candidateName} />
           )}
           {tab === "compare" && <CompareTab live={live} />}
           {tab === "notes" && <PanelEntryTab roundTwoId={roundTwoId} live={live} kind="note" />}
@@ -655,7 +655,7 @@ function TranscriptTab({ live }: { live: LiveData | undefined }) {
           >
             <div className="mb-0.5 flex items-baseline gap-1.5">
               <span className={cn("text-xs font-semibold", isCandidate ? "text-primary" : "text-foreground")}>
-                {isCandidate ? "Candidate" : (s.speakerName as string) || "Interviewer"}
+                {isCandidate ? "Candidate" : (s.speakerName as string) || "Panelist"}
               </span>
               <span className="text-[10px] tabular-nums text-muted-foreground">
                 {formatOffset(s.startMs as number)}
@@ -746,15 +746,17 @@ function Round1Tab({ ctx }: { ctx: Round1Context }) {
 }
 
 function CvTab({
+  roundTwoId,
   ctx,
   candidateId,
   candidateName,
 }: {
+  roundTwoId: string;
   ctx: Round1Context;
   candidateId?: string | null;
   candidateName?: string | null;
 }) {
-  // Same viewer as session "Show CV" (PDF / image / markdown via resumeAccess).
+  // Same viewer as session "Show CV" (PDF / image / markdown via roundTwo.candidateCv so outside panelists can view it too).
   if (candidateId) {
     return (
       <div className="-m-3 flex h-[min(70vh,720px)] min-h-[320px] flex-col overflow-hidden">
@@ -775,6 +777,7 @@ function CvTab({
             key={candidateId}
             candidateId={candidateId}
             candidateName={candidateName}
+            roundTwoId={roundTwoId}
             showClose={false}
           />
         </div>
@@ -856,7 +859,7 @@ function PanelEntryTab({
   const utils = trpc.useUtils();
   const { toast } = useToast();
   const [body, setBody] = useState("");
-  const [isPrivate, setPrivate] = useState(false);
+  const [noteScope, setNoteScope] = useState<"private" | "shared">("private");
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const add = trpc.roundTwo.addNote.useMutation({
     onSuccess: () => {
@@ -865,18 +868,56 @@ function PanelEntryTab({
     },
     onError: (err) => toast({ title: kind === "chat" ? "Couldn't send" : "Couldn't save", description: err.message, variant: "destructive" }),
   });
-  const items = (live?.notes ?? []).filter((n) => n.kind === kind);
+  const items = (live?.notes ?? []).filter(
+    (n) => n.kind === kind && (kind === "chat" || (n.visibility ?? "shared") === noteScope),
+  );
   useEffect(() => {
     if (kind === "chat") bottomRef.current?.scrollIntoView({ block: "end" });
   }, [kind, items.length]);
 
+  const submit = () => {
+    if (!body.trim() || add.isLoading) return;
+    add.mutate({
+      id: roundTwoId,
+      body: body.trim(),
+      visibility: kind === "chat" ? "shared" : noteScope,
+      kind,
+    });
+  };
+
   return (
     <div className="flex h-full flex-col gap-3">
+      {kind === "note" && (
+        <div className="flex gap-1 rounded-lg bg-muted p-1" role="tablist" aria-label="Note scope">
+          {(
+            [
+              ["private", "My notes"],
+              ["shared", "Shared notes"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={noteScope === value}
+              onClick={() => setNoteScope(value)}
+              className={cn(
+                "flex-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors",
+                noteScope === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="flex-1 space-y-2">
         {items.length === 0 && (
           <p className="rounded-xl border border-dashed p-4 text-center text-xs text-muted-foreground">
             {kind === "note"
-              ? "Timestamped notes feed the copilot and final report."
+              ? noteScope === "private"
+                ? "Your private notes. Only you can see these."
+                : "Shared panel notes feed the copilot and final report."
               : "Chat privately with other interviewers during the call. Candidate never sees this."}
           </p>
         )}
@@ -907,42 +948,24 @@ function PanelEntryTab({
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && body.trim()) {
               e.preventDefault();
-              add.mutate({
-                id: roundTwoId,
-                body: body.trim(),
-                visibility: kind === "chat" ? "shared" : isPrivate ? "private" : "shared",
-                kind,
-              });
+              submit();
             }
           }}
           rows={2}
           className="text-sm"
           placeholder={
             kind === "note"
-              ? "Observation, e.g. 'Hesitated on scaling'"
+              ? noteScope === "private"
+                ? "Private note (only visible to you)…"
+                : "Shared observation, e.g. 'Hesitated on scaling'…"
               : "Message the panel…"
           }
         />
         <div className="flex items-center justify-between">
-          {kind === "note" ? (
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Checkbox checked={isPrivate} onCheckedChange={(v) => setPrivate(v === true)} /> Private
-            </label>
-          ) : (
-            <span className="text-[11px] text-muted-foreground">Panel only</span>
-          )}
-          <Button
-            size="sm"
-            disabled={!body.trim() || add.isLoading}
-            onClick={() =>
-              add.mutate({
-                id: roundTwoId,
-                body: body.trim(),
-                visibility: kind === "chat" ? "shared" : isPrivate ? "private" : "shared",
-                kind,
-              })
-            }
-          >
+          <span className="text-[11px] text-muted-foreground">
+            {kind === "note" ? (noteScope === "private" ? "Only you" : "Visible to panel & report") : "Panel only"}
+          </span>
+          <Button size="sm" disabled={!body.trim() || add.isLoading} onClick={submit}>
             {kind === "note" ? "Add note" : "Send"}
           </Button>
         </div>

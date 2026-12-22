@@ -448,7 +448,7 @@ function CandidateRoom({ choices, linkToken }: { choices: LocalUserChoices; link
             remoteWhiteboard={boards.remoteWhiteboard}
             roundTwo={{ token: linkToken }}
             controls={controls}
-            className={`min-h-0 ${mobileTab === "workspace" ? "flex-1" : "hidden lg:block"}`}
+            className={`min-h-0 ${mobileTab === "workspace" ? "flex-1" : "hidden lg:flex"}`}
           />
         </div>
         <div className="shrink-0 lg:hidden">

@@ -54,11 +54,16 @@ function saveBlob(blob: Blob, fileName: string) {
 }
 
 /** Resolves the candidate's resume (signed URL → bytes) and prepares it for in-page viewing. */
-function useCvDocument(candidateId: string) {
-  const access = trpc.candidate.resumeAccess.useQuery(
+function useCvDocument(candidateId: string, roundTwoId?: string) {
+  const candidateAccess = trpc.candidate.resumeAccess.useQuery(
     { candidateId },
-    { retry: false, refetchOnWindowFocus: false, staleTime: 30 * 60 * 1000 },
+    { enabled: !roundTwoId, retry: false, refetchOnWindowFocus: false, staleTime: 30 * 60 * 1000 },
   );
+  const roundTwoAccess = trpc.roundTwo.candidateCv.useQuery(
+    { id: roundTwoId ?? "" },
+    { enabled: !!roundTwoId, retry: false, refetchOnWindowFocus: false, staleTime: 30 * 60 * 1000 },
+  );
+  const access = roundTwoId ? roundTwoAccess : candidateAccess;
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const data = access.data;
   const accessError = access.error?.message ?? null;
@@ -228,17 +233,20 @@ function PdfPage({
 export function CvViewerPanel({
   candidateId,
   candidateName,
+  roundTwoId,
   onClose,
   showClose = true,
 }: {
   candidateId: string;
   candidateName?: string | null;
+  /** When inside Round 2, uses roundTwo.candidateCv so external/guest panelists can view the CV too. */
+  roundTwoId?: string;
   /** Omit or no-op when embedded (e.g. Round 2 CV tab). */
   onClose?: () => void;
   /** Hide the header close button when embedded in a tab. Default true. */
   showClose?: boolean;
 }) {
-  const { state, name } = useCvDocument(candidateId);
+  const { state, name } = useCvDocument(candidateId, roundTwoId);
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [page, setPage] = useState(1);

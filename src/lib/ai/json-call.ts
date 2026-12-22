@@ -20,6 +20,7 @@ export async function callJson<T = Record<string, unknown>>(opts: {
   messages: LLMMessage[];
   maxTokens?: number;
   temperature?: number;
+  reasoningEffort?: "low";
   signal?: AbortSignal;
 }): Promise<JsonCallResult<T>> {
   const provider = await resolveProvider({
@@ -32,6 +33,7 @@ export async function callJson<T = Record<string, unknown>>(opts: {
     messages: [{ role: "system", content: opts.system }, ...opts.messages],
     maxTokens: opts.maxTokens ?? 1500,
     temperature: opts.temperature ?? 0.4,
+    reasoningEffort: opts.reasoningEffort,
     jsonMode: true,
     signal: opts.signal,
   });

@@ -1,6 +1,7 @@
 "use client";
 
 import { ExpandableText, ScoreChip, ScoreGauge } from "@/components/report/report-visuals";
+import { ActualQaEditor } from "@/components/round-two/actual-qa-editor";
 import { EditableCombinedMarks } from "@/components/round-two/editable-combined-marks";
 import { PanelVsAi } from "@/components/round-two/scorecard-panel";
 import { RecommendationBadge } from "@/components/round-two/status-badge";
@@ -250,6 +251,8 @@ export function RoundTwoReportView({
   const summaryBullets = useMemo(() => toBullets(report.summary, 4), [report.summary]);
 
   const [openQuestions, setOpenQuestions] = useState<Record<number, boolean>>({ 0: true });
+  const [editingQa, setEditingQa] = useState(false);
+  const [showPlanned, setShowPlanned] = useState(false);
   const allOpen = report.questions.length > 0 && report.questions.every((_, i) => openQuestions[i]);
   const toggleQuestion = (idx: number) =>
     setOpenQuestions((prev) => ({ ...prev, [idx]: !prev[idx] }));
@@ -544,26 +547,49 @@ export function RoundTwoReportView({
         </div>
       )}
 
-      {/* Question by question — collapsible rows with score chips & verified quotes like Round 1 */}
-      {report.questions.length > 0 && (
+      {/* Question by question — actual Q&A tracking, planned-vs-actual, and human review */}
+      {(report.questions.length > 0 || (report.plannedQuestionTracking?.length ?? 0) > 0) && (
         <Card>
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2 text-base">
                 <HelpCircle className="h-4 w-4 text-primary" aria-hidden />
-                Questions
+                Actual Questions &amp; Answers
                 <Badge variant="secondary" className="font-normal tabular-nums">
-                  {report.questions.length}
+                  {report.questions.filter((q) => !q.excluded).length}
                 </Badge>
               </CardTitle>
-              <div className="flex flex-wrap items-center gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {report.qaOverview && (
+                  <span className="rounded-full border bg-muted/40 px-2.5 py-0.5 text-muted-foreground tabular-nums">
+                    {report.qaOverview.answered} answered · {report.qaOverview.partial} partial · {report.qaOverview.unanswered} unanswered
+                  </span>
+                )}
                 {report.evidenceCheck && report.evidenceCheck.verified + report.evidenceCheck.unverified > 0 && (
                   <span className="inline-flex items-center gap-1 rounded-full border bg-muted/40 px-2.5 py-0.5 text-muted-foreground tabular-nums">
                     <FileCheck2 className="h-3 w-3 text-primary" aria-hidden />
                     {report.evidenceCheck.verified} of {report.evidenceCheck.verified + report.evidenceCheck.unverified} quotes found in the transcript
                   </span>
                 )}
-                {report.questions.length > 1 && (
+                {!!report.plannedQuestionTracking?.length && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPlanned((v) => !v)}
+                    className="rounded-sm font-medium text-muted-foreground hover:text-foreground hover:underline"
+                  >
+                    {showPlanned ? "Hide planned" : `Planned (${report.qaOverview?.plannedAsked ?? 0}/${report.plannedQuestionTracking.length} asked)`}
+                  </button>
+                )}
+                {roundTwoId && canEditMarks && !editingQa && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingQa(true)}
+                    className="rounded-sm font-medium text-primary hover:underline"
+                  >
+                    Edit Q&amp;A
+                  </button>
+                )}
+                {report.questions.length > 1 && !editingQa && (
                   <button
                     type="button"
                     onClick={toggleAllQuestions}
@@ -575,11 +601,37 @@ export function RoundTwoReportView({
               </div>
             </div>
           </CardHeader>
-          <CardContent className="space-y-2">
-            {report.questions.map((q, i) => {
+          <CardContent className="space-y-3">
+            {showPlanned && report.plannedQuestionTracking && (
+              <div className="rounded-lg border bg-muted/20 p-3">
+                <div className="mb-2 text-xs font-semibold">Planned question tracking (unasked questions never affect scores)</div>
+                <div className="space-y-1.5">
+                  {report.plannedQuestionTracking.map((p) => (
+                    <div key={p.planId} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="min-w-0 flex-1 text-muted-foreground">{p.text}</span>
+                      <Badge
+                        variant={p.status === "not_asked" ? "outline" : "secondary"}
+                        className="shrink-0 capitalize"
+                      >
+                        {p.status.replace("_", " ")}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {editingQa && roundTwoId ? (
+              <ActualQaEditor
+                roundTwoId={roundTwoId}
+                initial={report.questions}
+                onDone={() => setEditingQa(false)}
+              />
+            ) : (
+            <div className="space-y-2">
+            {report.questions.filter((q) => !q.excluded).map((q, i) => {
               const isOpen = !!openQuestions[i];
               return (
-                <div key={i} className="overflow-hidden rounded-lg border">
+                <div key={q.id || i} className="overflow-hidden rounded-lg border">
                   <button
                     type="button"
                     onClick={() => toggleQuestion(i)}
@@ -589,6 +641,29 @@ export function RoundTwoReportView({
                     <span className="min-w-0 flex-1 text-sm font-medium">
                       <span className="mr-1.5 text-muted-foreground tabular-nums">Q{i + 1}.</span>
                       {q.question}
+                      <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-normal text-muted-foreground">
+                        {q.askedBy && <span>Asked by: {q.askedBy}</span>}
+                        {q.questionType && (
+                          <Badge variant="outline" className="px-1.5 py-0 text-[10px] capitalize">
+                            {q.questionType.replace("_", "-")}
+                          </Badge>
+                        )}
+                        {q.source && (
+                          <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                            {q.source === "generated" ? "AI generated" : "Unplanned"}
+                          </Badge>
+                        )}
+                        {q.answerStatus && (
+                          <Badge
+                            variant={q.answerStatus === "unanswered" ? "destructive" : "outline"}
+                            className="px-1.5 py-0 text-[10px] capitalize"
+                          >
+                            {q.answerStatus}
+                          </Badge>
+                        )}
+                        {q.confidence && <span>Confidence: {q.confidence}</span>}
+                        {q.speakerUncertain && <span className="text-amber-600">Speaker uncertain</span>}
+                      </span>
                     </span>
                     <ScoreChip score={Number(q.score.toFixed(1))} />
                     <ChevronDown
@@ -598,6 +673,12 @@ export function RoundTwoReportView({
                   </button>
                   {isOpen && (
                     <div className="space-y-3 border-t bg-muted/20 px-4 py-3">
+                      {q.candidateAnswer && (
+                        <div className="rounded-md border bg-background p-2.5 text-xs">
+                          <div className="mb-1 font-semibold text-foreground/80">Candidate answer</div>
+                          <p className="whitespace-pre-wrap text-muted-foreground">{q.candidateAnswer}</p>
+                        </div>
+                      )}
                       <p className="text-sm leading-relaxed text-muted-foreground">{q.answerSummary}</p>
                       {(q.highlights?.length || q.improvements?.length) ? (
                         <div className="grid gap-3 sm:grid-cols-2">
@@ -639,6 +720,8 @@ export function RoundTwoReportView({
                 </div>
               );
             })}
+            </div>
+            )}
           </CardContent>
         </Card>
       )}

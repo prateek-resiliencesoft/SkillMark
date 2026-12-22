@@ -179,9 +179,10 @@ function buildGraph() {
         task: "round2_live",
         maxTokens: 4096,
         temperature: 0.3,
+        reasoningEffort: "low",
         system: SYSTEM,
         messages: [{ role: "user", content: user }],
-        signal: ctx.signal ?? AbortSignal.timeout(35_000),
+        signal: ctx.signal ?? AbortSignal.timeout(45_000),
       });
       if (typeof data.reasoning === "string") ctx.think(clip(data.reasoning, 1500));
       const result = normalizeCopilot(data, s.plan.map((q) => q.id));

@@ -90,7 +90,7 @@ export function PdfBuilderDialog({
   onOpenChange: (v: boolean) => void;
   data: ReportData;
   organizationId: string | null | undefined;
-  sessionId: string;
+  sessionId?: string | null;
 }) {
   const { toast } = useToast();
   const utils = trpc.useUtils();
@@ -98,7 +98,7 @@ export function PdfBuilderDialog({
     { organizationId: organizationId ?? "" },
     { enabled: open && !!organizationId, staleTime: 60_000 },
   );
-  const errorLog = trpc.session.getErrorLog.useQuery({ sessionId }, { enabled: open, retry: false });
+  const errorLog = trpc.session.getErrorLog.useQuery({ sessionId: sessionId ?? "" }, { enabled: open && !!sessionId, retry: false });
   const save = trpc.organization.saveReportTemplate.useMutation({
     onSuccess: () => {
       toast({ title: "Saved as organization default" });

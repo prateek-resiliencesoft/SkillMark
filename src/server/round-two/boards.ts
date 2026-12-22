@@ -318,9 +318,10 @@ export async function generateCodingTask(opts: {
     task: "generate",
     maxTokens: 1500,
     temperature: 0.6,
+    reasoningEffort: "low",
     system: GENERATE_SYSTEM,
     messages: [{ role: "user", content: user }],
-    signal: AbortSignal.timeout(45_000),
+    signal: AbortSignal.timeout(60_000),
   });
   return { task: taskFromGenerated(data, id), tokens };
 }

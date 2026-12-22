@@ -132,13 +132,16 @@ export function useRoundTwoBoards(opts: {
     setRemote(m.kind, { taskId: m.taskId, data: m.data });
   });
 
-  // Panel backup poll while a board is open.
+  // Panel backup poll while a board is open; candidate backup poll while waiting for a task.
   const anyOpen = state.coding || state.whiteboard;
   useEffect(() => {
-    if (side !== "panel" || !enabled || !anyOpen) return;
+    if (!enabled) return;
+    if (side === "panel" && !anyOpen) return;
+    if (side === "candidate" && anyOpen) return;
+    const intervalMs = side === "panel" ? BOARD_PANEL_POLL_MS : 5_000;
     const t = setInterval(() => {
-      void loadRef.current().then((r) => applyReplay(r, true)).catch(() => {});
-    }, BOARD_PANEL_POLL_MS);
+      void loadRef.current().then((r) => applyReplay(r, side === "panel")).catch(() => {});
+    }, intervalMs);
     return () => clearInterval(t);
   }, [side, enabled, anyOpen, applyReplay]);
 
@@ -203,6 +206,8 @@ export function TaskToolbar({
   onGive,
   onEnd,
   onAskShare,
+  boardHidden,
+  onReopenBoard,
   busy,
   className,
 }: {
@@ -210,6 +215,8 @@ export function TaskToolbar({
   onGive: (kind: BoardKind) => void;
   onEnd: () => void;
   onAskShare?: () => void;
+  boardHidden?: boolean;
+  onReopenBoard?: () => void;
   busy?: boolean;
   className?: string;
 }) {
@@ -221,6 +228,12 @@ export function TaskToolbar({
           <span className="max-w-[180px] truncate font-medium">{state.task.title}</span>
           <TaskStatusBadge status={state.status} />
         </span>
+      )}
+      {state.task && boardHidden && onReopenBoard && (
+        <Button type="button" size="sm" variant="default" className="h-10" onClick={onReopenBoard}>
+          <KindIcon kind={state.task.kind} className="mr-1.5" />
+          {state.task.kind === "coding" ? "Open coding" : "Open whiteboard"}
+        </Button>
       )}
       <Button type="button" size="sm" variant="secondary" className="h-10" disabled={busy} onClick={() => onGive("coding")}>
         <Code2 className="mr-1.5 h-4 w-4" />
@@ -449,6 +462,7 @@ export function BoardSurfaces({
   controls?: React.MutableRefObject<BoardControls>;
   className?: string;
 }) {
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   if (!state.task || (!state.coding && !state.whiteboard)) return null;
   const task = state.task;
   const locked = taskLocked(state.status);
@@ -458,41 +472,66 @@ export function BoardSurfaces({
   const data = remote?.taskId === taskKey ? remote.data : null;
   const coding = task.kind === "coding";
   return (
-    <div className={cn("flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card", className)}>
-      <div className="flex shrink-0 items-center justify-between border-b px-3 py-1.5 text-xs font-semibold">
-        <span className="inline-flex items-center gap-1.5">
-          <KindIcon kind={task.kind} />
-          {writer ? (coding ? "Your code" : "Your whiteboard") : coding ? "Candidate's code (live, read-only)" : "Candidate's whiteboard (live, read-only)"}
-        </span>
-        {onClose && (
-          <Button type="button" variant="ghost" size="icon" className="h-7 w-7" onClick={onClose} aria-label="End task">
-            <X className="h-3.5 w-3.5" />
-          </Button>
-        )}
+    <>
+      <div className={cn("flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card", className)}>
+        <div className="flex shrink-0 items-center justify-between border-b px-3 py-1.5 text-xs font-semibold">
+          <span className="inline-flex items-center gap-1.5">
+            <KindIcon kind={task.kind} />
+            {writer ? (coding ? "Your code" : "Your whiteboard") : coding ? "Candidate's code (live, read-only)" : "Candidate's whiteboard (live, read-only)"}
+          </span>
+          {onClose && (
+            <Button type="button" variant="ghost" size="icon" className="h-7 w-7" onClick={() => setConfirmCloseOpen(true)} aria-label="Close view">
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          )}
+        </div>
+        {showTask && <TaskPrompt task={task} />}
+        <div className="min-h-0 flex-1">
+          {coding ? (
+            <SyncedCodeBoard
+              key={taskKey}
+              initialData={data ?? taskInitialData(task)}
+              remote={data}
+              readOnly={!editable}
+              roundTwo={roundTwo}
+              controls={controls}
+              onSnapshot={(d) => onSnapshot?.("coding", d)}
+            />
+          ) : (
+            <SyncedWhiteboard
+              key={taskKey}
+              initialData={data ?? undefined}
+              remote={data}
+              readOnly={!editable}
+              controls={controls}
+              onSnapshot={(d) => onSnapshot?.("whiteboard", d)}
+            />
+          )}
+        </div>
       </div>
-      {showTask && <TaskPrompt task={task} />}
-      <div className="min-h-0 flex-1">
-        {coding ? (
-          <SyncedCodeBoard
-            key={taskKey}
-            initialData={data ?? taskInitialData(task)}
-            remote={data}
-            readOnly={!editable}
-            roundTwo={roundTwo}
-            controls={controls}
-            onSnapshot={(d) => onSnapshot?.("coding", d)}
-          />
-        ) : (
-          <SyncedWhiteboard
-            key={taskKey}
-            initialData={data ?? undefined}
-            remote={data}
-            readOnly={!editable}
-            controls={controls}
-            onSnapshot={(d) => onSnapshot?.("whiteboard", d)}
-          />
-        )}
-      </div>
-    </div>
+      {onClose && (
+        <AlertDialog open={confirmCloseOpen} onOpenChange={setConfirmCloseOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Do you want to close?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This will close the {coding ? "coding" : "whiteboard"} view on your screen. You can open it again anytime from the toolbar.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={() => {
+                  setConfirmCloseOpen(false);
+                  onClose();
+                }}
+              >
+                Close
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+    </>
   );
 }

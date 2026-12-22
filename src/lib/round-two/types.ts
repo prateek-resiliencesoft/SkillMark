@@ -134,6 +134,49 @@ export interface TranscriptSegment {
   endMs?: number;
 }
 
+export type QuestionSource = "generated" | "unplanned";
+export type QaQuestionType = "technical" | "hr" | "behavioral" | "follow_up";
+export type QaAnswerStatus = "answered" | "partial" | "unanswered";
+export type QaConfidence = "high" | "medium" | "low";
+
+export interface RoundTwoReportQuestion {
+  id?: string;
+  question: string;
+  answerSummary: string;
+  score: number;
+  evidence?: string;
+  evidenceVerified?: boolean;
+  /** Round 1 parity (per-question highlights / improvements). */
+  highlights?: string[];
+  improvements?: string[];
+  /** Actual Q&A intelligence fields. */
+  askedBy?: string;
+  questionType?: QaQuestionType;
+  source?: QuestionSource;
+  linkedPlanId?: string | null;
+  answerStatus?: QaAnswerStatus;
+  confidence?: QaConfidence;
+  speakerUncertain?: boolean;
+  candidateAnswer?: string;
+  excluded?: boolean;
+}
+
+export interface PlannedQuestionTrack {
+  planId: string;
+  text: string;
+  status: "asked" | "asked_differently" | "not_asked";
+  matchedQuestionId?: string | null;
+}
+
+export interface QaOverview {
+  totalActual: number;
+  answered: number;
+  partial: number;
+  unanswered: number;
+  plannedAsked: number;
+  plannedTotal: number;
+}
+
 export interface RoundTwoReport {
   summary: string;
   recommendation: Recommendation;
@@ -141,16 +184,9 @@ export interface RoundTwoReport {
   overallScore: number;
   strengths: string[];
   concerns: string[];
-  questions: {
-    question: string;
-    answerSummary: string;
-    score: number;
-    evidence?: string;
-    evidenceVerified?: boolean;
-    /** Round 1 parity (per-question highlights / improvements). */
-    highlights?: string[];
-    improvements?: string[];
-  }[];
+  questions: RoundTwoReportQuestion[];
+  plannedQuestionTracking?: PlannedQuestionTrack[];
+  qaOverview?: QaOverview;
   round1Comparison: {
     consistency: "consistent" | "mixed" | "inconsistent" | "unknown";
     notes: string[];

@@ -10,6 +10,7 @@ import {
 } from "@/lib/round-two/recording";
 import { crossRolePartCopies, type RoledSegment } from "@/lib/round-two/transcript-sources";
 import { DATA_TOPICS, USER_IDENTITY_PREFIX, speakerRoleForIdentity } from "@/lib/round-two/types";
+import { panelSpeakerLabel } from "@/lib/round-two/speaker-names";
 import { compareUserLines } from "@/lib/transcript/dedupe";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { isAgentRequest } from "@/server/round-two/agent-auth";
@@ -97,7 +98,14 @@ export async function POST(req: Request) {
   const origin = round.startedAt ? new Date(round.startedAt as string).getTime() : s.startedAt;
   const startMs = Math.max(0, s.startedAt - origin);
   const endMs = Math.max(startMs, s.endedAt - origin);
-  const speakerName = speakerRole === "candidate" ? "Candidate" : s.name ?? null;
+  let speakerName = speakerRole === "candidate" ? "Candidate" : s.name ?? null;
+  if (speakerRole !== "candidate" && (!speakerName || speakerName.trim().toLowerCase() === "interviewer")) {
+    const { data: parts } = await supabaseAdmin
+      .from("round_two_participants")
+      .select('"userId", name, email, role, status')
+      .eq("roundTwoId", s.roundTwoId);
+    speakerName = panelSpeakerLabel(parts ?? [], s.identity, speakerName);
+  }
 
   const { data: nearby } = await supabaseAdmin
     .from("round_two_transcript")

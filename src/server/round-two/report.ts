@@ -15,7 +15,15 @@ import {
   type Round1Context,
   type RoundTwoReport,
   type RoundTwoReportBasis,
+  type RoundTwoReportQuestion,
 } from "@/lib/round-two/types";
+import {
+  computePlannedTracking,
+  computeQaOverview,
+  mergeQaEvaluation,
+  normalizeActualQuestions,
+} from "@/lib/round-two/actual-qa";
+import { panelSpeakerLabel } from "@/lib/round-two/speaker-names";
 import { closeRoom } from "@/lib/livekit";
 import { normalizeCodeEvaluations, withCodeEvaluations, type RoundTwoCodeSnippet } from "@/lib/round-two/boards";
 import { sanitizeCriterionNotes, sanitizeRubricScores } from "@/lib/round-two/scorecard";
@@ -51,16 +59,21 @@ const STALE_GENERATING_MS = 15 * 60_000;
 const LIVE_GRACE_MS = 90 * 60_000;
 
 const SYSTEM = `You write the final report for a human-led round 2 interview, for a hiring manager.
-Inputs: round 1 context, the round 2 question plan, the full round 2 transcript, panel notes, panel scorecards, copilot flags, speaking-style metrics.
+Inputs: round 1 context, the verified Actual Q&A dataset (what interviewers/panelists actually asked and how the candidate answered), planned-vs-actual tracking, the full round 2 transcript, panel notes, panel scorecards, copilot flags, speaking-style metrics.
+CRITICAL EVALUATION RULES:
+1. Evaluate ONLY the actual questions asked and verified in the Actual Q&A dataset (skip any marked excluded).
+2. NEVER evaluate, score, or penalize the candidate for planned questions that were not asked.
+3. For questions marked "unanswered", do NOT invent an answer or assume the candidate failed; set score to 0 and note it was unanswered.
+4. If the candidate answered incorrectly, evaluate that actual answer honestly without replacing it with an ideal answer.
 Return JSON:
 {"summary": string (5-8 sentences),
  "recommendation": "strong_no"|"no"|"lean_no"|"lean_yes"|"yes"|"strong_yes",
  "confidence": number (0-1),
  "overallScore": number (0-10),
  "strengths": string[] (max 6), "concerns": string[] (max 6),
- "questions": [{"question": string, "answerSummary": string, "score": number (0-10), "evidence": string, "highlights": string[] (max 3), "improvements": string[] (max 3)}],
+ "questions": [{"id": string, "question": string, "answerSummary": string, "score": number (0-10), "evidence": string, "highlights": string[] (max 3), "improvements": string[] (max 3)}],
  "round1Comparison": {"consistency": "consistent"|"mixed"|"inconsistent"|"unknown", "notes": string[], "contradictions": [{"round1": string, "round2": string}]}}
-Also include "reasoning": string (3-6 short "- " bullets on how you weighed the evidence and scorecards).
+Also include "reasoning": string (3-6 short "- " bullets on how you weighed the actual Q&A evidence and scorecards).
 Weigh the panel's scorecards heavily; in "evidence" quote the candidate verbatim in double quotes; style differences are signals only.`;
 
 function num(v: unknown, lo: number, hi: number, fallback: number): number {
@@ -117,6 +130,10 @@ const State = Annotation.Root({
   feedbackText: Annotation<string>(),
   /** Last live AI rubric suggestion (round_two_ai_events kind=scores), shown beside the panel's marks. */
   liveRubric: Annotation<RoundTwoReport["liveRubric"]>(),
+  /** Verified actual Q&A records extracted from the transcript (or edited by a human). */
+  actualQuestions: Annotation<RoundTwoReportQuestion[]>(),
+  /** True when regenerating scores from human-edited Q&As without re-extracting. */
+  preserveQa: Annotation<boolean>(),
 });
 type S = typeof State.State;
 
@@ -154,13 +171,17 @@ function buildGraph() {
 
   const gather = step<S, Partial<S>>("gather", "Collecting transcript, notes and scorecards", async (s, ctx) => {
     const round = s.round;
-    const [{ data: segs }, { data: notes }, { data: cards }, { data: events }, { data: candidate }, { data: lastScores }] = await Promise.all([
+    const [{ data: segs }, { data: parts }, { data: notes }, { data: cards }, { data: events }, { data: candidate }, { data: lastScores }] = await Promise.all([
       supabaseAdmin
         .from("round_two_transcript")
         .select('"speakerRole", "speakerName", "participantId", text, "startMs", "endMs"')
         .eq("roundTwoId", s.roundTwoId)
         .order("startMs", { ascending: true })
         .limit(3000),
+      supabaseAdmin
+        .from("round_two_participants")
+        .select('"userId", name, email, role, status')
+        .eq("roundTwoId", s.roundTwoId),
       supabaseAdmin
         .from("round_two_notes")
         .select('"authorName", body, visibility, kind')
@@ -192,7 +213,7 @@ function buildGraph() {
     const styleR2 = computeStyleMetrics(candidateSegs);
     const flags: CopilotFlag[] = (events ?? []).flatMap((e) => ((e.payload as { flags?: CopilotFlag[] })?.flags ?? []));
     const panel: Panel[] = (cards ?? []).map((c) => ({
-      name: (c.userName as string | null) || "Interviewer",
+      name: (c.userName as string | null) || "Panelist",
       recommendation: (RECOMMENDATIONS as readonly string[]).includes(c.recommendation as string) ? (c.recommendation as Recommendation) : null,
       comments: (c.comments as string) || "",
       scores: sanitizeRubricScores(c.scores),
@@ -234,7 +255,19 @@ function buildGraph() {
       feedbackText: fbRating || fbText ? `${fbRating ? `${fbRating}/5` : "no rating"}${fbText ? ` — "${clip(fbText, 600)}"` : ""}` : "",
       snippets,
       candidateName: (candidate?.name as string | undefined) ?? null,
-      transcript: (segs ?? []).map((x) => `${x.speakerRole === "candidate" ? "Candidate" : x.speakerName || "Interviewer"}: ${x.text}`).join("\n"),
+      transcript: (segs ?? [])
+        .map((x) => {
+          const who =
+            x.speakerRole === "candidate"
+              ? "Candidate"
+              : panelSpeakerLabel(parts ?? [], x.participantId as string | null, x.speakerName as string | null);
+          return `${who}: ${x.text}`;
+        })
+        .join("\n"),
+      actualQuestions:
+        s.preserveQa && Array.isArray((round.report as RoundTwoReport | null)?.questions)
+          ? normalizeActualQuestions((round.report as RoundTwoReport).questions, normalizePlan(round.questionPlan))
+          : s.actualQuestions,
       candidateText: candidateSegs.map((x) => x.text).join("\n"),
       notesText: (notes ?? []).map((n) => `${n.authorName || "Panel"}: ${n.body}`).join("\n"),
       panel,
@@ -270,6 +303,50 @@ function buildGraph() {
     }
   });
 
+  const extractQa = step<S, Partial<S>>("extract_qa", "Extracting actual questions & answers", async (s, ctx) => {
+    const plan = normalizePlan(s.round.questionPlan);
+    if (s.preserveQa && s.actualQuestions.length > 0) {
+      ctx.note(`Using ${s.actualQuestions.filter((q) => !q.excluded).length} human-verified question(s)`);
+      return {};
+    }
+    if (!s.transcript.trim()) {
+      ctx.note("No transcript available for Q&A extraction");
+      return { actualQuestions: [] };
+    }
+    const planText = plan.map((q) => `[${q.id}] ${q.text}`).join("\n");
+    try {
+      const { data } = await callJson<Record<string, unknown>>({
+        organizationId: s.round.organizationId as string,
+        task: "round2_report",
+        maxTokens: 5000,
+        temperature: 0.1,
+        system: `You extract every actual question asked by any interviewer or panelist from a Round 2 interview transcript.
+Rules:
+- Detect conversational requests as questions too (e.g., "Tell me about your project", "And what happened when the API failed?"), not just sentences with "?".
+- Split turns that contain multiple distinct questions into separate Q&A entries.
+- Capture unplanned and follow-up questions asked by any panelist, using their exact speaker name from the transcript in "askedBy".
+- Match reworded questions to the closest planned question ID in "linkedPlanId" (or null if unplanned).
+- Set "answerStatus" to "answered", "partial", or "unanswered" based strictly on what the Candidate said.
+- Set "speakerUncertain" to true only if speaker attribution looks ambiguous.
+Return JSON:
+{"questions": [{"id": string, "question": string, "askedBy": string, "questionType": "technical"|"hr"|"behavioral"|"follow_up", "source": "generated"|"unplanned", "linkedPlanId": string|null, "candidateAnswer": string, "answerStatus": "answered"|"partial"|"unanswered", "confidence": "high"|"medium"|"low", "speakerUncertain": boolean}]}`,
+        messages: [
+          {
+            role: "user",
+            content: `Planned questions:\n${planText || "(none)"}\n\nTranscript:\n${clip(s.transcript, 50_000)}`,
+          },
+        ],
+        signal: ctx.signal ?? AbortSignal.timeout(120_000),
+      });
+      const extracted = normalizeActualQuestions(data.questions, plan);
+      ctx.note(`${extracted.length} actual question(s) extracted`);
+      return { actualQuestions: extracted };
+    } catch (err) {
+      ctx.note(`Q&A extraction failed (${clip(err instanceof Error ? err.message : String(err), 140)}); falling back to draft`);
+      return { actualQuestions: [] };
+    }
+  });
+
   const style = step<S, Partial<S>>("style_signals", "Comparing speaking style with round 1", (s, ctx) => {
     ctx.note(s.style.notes.length ? s.style.notes.join(" ") : s.style.round1 && s.style.round2 ? "No notable style shift" : "Not enough speech to compare");
     return {};
@@ -278,9 +355,29 @@ function buildGraph() {
   const draft = step<S, Partial<S>>("draft", "Writing the report", async (s, ctx) => {
     const round = s.round;
     const r1 = (round.round1Context ?? {}) as Round1Context;
+    const plan = normalizePlan(round.questionPlan);
+    const activeQa = s.actualQuestions.filter((q) => !q.excluded);
+    const plannedTracking = computePlannedTracking(plan, s.actualQuestions);
     const user = [
       round1ContextPrompt(r1),
-      `Round 2 question plan:\n${normalizePlan(round.questionPlan).map((q) => `- ${q.text}`).join("\n") || "(none)"}`,
+      `Planned questions status (for reference only — DO NOT score "not_asked" questions):\n${
+        plannedTracking.length
+          ? plannedTracking.map((p) => `- [${p.planId}] (${p.status}) ${p.text}`).join("\n")
+          : "(none)"
+      }`,
+      activeQa.length
+        ? `Actual verified Q&A dataset (SOURCE OF TRUTH — evaluate each by its "id"):\n${JSON.stringify(
+            activeQa.map((q) => ({
+              id: q.id,
+              askedBy: q.askedBy,
+              questionType: q.questionType,
+              source: q.source,
+              answerStatus: q.answerStatus,
+              question: q.question,
+              candidateAnswer: q.candidateAnswer ?? "",
+            })),
+          )}`
+        : "",
       s.evidence.length ? `Grounded evidence from the candidate's answers (verbatim; cite these in "evidence"):\n${extractionsPrompt(s.evidence, 60)}` : "",
       s.basis?.notes.length
         ? `LIMITS OF THIS REPORT (state them plainly in the summary; keep confidence at or below 0.4 when there is no spoken evidence; do not invent answers or quotes; "questions" must stay empty unless the transcript supports it):\n${s.basis.notes.join("\n")}`
@@ -311,6 +408,11 @@ function buildGraph() {
     if (typeof data.reasoning === "string") ctx.think(clip(data.reasoning, 2000));
 
     const cmp = (data.round1Comparison ?? {}) as Record<string, unknown>;
+    const mergedQuestions =
+      s.actualQuestions.length > 0
+        ? mergeQaEvaluation(s.actualQuestions, data.questions)
+        : normalizeActualQuestions(data.questions, plan);
+    const qaOverview = computeQaOverview(mergedQuestions, plannedTracking);
     const report: RoundTwoReport = {
       summary: typeof data.summary === "string" ? data.summary : "",
       recommendation: (RECOMMENDATIONS as readonly string[]).includes(data.recommendation as string)
@@ -320,16 +422,9 @@ function buildGraph() {
       overallScore: num(data.overallScore, 0, 10, 0),
       strengths: strings(data.strengths, 6),
       concerns: strings(data.concerns, 6),
-      questions: Array.isArray(data.questions)
-        ? (data.questions as Record<string, unknown>[]).slice(0, 40).map((q) => ({
-            question: String(q?.question ?? ""),
-            answerSummary: String(q?.answerSummary ?? ""),
-            score: num(q?.score, 0, 10, 0),
-            evidence: typeof q?.evidence === "string" ? q.evidence : undefined,
-            highlights: strings(q?.highlights, 3),
-            improvements: strings(q?.improvements, 3),
-          }))
-        : [],
+      questions: mergedQuestions,
+      plannedQuestionTracking: plannedTracking,
+      qaOverview,
       round1Comparison: {
         consistency: (["consistent", "mixed", "inconsistent", "unknown"] as const).includes(cmp.consistency as "mixed")
           ? (cmp.consistency as RoundTwoReport["round1Comparison"]["consistency"])
@@ -514,6 +609,7 @@ function buildGraph() {
     .addNode("media", media)
     .addNode("gather", gather)
     .addNode("extract_evidence", extract)
+    .addNode("extract_qa", extractQa)
     .addNode("style_signals", style)
     .addNode("draft", draft)
     .addNode("insufficient", insufficient)
@@ -537,7 +633,8 @@ function buildGraph() {
       ["extract_evidence", "style_signals", "insufficient"],
     )
     .addEdge("insufficient", "save")
-    .addEdge("extract_evidence", "style_signals")
+    .addEdge("extract_evidence", "extract_qa")
+    .addEdge("extract_qa", "style_signals")
     .addEdge("style_signals", "draft")
     .addEdge("draft", "insights")
     .addConditionalEdges(
@@ -555,7 +652,7 @@ function buildGraph() {
     .compile();
 }
 
-export async function generateRoundTwoReport(roundTwoId: string): Promise<void> {
+export async function generateRoundTwoReport(roundTwoId: string, opts?: { preserveQa?: boolean }): Promise<void> {
   const { data: round } = await supabaseAdmin.from("round_two_interviews").select("*").eq("id", roundTwoId).maybeSingle();
   if (!round) return;
   await runGraph<S>(buildGraph(), {
@@ -584,12 +681,14 @@ export async function generateRoundTwoReport(roundTwoId: string): Promise<void> 
       language: null,
       feedbackText: "",
       liveRubric: null,
+      actualQuestions: [],
+      preserveQa: !!opts?.preserveQa,
     },
   });
 }
 
 /** Claim one row (pending → generating) and run it. Safe to call from several processes. */
-export async function runRoundTwoReport(roundTwoId: string): Promise<boolean> {
+export async function runRoundTwoReport(roundTwoId: string, opts?: { preserveQa?: boolean }): Promise<boolean> {
   const { data: row } = await supabaseAdmin
     .from("round_two_interviews")
     .select('id, "reportStatus", "reportAttempts"')
@@ -605,7 +704,7 @@ export async function runRoundTwoReport(roundTwoId: string): Promise<boolean> {
     .select("id");
   if (!claimed?.length) return false;
   try {
-    await generateRoundTwoReport(roundTwoId);
+    await generateRoundTwoReport(roundTwoId, opts);
     return true;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

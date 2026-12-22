@@ -6,6 +6,8 @@ import { PlanChat } from "@/components/round-two/plan-chat";
 import { PlanEditor } from "@/components/round-two/plan-editor";
 import { AiRunHistory } from "@/components/ai/reasoning-timeline";
 import { RoundTwoReportView } from "@/components/round-two/report-view";
+import { PdfBuilderDialog } from "@/components/report/pdf-builder-dialog";
+import { roundTwoToReportData } from "@/lib/round-two/pdf-report";
 import { PanelVsAi, RoundTwoScorecard } from "@/components/round-two/scorecard-panel";
 import { RescheduleRoundTwoButton } from "@/components/round-two/reschedule-dialog";
 import { ResendLinksButton } from "@/components/round-two/resend-links-dialog";
@@ -32,7 +34,7 @@ import type { QuestionPlanItem, RoundTwoReport } from "@/lib/round-two/types";
 import { trpc } from "@/lib/trpc/client";
 import { deliveryToast } from "@/components/messaging/delivery-toast";
 import { joinPhone, PanelAddRow, PhoneField } from "@/components/round-two/panel-add-row";
-import { ArrowLeft, Link2, Loader2, RefreshCw, Send, Sparkles, Star, Video, X } from "lucide-react";
+import { ArrowLeft, Download, Link2, Loader2, RefreshCw, Send, Sparkles, Star, Video, X } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -88,6 +90,7 @@ export default function RoundTwoDetailPage() {
   const [showChat, setShowChat] = useState(false);
   const [sendTo, setSendTo] = useState<{ id: string; code: string; number: string } | null>(null);
   const [newLink, setNewLink] = useState<string | null>(null);
+  const [pdfOpen, setPdfOpen] = useState(false);
   const [inviteLinks, setInviteLinks] = useState<{ email: string; link: string }[]>([]);
   const [confirm, setConfirm] = useState<"end" | "cancel" | null>(null);
 
@@ -226,14 +229,30 @@ export default function RoundTwoDetailPage() {
         <div className="space-y-3">
           {round.reportStatus === "ready" && report ? (
             <>
-              {canManage && (
-                <div className="flex justify-end">
+              <div className="flex justify-end gap-2">
+                <Button size="sm" variant="outline" onClick={() => setPdfOpen(true)}>
+                  <Download className="mr-1.5 h-3.5 w-3.5" />
+                  Export PDF
+                </Button>
+                {canManage && (
                   <Button size="sm" variant="outline" onClick={() => retry.mutate({ id })} disabled={retry.isLoading}>
                     <RefreshCw className={retry.isLoading ? "mr-1.5 h-3.5 w-3.5 animate-spin" : "mr-1.5 h-3.5 w-3.5"} />
                     Re-analyse
                   </Button>
-                </div>
-              )}
+                )}
+              </div>
+              <PdfBuilderDialog
+                open={pdfOpen}
+                onOpenChange={setPdfOpen}
+                data={roundTwoToReportData({
+                  round,
+                  candidate,
+                  report,
+                  transcript: live.data?.transcript ?? [],
+                })}
+                organizationId={round.organizationId}
+                sessionId={round.sourceSessionId ?? null}
+              />
               <RoundTwoReportView
                 report={report}
                 roundTwoId={id}
@@ -519,7 +538,7 @@ export default function RoundTwoDetailPage() {
               <CardContent className="space-y-2 text-sm">
                 {q.data.scorecards.map((s) => (
                   <div key={s.id as string}>
-                    <span className="font-medium">{(s.userName as string) || "Interviewer"}</span>
+                    <span className="font-medium">{(s.userName as string) || "Panelist"}</span>
                     <span className="text-muted-foreground"> · {String(s.recommendation ?? "").replace("_", " ")}</span>
                     {s.overallRating ? <span className="text-muted-foreground"> · {s.overallRating as number}/5</span> : null}
                     {s.strengths ? <p className="text-xs"><span className="font-semibold">Strengths:</span> {s.strengths as string}</p> : null}
@@ -552,7 +571,7 @@ export default function RoundTwoDetailPage() {
           <CardContent className="max-h-[480px] space-y-1.5 overflow-y-auto text-sm">
             {live.data!.transcript.map((s) => (
               <p key={s.id as string}>
-                <span className="font-medium">{s.speakerRole === "candidate" ? "Candidate" : (s.speakerName as string) || "Interviewer"}:</span>{" "}
+                <span className="font-medium">{s.speakerRole === "candidate" ? "Candidate" : (s.speakerName as string) || "Panelist"}:</span>{" "}
                 {s.text as string}
               </p>
             ))}
