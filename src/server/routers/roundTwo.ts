@@ -4,7 +4,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { createLogger } from "@/lib/logger";
 import { admitParticipant, closeRoom, ensureRoom, listRoomIdentities, liveKitConfig, mintRoomToken, removeParticipant, sendToIdentities } from "@/lib/livekit";
-import { canControlBoards, checkSnapshot, normalizeTask } from "@/lib/round-two/boards";
+import { TASK_PROMPT_MAX, TASK_STARTER_MAX, canControlBoards, checkSnapshot, normalizeTask } from "@/lib/round-two/boards";
 import { deriveMaxRound } from "@/lib/round-two/round-filter";
 import { rescheduleMode } from "@/lib/round-two/reschedule";
 import {
@@ -1750,6 +1750,63 @@ export const roundTwoRouter = router({
     }
   }),
 
+  /** Questions the panel saved for later in this interview, oldest first. */
+  savedTasks: protectedProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
+    const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
+    if (!canControlBoards(access.role)) throw new TRPCError({ code: "FORBIDDEN", message: "Observers can't see saved questions" });
+    const { data, error } = await ctx.supabase
+      .from("round_two_saved_tasks")
+      .select("id, task")
+      .eq("roundTwoId", access.round.id)
+      .order("createdAt", { ascending: true })
+      .limit(50);
+    if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+    return (data ?? []).flatMap((row) => {
+      const task = normalizeTask(row.task);
+      return task ? [{ savedId: row.id as string, task }] : [];
+    });
+  }),
+
+  saveTask: protectedProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        task: z.object({
+          kind: z.enum(["coding", "whiteboard"]).default("coding"),
+          source: z.enum(["bank", "typed", "ai"]),
+          title: z.string().max(200).optional(),
+          prompt: z.string().min(1).max(TASK_PROMPT_MAX),
+          language: z.string().max(32).optional(),
+          starter: z.string().max(TASK_STARTER_MAX).nullish(),
+        }),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
+      if (!canControlBoards(access.role)) throw new TRPCError({ code: "FORBIDDEN", message: "Observers can't save questions" });
+      const task = normalizeTask(input.task);
+      if (!task) throw new TRPCError({ code: "BAD_REQUEST", message: "Write the question first" });
+      const { error } = await ctx.supabase
+        .from("round_two_saved_tasks")
+        .insert({ roundTwoId: access.round.id, task, createdBy: ctx.user.id });
+      if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+      return { ok: true };
+    }),
+
+  removeSavedTask: protectedProcedure
+    .input(z.object({ id: z.string(), savedId: z.string().uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
+      if (!canControlBoards(access.role)) throw new TRPCError({ code: "FORBIDDEN", message: "Observers can't remove saved questions" });
+      const { error } = await ctx.supabase
+        .from("round_two_saved_tasks")
+        .delete()
+        .eq("id", input.savedId)
+        .eq("roundTwoId", access.round.id);
+      if (error) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: error.message });
+      return { ok: true };
+    }),
+
   /** AI-written coding task (org question-generation routing). Not shown to the candidate until the panel uses it. */
   generateCodingTask: protectedProcedure
     .input(z.object({ id: z.string(), hint: z.string().max(600).default(""), language: z.string().max(32).default("python") }))
@@ -1757,6 +1814,7 @@ export const roundTwoRouter = router({
       const access = await loadRoundAccess(ctx.supabase, input.id, ctx.user.id);
       if (!canControlBoards(access.role)) throw new TRPCError({ code: "FORBIDDEN", message: "Observers can't generate coding tasks" });
       const r = access.round;
+      const { data: saved } = await ctx.supabase.from("round_two_saved_tasks").select("task").eq("roundTwoId", r.id).limit(20);
       let out: Awaited<ReturnType<typeof generateCodingTask>>;
       try {
         out = await generateCodingTask({
@@ -1764,6 +1822,7 @@ export const roundTwoRouter = router({
           round1: (r.round1Context ?? {}) as Round1Context,
           hint: input.hint,
           language: input.language,
+          avoid: (saved ?? []).flatMap((row) => normalizeTask(row.task)?.title ?? []),
         });
       } catch (err) {
         log.warn("coding task generation failed", r.id, err instanceof Error ? err.message : err);

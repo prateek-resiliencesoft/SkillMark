@@ -303,6 +303,8 @@ export async function generateCodingTask(opts: {
   round1: Round1Context;
   hint: string;
   language: string;
+  /** Titles already saved for this interview. */
+  avoid?: string[];
 }): Promise<{ task: CodingTask | null; tokens: number }> {
   const id = normalizeLanguage(opts.language);
   const label = getLanguage(id)?.label ?? id;
@@ -310,6 +312,7 @@ export async function generateCodingTask(opts: {
     round1ContextPrompt(opts.round1),
     `Language: ${label} (id "${id}") — the starter code must be in this language.`,
     opts.hint.trim() ? `The panel asks for: ${clip(opts.hint, 600)}` : "Pick a task that fits the role and the candidate's level.",
+    opts.avoid?.length ? `Write a different task from these already saved: ${clip(opts.avoid.join("; "), 1_000)}` : "",
   ]
     .filter(Boolean)
     .join("\n\n");
