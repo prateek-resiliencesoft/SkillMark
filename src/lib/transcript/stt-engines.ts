@@ -21,6 +21,11 @@ import { GEMINI_FALLBACK_MODELS, normalizeGeminiModel } from "@/lib/ai/gemini-mo
 import { involvesHindi, resolveInterviewLanguage, sessionInterviewLanguage } from "@/lib/interview-language";
 
 export type SttEngineId = "gemini" | "openai" | "groq" | "custom";
+export type TranscriptLanguageMode = "hinglish" | "hindi" | "english";
+
+export function normalizeTranscriptLanguageMode(value: unknown): TranscriptLanguageMode {
+  return value === "hindi" || value === "english" ? value : "hinglish";
+}
 
 /** One key on one engine: the unit the fallback chain walks. */
 export type SttCandidate = {
@@ -40,6 +45,7 @@ export type SttLanguages = {
   /** Single code (Whisper-style engines); undefined = auto-detect. */
   single?: string;
   hindi: boolean;
+  mode?: TranscriptLanguageMode;
 };
 
 export type SttClipRequest = {
@@ -86,21 +92,25 @@ export function isSttEngineId(id: string): id is SttEngineId {
 
 // ── Language mapping ────────────────────────────────────────────────────────
 
-export function sttLanguagesFor(interviewLanguage?: string | null, sessionLanguage?: string | null): SttLanguages {
+export function sttLanguagesFor(interviewLanguage?: string | null, sessionLanguage?: string | null, requestedMode?: string | null): SttLanguages {
+  const explicitMode = requestedMode != null;
+  const mode = normalizeTranscriptLanguageMode(requestedMode ?? "hinglish");
+  if (mode === "english") return { bcp47: ["en-IN"], iso: ["en"], single: "en", hindi: false, mode };
+  if (mode === "hindi") return { bcp47: ["hi-IN"], iso: ["hi"], single: "hi", hindi: true, mode };
   if (involvesHindi(interviewLanguage, sessionLanguage)) {
-    // Hindi interviews are code-mixed with English (and Indian English), so give both.
-    return { bcp47: ["hi-IN", "en-IN"], iso: ["hi", "en"], single: "hi", hindi: true };
+    // Keep mixed speech mixed; a single Hindi hint was causing English words to be translated.
+    return { bcp47: ["hi-IN", "en-IN"], iso: ["hi", "en"], single: explicitMode ? undefined : "hi", hindi: true, mode };
   }
   const lang = resolveInterviewLanguage(sessionInterviewLanguage(interviewLanguage, sessionLanguage));
   switch (lang) {
     case "zh":
-      return { bcp47: ["zh-CN"], iso: ["zh"], single: "zh", hindi: false };
+      return { bcp47: ["zh-CN"], iso: ["zh"], single: "zh", hindi: false, mode };
     case "es":
-      return { bcp47: ["es-ES"], iso: ["es"], single: "es", hindi: false };
+      return { bcp47: ["es-ES"], iso: ["es"], single: "es", hindi: false, mode };
     case "fr":
-      return { bcp47: ["fr-FR"], iso: ["fr"], single: "fr", hindi: false };
+      return { bcp47: ["fr-FR"], iso: ["fr"], single: "fr", hindi: false, mode };
     default:
-      return { bcp47: ["en-IN"], iso: ["en"], single: "en", hindi: false };
+      return { bcp47: ["en-IN"], iso: ["en"], single: "en", hindi: false, mode };
   }
 }
 
@@ -239,10 +249,11 @@ function generalGeminiModels(): string[] {
 }
 
 function generalGeminiPrompt(req: SttClipRequest): string {
+  const mode = req.languages.mode ?? (req.languages.hindi ? "hinglish" : "english");
   return `Transcribe this short audio clip of a job candidate answering an interview question.
 Rules:
 - Write exactly what was said, in the order said. Never invent, summarise, translate or fix content.
-- ${req.languages.hindi ? "The candidate may speak Hindi, English or a mix (Hinglish). Keep each word in the language it was spoken. Write it all in Roman (English) letters, never Devanagari: Hindi words in everyday Hinglish spelling (mera naam, kaam karta hoon) and English words in normal English spelling (experience, developer, currently, Flutter, application)." : "Keep the language as spoken."}
+- ${mode === "english" ? "Transcribe English exactly as spoken. Do not translate Hindi into English; use [inaudible] when unclear." : mode === "hindi" ? "Transcribe Hindi exactly as spoken. Do not translate into English. Write Hindi in Roman letters, never Devanagari; keep English words only if spoken." : "Transcribe exactly as spoken in Hindi, English, or Hinglish. Never translate. Preserve each language word by word in Roman script and use [inaudible] instead of guessing."}
 - Keep amounts and numbers as digits (8.65 LPA, 12 lakhs, 30 days). Indian HR terms stay as spoken: CTC, LPA, lakh, notice period.
 - Likely names and terms: ${req.vocabulary.slice(0, 60).map(oneLine).join(", ")}.
 - If there is no speech, return an empty string.
@@ -380,14 +391,17 @@ function makeCompatEngine(id: "openai" | "groq" | "custom", label: string): SttE
         form.set("response_format", "json");
         form.set("temperature", "0");
         if (style === "gpt-transcribe") {
+          const mode = req.languages.mode ?? (req.languages.hindi ? "hinglish" : "english");
           // `languages` replaces `language` on this model: never send both.
           for (const l of req.languages.iso) form.append("languages[]", l);
           for (const k of req.vocabulary.map(oneLine).filter(Boolean).slice(0, 100)) form.append("keywords[]", k);
           form.set(
             "prompt",
-            req.languages.hindi
-              ? "Job interview answer in Hindi and English (Hinglish). Write Hindi in Roman letters (mera naam, kaam karta hoon), never Devanagari, and English words in English spelling (experience, developer, Flutter)."
-              : "Job interview answer.",
+            mode === "english"
+              ? "Transcribe English exactly as spoken. Do not translate Hindi into English; use [inaudible] when unclear."
+              : mode === "hindi"
+                ? "Transcribe Hindi exactly as spoken. Do not translate into English. Write Hindi in Roman letters, never Devanagari; keep English words only if spoken."
+                : "Transcribe exactly as spoken in Hindi, English, or Hinglish. Never translate. Preserve each language word by word in Roman script and use [inaudible] instead of guessing.",
           );
         } else {
           if (req.languages.single) form.set("language", req.languages.single);

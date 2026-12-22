@@ -52,10 +52,11 @@ export type RoundMediaRow = {
   recordingUrl: string | null;
   candidateAdmittedAt?: string | null;
   questionPlan?: unknown;
+  transcriptLanguage?: string | null;
 };
 
 const ROW_COLUMNS =
-  'id, "organizationId", "projectId", "candidateId", "sourceSessionId", title, status, "startedAt", "endedAt", "recordingUrl", "candidateAdmittedAt", "questionPlan"';
+  'id, "organizationId", "projectId", "candidateId", "sourceSessionId", title, status, "startedAt", "endedAt", "recordingUrl", "candidateAdmittedAt", "questionPlan", "transcriptLanguage"';
 
 export async function loadRoundMediaRow(roundTwoId: string): Promise<RoundMediaRow | null> {
   const { data } = await supabaseAdmin.from("round_two_interviews").select(ROW_COLUMNS).eq("id", roundTwoId).maybeSingle();
@@ -82,8 +83,8 @@ export async function roundTwoMediaDirs(r: RoundMediaRow): Promise<{ recordings:
 }
 
 /** Interview language of the round 1 this round follows (drives the speech-to-text language hints). */
-export async function roundTwoSttLanguages(r: Pick<RoundMediaRow, "sourceSessionId">): Promise<SttLanguages> {
-  if (!r.sourceSessionId) return sttLanguagesFor(null);
+export async function roundTwoSttLanguages(r: Pick<RoundMediaRow, "sourceSessionId"> & { transcriptLanguage?: string | null }): Promise<SttLanguages> {
+  if (!r.sourceSessionId) return sttLanguagesFor(null, null, r.transcriptLanguage);
   try {
     const { data } = await supabaseAdmin
       .from("sessions")
@@ -91,9 +92,9 @@ export async function roundTwoSttLanguages(r: Pick<RoundMediaRow, "sourceSession
       .eq("id", r.sourceSessionId)
       .maybeSingle();
     const row = data as { language?: string | null; interview?: { language?: string | null } | null } | null;
-    return sttLanguagesFor(row?.interview?.language ?? null, row?.language ?? null);
+    return sttLanguagesFor(row?.interview?.language ?? null, row?.language ?? null, r.transcriptLanguage);
   } catch {
-    return sttLanguagesFor(null);
+    return sttLanguagesFor(null, null, "hinglish");
   }
 }
 

@@ -45,6 +45,7 @@ export interface RoundRow {
   report: unknown;
   /** Open boards + coding task (db/init/51). */
   boardState?: unknown;
+  transcriptLanguage?: string | null;
   /** Candidate's experience feedback (db/init/52). */
   candidateRating?: number | null;
   candidateFeedback?: string | null;

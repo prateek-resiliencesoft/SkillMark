@@ -16,10 +16,19 @@ async function loadByToken(token: string | null) {
   if (!token || token.length < 10 || token.length > 200) return null;
   const { data } = await supabaseAdmin
     .from("round_two_interviews")
-    .select('id, title, status, "scheduledAt", "durationMin", "livekitRoom", "candidateAdmittedAt", "organizationId", "candidateFeedbackAt", candidate:candidates!inner(name)')
+    .select('id, title, status, "scheduledAt", "durationMin", "livekitRoom", "candidateAdmittedAt", "organizationId", "candidateFeedbackAt", "boardState", candidate:candidates!inner(name)')
     .eq("candidateTokenHash", hashRoundToken(token))
     .maybeSingle();
-  return data;
+  if (!data) return null;
+  const { data: roundLink } = await supabaseAdmin
+    .from("candidate_rounds")
+    .select('"roundNumber"')
+    .eq("roundTwoId", data.id)
+    .maybeSingle();
+  return {
+    ...data,
+    roundNumber: Number(roundLink?.roundNumber ?? 2),
+  };
 }
 
 /** Candidate pre-join info (no login). */
@@ -30,6 +39,7 @@ export async function GET(req: Request) {
   if (!round || round.status === "draft") return NextResponse.json({ error: "This interview link is not valid" }, { status: 404 });
   const { data: org } = await supabaseAdmin.from("organizations").select("name").eq("id", round.organizationId).maybeSingle();
   const now = Date.now();
+  const boardState = round.boardState && typeof round.boardState === "object" ? round.boardState as Record<string, unknown> : {};
   return NextResponse.json({
     title: round.title,
     status: round.status,
@@ -37,6 +47,8 @@ export async function GET(req: Request) {
     durationMin: round.durationMin,
     candidateName: (round.candidate as unknown as { name: string }).name,
     organizationName: (org?.name as string | undefined) ?? "",
+    roundNumber: round.roundNumber,
+    availableFeatures: ["video", "panel", ...(boardState.coding ? ["coding"] : []), ...(boardState.whiteboard ? ["whiteboard"] : [])],
     videoReady: !!liveKitConfig(),
     feedbackGiven: !!round.candidateFeedbackAt,
     // Server clock + access decision: the waiting room counts down against serverNow, not the device clock.
