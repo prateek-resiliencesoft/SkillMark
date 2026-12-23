@@ -2,6 +2,9 @@
 "use client";
 
 import { useOrgPermissions } from "@/hooks/use-org-permissions";
+import { useOrg } from "@/components/org-provider";
+import { RescheduleDisqualifiedButton } from "./reschedule-disqualified-dialog";
+import { isOrgAdminRole } from "@/lib/disqualified-reschedule";
 import { listDurationSeconds } from "@/lib/session-activity";
 import { LIVE_POLL_MS } from "@/lib/live-poll";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
@@ -295,6 +298,8 @@ export function CandidateManager({
   const { toast } = useToast();
   const utils = trpc.useUtils();
   const { can: canPerm } = useOrgPermissions();
+  const { currentOrg } = useOrg();
+  const isOrgAdmin = isOrgAdminRole(currentOrg?.role);
 
   // ── State ──
   const [searchQuery, setSearchQuery] = useState("");
@@ -1359,6 +1364,14 @@ export function CandidateManager({
                             >
                               <SESSION_ROW_ACTIONS.resume.Icon className={cn("h-3.5 w-3.5", SESSION_ROW_ACTIONS.resume.tone)} aria-hidden />
                             </Button>
+                          )}
+                          {isOrgAdmin && hasSession && status === "DISQUALIFIED" && !session.supersededAt && row.type === "candidate" && (
+                            <RescheduleDisqualifiedButton
+                              sessionId={session.id}
+                              candidateName={row.name}
+                              iconOnly
+                              onDone={() => void utils.invalidate()}
+                            />
                           )}
                           {hasSession && (status === "COMPLETED" || status === "ABANDONED" || status === "DISQUALIFIED" || (status === "IN_PROGRESS" && !!session.interviewBeganAt)) ? (
                             <Button

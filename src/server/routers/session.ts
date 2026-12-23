@@ -25,6 +25,15 @@ import { sendApprovalShortlist, sendDeclineRejection } from "../decline-rejectio
 import { draftRejectReason } from "../draft-reject-reason";
 import { deleteSessionWithData } from "@/lib/candidate-data-deletion";
 import { candidateMediaPrefix } from "@/lib/storage-paths";
+import { nanoid } from "@/lib/id";
+import { inviteLink } from "../batch-access";
+import { resolveInviteSchedule } from "../invite-delivery";
+import {
+  buildRescheduledCandidatePatch,
+  disqualifiedRescheduleBlockMessage,
+  disqualifiedRescheduleEligibility,
+  isOrgAdminRole,
+} from "@/lib/disqualified-reschedule";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { redactSessionForCandidate } from "@/lib/session-redact";
@@ -1968,5 +1977,98 @@ export const sessionRouter = router({
       }
 
       return { deleted: sessions?.length ?? 0, objects, bytes };
+    }),
+  /**
+   * Admin only (org OWNER / ADMIN): let a DISQUALIFIED candidate take the interview again.
+   * The disqualified session is kept for audit (supersededAt) and detached from the candidate;
+   * the invite token is rotated, so the old link stops working and the returned link starts a
+   * fresh session. Nothing is sent to the candidate: the admin copies the link.
+   */
+  rescheduleDisqualified: protectedProcedure
+    .input(
+      z.object({
+        sessionId: z.string(),
+        note: z.string().trim().max(500).optional(),
+        /** Days until the new link expires. Omitted = the default 7 days. */
+        expiresInDays: z.number().int().min(1).max(60).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { data: session } = await ctx.supabase
+        .from("sessions")
+        .select('id, status, "candidateId", "supersededAt", "interviewId", interview:interviews!inner(projectId, project:projects!inner(organizationId))')
+        .eq("id", input.sessionId)
+        .maybeSingle();
+      if (!session) throw new TRPCError({ code: "NOT_FOUND", message: "Session not found" });
+      const iv = session.interview as unknown as { projectId: string; project: { organizationId: string } };
+      const organizationId = iv.project.organizationId;
+      const membership = await getOrgMembership(ctx.supabase, organizationId, ctx.user.id, { write: true });
+      if (!membership || !isOrgAdminRole(membership.role)) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "Only organization owners and admins can reschedule a disqualified interview." });
+      }
+      if (!(await hasProjectAccess(ctx.supabase, iv.projectId, ctx.user.id))) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "You do not have access to this project" });
+      }
+
+      const candidateId = await resolveSessionCandidateId(ctx.supabase, input.sessionId, (session as { candidateId?: string | null }).candidateId);
+      const { data: cand } = candidateId
+        ? await ctx.supabase
+            .from("candidates")
+            .select('id, "sessionId", "inviteToken", "revokedInviteTokens"')
+            .eq("id", candidateId)
+            .maybeSingle()
+        : { data: null };
+      const gate = disqualifiedRescheduleEligibility({
+        status: session.status as string,
+        supersededAt: (session.supersededAt as string | null) ?? null,
+        candidateSessionId: (cand?.sessionId as string | null) ?? null,
+        sessionId: input.sessionId,
+        hasCandidate: !!cand,
+      });
+      if (!gate.ok) throw new TRPCError({ code: "CONFLICT", message: disqualifiedRescheduleBlockMessage(gate.reason) });
+
+      const now = new Date().toISOString();
+      const { expiresAt } = resolveInviteSchedule({ inviteSchedule: "immediate", linkExpiryDays: input.expiresInDays ?? 7 });
+      const newToken = nanoid(12);
+
+      // Keep the disqualified attempt for audit; conditional so two admins can't both reschedule it.
+      const { data: marked, error: markErr } = await ctx.supabase
+        .from("sessions")
+        .update({ candidateId: cand!.id, supersededAt: now })
+        .eq("id", input.sessionId)
+        .eq("status", "DISQUALIFIED")
+        .is("supersededAt", null)
+        .select("id");
+      if (markErr) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: markErr.message });
+      if (!marked?.length) throw new TRPCError({ code: "CONFLICT", message: disqualifiedRescheduleBlockMessage("superseded") });
+
+      const { error: candErr } = await ctx.supabase
+        .from("candidates")
+        .update(buildRescheduledCandidatePatch(
+          { inviteToken: (cand!.inviteToken as string | null) ?? null, revokedInviteTokens: (cand!.revokedInviteTokens as string[] | null) ?? null },
+          newToken,
+          expiresAt,
+          now,
+        ))
+        .eq("id", cand!.id);
+      if (candErr) {
+        // Roll the audit mark back so the admin can retry.
+        await ctx.supabase.from("sessions").update({ supersededAt: null }).eq("id", input.sessionId);
+        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: candErr.message });
+      }
+
+      try {
+        await ctx.supabase.from("audit_logs").insert({
+          userId: ctx.user.id,
+          action: "session.reschedule_disqualified",
+          resourceType: "session",
+          resourceId: input.sessionId,
+          metadata: { organizationId, candidateId: cand!.id, note: input.note || null, expiresAt },
+        });
+      } catch {
+        // Audit is best-effort; never block the reschedule.
+      }
+
+      return { inviteLink: inviteLink(newToken), expiresAt, candidateId: cand!.id as string };
     }),
 });

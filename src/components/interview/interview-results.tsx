@@ -20,6 +20,8 @@ import { SessionRow, SessionsTable, type SessionsTableQuery } from "@/components
 import { ResizableSplit } from "@/components/ui/resizable-split";
 import { CreateRoundTwoSheet } from "@/components/round-two/create-round-two-sheet";
 import { RoundTabs } from "@/components/session/round-tabs";
+import { RescheduleDisqualifiedButton } from "@/components/interview/reschedule-disqualified-dialog";
+import { isOrgAdminRole } from "@/lib/disqualified-reschedule";
 import { SessionRoundsProvider, useSessionRounds, useSessionRoundsCtx, type PlannerRequest } from "@/components/session/session-rounds";
 import { NextRoundContent, NextRoundDecision } from "@/components/session/next-round-view";
 import { AiRoundSheet } from "@/components/rounds/ai-round-sheet";
@@ -2585,7 +2587,7 @@ function SessionDetailBody({
             className={cn("order-first", !cvOpen ? "xl:sticky xl:top-4 xl:order-none xl:self-start" : "lg:sticky lg:top-4 lg:order-none lg:self-start")}
             jump={jump}
             decision={
-              canDecide ? (
+              <>{canDecide && (
                 <MediaReviewActions
                   sessionId={sessionId}
                   candidateId={summary.data?.candidateId}
@@ -2596,7 +2598,11 @@ function SessionDetailBody({
                   rejectTags={(summary.data as { rejectTags?: string[] | null } | undefined)?.rejectTags}
                   candidateName={summary.data?.participantName}
                 />
-              ) : undefined
+              )}
+              {isOrgAdminRole(currentOrg?.role) && summary.data?.status === "DISQUALIFIED" && !(summary.data as { supersededAt?: string | null }).supersededAt && (
+                <RescheduleDisqualifiedButton sessionId={sessionId} candidateName={summary.data?.participantName} onDone={() => void summary.refetch()} />
+              )}
+              </>
             }
           />
         </div>
